@@ -10,7 +10,7 @@
 
 <p align="center"><a href="README.md">English</a> | 简体中文 | <a href="https://meka.im/google-trends-for-agent">在线演示与 59 个开源锚点</a> | <a href="https://x.com/hey_boyce">X (@hey_boyce)</a></p>
 
-<p align="center"><a href="https://www.npmjs.com/package/google-trends-for-agent"><img src="https://img.shields.io/npm/v/google-trends-for-agent?style=flat-square&logo=npm&logoColor=white&color=CB3837" alt="npm version"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="MIT license"></a> <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D20-brightgreen?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 20"></a> <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript strict"> <a href="https://x.com/hey_boyce"><img src="https://img.shields.io/badge/X-@hey__boyce-000000?style=flat-square&logo=x&logoColor=white" alt="关注作者 X @hey_boyce"></a> <a href="https://apify.com/meka.im/google-trends-for-agent"><img src="https://img.shields.io/badge/Apify%20Store-google--trends--for--agent-97D700?style=flat-square" alt="Apify Store"></a> <img src="https://img.shields.io/badge/status-unofficial-orange?style=flat-square" alt="Unofficial"></p>
+<p align="center"><a href="https://github.com/meka-im/google-trends-for-agent/actions/workflows/ci.yml"><img src="https://github.com/meka-im/google-trends-for-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="https://www.npmjs.com/package/google-trends-for-agent"><img src="https://img.shields.io/npm/v/google-trends-for-agent?style=flat-square&logo=npm&logoColor=white&color=CB3837" alt="npm version"></a> <a href="https://www.npmjs.com/package/google-trends-for-agent"><img src="https://img.shields.io/npm/dm/google-trends-for-agent?style=flat-square&logo=npm&logoColor=white&color=CB3837" alt="npm downloads"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="MIT license"></a> <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D20-brightgreen?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 20"></a> <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript strict"> <a href="https://x.com/hey_boyce"><img src="https://img.shields.io/badge/X-@hey__boyce-000000?style=flat-square&logo=x&logoColor=white" alt="关注作者 X @hey_boyce"></a> <a href="https://apify.com/meka.im/google-trends-for-agent"><img src="https://img.shields.io/badge/Apify%20Store-google--trends--for--agent-97D700?style=flat-square" alt="Apify Store"></a> <img src="https://img.shields.io/badge/status-unofficial-orange?style=flat-square" alt="Unofficial"></p>
 
 `google-trends-for-agent`（`gtfa`）是已归档项目 [`pytrends`](https://github.com/GeneralMills/pytrends) 的现代免费开源（MIT）替代方案，专为 AI Agent、命令行和 MCP 客户端设计。它不只是抓取 0–100 相对指数，而是输出稳定的 JSON 信封、**基于 59 个公开 Google Ads 锚点校准的真实日搜索量估算**、趋势图与明确错误码。
 
@@ -37,6 +37,11 @@ npm install -g google-trends-for-agent
 ```
 
 接入 Claude Code、Cursor、Codex 或 Windsurf 的本地 MCP（`gtfa-mcp`）：
+
+<p>
+  <a href="https://cursor.com/en/install-mcp?name=google-trends&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIi1wIiwiZ29vZ2xlLXRyZW5kcy1mb3ItYWdlbnQiLCJndGZhLW1jcCJdfQ=="><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85%20MCP-Cursor-000000?style=for-the-badge&logo=cursor&logoColor=white" alt="一键安装到 Cursor"></a>
+  <a href="https://vscode.dev/redirect/mcp/install?name=google-trends&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22-p%22%2C%22google-trends-for-agent%22%2C%22gtfa-mcp%22%5D%7D"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85%20MCP-VS%20Code-007ACC?style=for-the-badge&logo=visualstudiocode&logoColor=white" alt="一键安装到 VS Code"></a>
+</p>
 
 ```json
 {
@@ -65,6 +70,18 @@ npm install -g google-trends-for-agent
 | **真实日搜索量** | 基于 [59 个开源 Google Ads 锚点](https://meka.im/google-trends-for-agent#anchors) 实时校准 | 无绝对搜索量 | 月均滞后词库 |
 | **HTTP 429 应对** | **本机 IP / 自接代理（`HTTPS_PROXY`）`$0` 无限次** · 也可 1 键切 **开源公共 Actor**（Apify 每月 `$5` 免费额度约跑 3,000–7,000 次）或 **自部署私有 Actor**（同源 MIT 代码） | 频繁报 `TooManyRequestsError (429)` | 闭源数据库 |
 | **使用形态** | CLI（`gtfa`）、MCP（`gtfa-mcp`）、DeepSeek Harness（`dsh`）插件、Apify Actor | 仅 Python 脚本 | 网页端 / 付费 API |
+
+### 从 `pytrends` 迁移速查
+
+| `pytrends` 原用法 | `google-trends-for-agent`（`gtfa`）对应命令 |
+| --- | --- |
+| `pytrends.interest_over_time()`（单词） | `gtfa snapshot "cursor" --geo US --json`（自带校准日搜索量与相关查询） |
+| `pytrends.interest_over_time()`（2–5 词对比） | `gtfa compare "cursor,windsurf,codex" --geo US --calibrate --json` |
+| `pytrends.related_queries()` | 已内置于 `gtfa snapshot` 返回结果的 `related.top` / `related.rising` |
+| `pytrends.trending_searches(pn='united_states')` | `gtfa now --geo US --json` |
+| `TooManyRequestsError: 429` | 配置自有 `HTTPS_PROXY`（`$0` 不限次），或加 `--egress actor-public` 配合 `APIFY_TOKEN` 走住宅代理轮换 |
+
+完整迁移指南见：[解决 `pytrends` HTTP 429 并迁移到 `google-trends-for-agent`](https://meka.im/blog/pytrends-429-fix-alternative)。
 
 ## 按客户端选择安装教程与抓取路线
 

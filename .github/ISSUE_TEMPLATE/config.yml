@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: GitHub Discussions (Q&A & Anchor Requests)
+    url: https://github.com/meka-im/google-trends-for-agent/discussions
+    about: Ask MCP/proxy setup questions, share workflows, or request new regional calibration anchors
   - name: Interactive Demo & Documentation
     url: https://meka.im/google-trends-for-agent
     about: Try Google Trends calibration online and browse setup guides
