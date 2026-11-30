@@ -297,6 +297,14 @@ npm run build
 npm run trends -- --help
 ```
 
+## Migration guides & resources
+
+- [Interactive Demo & Docs](https://meka.im/google-trends-for-agent) — live walkthrough, client setup tabs, and egress comparison.
+- [59 Open Google Ads Calibration Anchors (JSON)](https://meka.im/datasets/google-trends-anchors) — auditable daily search volume baselines across 7 regions.
+- [How to Fix `pytrends` HTTP 429 & Broken Endpoints (2026)](https://meka.im/blog/fix-pytrends-429-too-many-requests-broken-endpoints) — root-cause breakdown, 2026 alternatives comparison, and step-by-step migration.
+- [How to Get Real Daily Search Volume from Google Trends (Not 0–100)](https://meka.im/blog/get-real-daily-search-volume-from-google-trends) — anchor calibration math, SEO rising-query workflows, and `pandas` CSV export.
+- [MEKA Platform](https://meka.im) — structured web data APIs, tools, and datasets for AI agents.
+
 ## Star History
 
 <a href="https://www.star-history.com/#meka-im/google-trends-for-agent&Date">
