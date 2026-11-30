@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EN } from '../src/client/index.js';
 import { UpdateBanner, dismissKeyForStatus, resolveUpdateMode } from '../src/client/update-banner.js';
 import { createVersionStatusMonitor, detectDshProfileName, extractReleaseHighlights } from '../src/dsh-version.js';
-import { rewriteActorErrorMessage } from '../src/actor-on-demand.js';
 import { QueryHistoryStore } from '../src/query-history.js';
 import {
   GTFA_UPGRADE_COMMAND,
@@ -329,18 +328,5 @@ describe('UpdateBanner UI', () => {
     } finally {
       vi.unstubAllGlobals();
     }
-  });
-
-  it('rewrites local HTTPS_PROXY hints on cloud Actor 429 errors', () => {
-    const rewritten = rewriteActorErrorMessage({
-      ok: false,
-      status: 'blocked',
-      error: {
-        code: 'RATE_LIMITED',
-        message: 'Google Trends rate limit (HTTP 429). Wait a few seconds before retrying; lower request rate or set HTTPS_PROXY/HTTP_PROXY.',
-      },
-    });
-    expect((rewritten.error as { message: string }).message).not.toContain('HTTPS_PROXY');
-    expect((rewritten.error as { message: string }).message).toContain('Apify Actor');
   });
 });

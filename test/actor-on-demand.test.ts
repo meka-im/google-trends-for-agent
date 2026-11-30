@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { OnDemandActorClient, callActorTool } from '../src/actor-on-demand.js';
+import { OnDemandActorClient, callActorTool, rewriteActorErrorMessage } from '../src/actor-on-demand.js';
 import { runToolRequest } from '../src/actor-request.js';
 import type { GtfaTool } from '../src/tools.js';
 import { SnapshotStore, snapshotDiff, type TermSnapshot } from '../src/snapshot.js';
@@ -285,5 +285,18 @@ describe('own Actor updates and runtime metadata', () => {
       expect(output.runtime).toEqual(parseActorRuntime(runtime));
       expect(JSON.stringify(output)).not.toContain('secret');
     }
+  });
+
+  it('rewrites local HTTPS_PROXY hints on cloud Actor 429 errors', () => {
+    const rewritten = rewriteActorErrorMessage({
+      ok: false,
+      status: 'blocked',
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Google Trends rate limit (HTTP 429). Wait a few seconds before retrying; lower request rate or set HTTPS_PROXY/HTTP_PROXY.',
+      },
+    });
+    expect((rewritten.error as { message: string }).message).not.toContain('HTTPS_PROXY');
+    expect((rewritten.error as { message: string }).message).toContain('Apify Actor');
   });
 });
