@@ -1,0 +1,38 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.meka-im/google-trends-for-agent",
+  "title": "Google Trends for Agent",
+  "description": "Google Trends MCP server with calibrated daily search volume via 59 Google Ads anchors.",
+  "repository": {
+    "url": "https://github.com/meka-im/google-trends-for-agent",
+    "source": "github"
+  },
+  "websiteUrl": "https://meka.im/google-trends-for-agent",
+  "version": "0.2.53",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "google-trends-for-agent",
+      "version": "0.2.53",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "gtfa-mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "APIFY_TOKEN",
+          "description": "Optional Apify API token for residential proxy egress when local IP hits HTTP 429.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

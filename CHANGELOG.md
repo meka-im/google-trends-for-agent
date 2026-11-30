@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.53 — 2026-12-01
+
+### Official MCP Registry metadata & 400×400 Marketplace icon
+- Add `mcpName` (`io.github.meka-im/google-trends-for-agent`) to `package.json` and `server.json` conforming to the Official MCP Registry schema (`2025-12-11`) for publishing to `registry.modelcontextprotocol.io`.
+- Add a 400×400 PNG icon (`docs/assets/icon-400.png`) rendered from `icon.svg` for MCP marketplaces.
+
 ## 0.2.52 — 2026-11-30
 
 ### Smooth Google Trends-style curves in Dashboard TrendChart
