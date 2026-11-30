@@ -296,6 +296,14 @@ npm run build
 npm run trends -- --help
 ```
 
+## 迁移指南与相关资源
+
+- [产品交互页与文档](https://meka.im/google-trends-for-agent) — 视频演示、客户端接入配置与代理路线对比。
+- [59 个公开 Google Ads 校准锚点数据集（JSON）](https://meka.im/datasets/google-trends-anchors) — 覆盖 7 个地区的公开可审计日搜索量基准。
+- [pytrends 首请求 429 与 404 接口排障及 2026 替代方案](https://meka.im/blog/zh/fix-pytrends-429-too-many-requests-broken-endpoints) — 根因分析、4 条替代路线横评与旧脚本逐行迁移。
+- [从 Google Trends 获取真实日搜索量（非 0–100）](https://meka.im/blog/zh/get-real-daily-search-volume-from-google-trends) — 59 个锚点校准原理、SEO 飙升词挖掘与 `pandas` 导出实战。
+- [MEKA 官网](https://meka.im) — 面向 AI Agent 与开发者的结构化公开数据 API 与工具。
+
 ## Star History
 
 <a href="https://www.star-history.com/#meka-im/google-trends-for-agent&Date">
