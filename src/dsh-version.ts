@@ -1,10 +1,7 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { parseActorRuntime, type ActorRuntime } from './actor-runtime.js';
 import { BASELINE_CATALOG_REVISION } from './baseline-catalog.js';
 import { GTFA_PUBLIC_ACTOR_ID, type EgressMode } from './options.js';
@@ -18,13 +15,11 @@ import {
   isSafeReleaseUrl,
   parseSemver,
   type ObservedActorRuntime,
-  type PluginUpgradeResult,
   type ReleaseInfo,
   type VersionCheckErrorCode,
   type VersionStatusSnapshot,
 } from './version-check.js';
 
-const execFileAsync = promisify(execFile);
 const SAFE_PROFILE_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 const PROFILE_PATH_RE = /(?:^|[/\\])profiles[/\\]([a-zA-Z0-9._-]{1,64})(?:[/\\]|$)/;
 
@@ -46,45 +41,6 @@ export function detectDshProfileName(options: {
     if (match?.[1] && SAFE_PROFILE_RE.test(match[1])) return match[1];
   }
   return 'web';
-}
-
-async function resolveCliBinary(name: 'dsh' | 'pnpm', envKey: string, env: NodeJS.ProcessEnv): Promise<string> {
-  const explicit = typeof env[envKey] === 'string' ? env[envKey]!.trim() : '';
-  if (explicit) return explicit;
-  const home = env.HOME?.trim() || homedir();
-  const candidates = [
-    join(home, '.local', 'bin', name),
-    `/opt/homebrew/bin/${name}`,
-    `/usr/local/bin/${name}`,
-  ];
-  for (const candidate of candidates) {
-    try {
-      await access(candidate);
-      return candidate;
-    } catch { /* Try next candidate. */ }
-  }
-  return name;
-}
-
-function buildAugmentedPath(env: NodeJS.ProcessEnv): string {
-  const home = env.HOME?.trim() || homedir();
-  const extras = [join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
-  const current = (env.PATH ?? '').split(delimiter).filter(Boolean);
-  for (const dir of extras) {
-    if (!current.includes(dir)) current.push(dir);
-  }
-  return current.join(delimiter);
-}
-
-async function readInstalledProfileVersion(profileName: string, env: NodeJS.ProcessEnv): Promise<string | null> {
-  const dshHome = env.DSH_HOME?.trim() || join(env.HOME?.trim() || homedir(), '.dsh');
-  const pkgPath = join(dshHome, 'profiles', profileName, 'node_modules', 'google-trends-for-agent', 'package.json');
-  try {
-    const raw = JSON.parse(await readFile(pkgPath, 'utf8')) as { version?: unknown };
-    return typeof raw.version === 'string' && parseSemver(raw.version) ? raw.version : null;
-  } catch {
-    return null;
-  }
 }
 
 const CACHE_FILE = '.version-status.json';
@@ -113,7 +69,6 @@ export interface VersionStatusBoundary {
   recordActorRuntime(actorId: string, runtime: ActorRuntime | null | undefined): Promise<void>;
   markActorRebuilt(actorId: string): Promise<void>;
   clearActorRuntime(actorId: string): Promise<void>;
-  upgradePlugin?: (signal?: AbortSignal) => Promise<PluginUpgradeResult>;
 }
 
 export interface VersionStatusMonitorOptions {
@@ -125,7 +80,6 @@ export interface VersionStatusMonitorOptions {
   baselineCatalogRevision?: string;
   releaseApiUrl?: string;
   profileName?: string;
-  runUpgrade?: (profileName: string, signal?: AbortSignal) => Promise<{ ok: boolean; installedVersion?: string | null; message?: string }>;
 }
 
 function emptyCache(): StoredVersionCache {
@@ -423,130 +377,7 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
     }
   };
 
-  let upgradeInFlight: Promise<PluginUpgradeResult> | null = null;
-
-  const resolveProfileName = () => options.profileName?.trim() || detectDshProfileName({
-    paths: [
-      (() => { try { return dirname(fileURLToPath(import.meta.url)); } catch { return ''; } })(),
-      options.getSnapshotDir(),
-      process.cwd(),
-    ],
-  });
-
-  const executePluginUpgrade = async (signal?: AbortSignal): Promise<PluginUpgradeResult> => {
-    const profileName = resolveProfileName();
-    const command = formatUpgradeCommand(profileName);
-    if (options.runUpgrade) {
-      const outcome = await options.runUpgrade(profileName, signal);
-      const installedVersion = outcome.installedVersion ?? null;
-      if (outcome.ok && installedVersion && (compareSemver(installedVersion, pluginVersion) ?? 0) <= 0) {
-        return {
-          ok: false,
-          profileName,
-          command,
-          installedVersion,
-          restartRequired: false,
-          message: `Profile "${profileName}" resolved to v${installedVersion} (not newer than v${pluginVersion}). If a new release was just published, wait 1–2 minutes for npm indexing and retry.`,
-        };
-      }
-      return {
-        ok: outcome.ok,
-        profileName,
-        command,
-        installedVersion,
-        restartRequired: outcome.ok,
-        ...(outcome.message ? { message: outcome.message } : {}),
-      };
-    }
-    const env: NodeJS.ProcessEnv = { ...process.env, PATH: buildAugmentedPath(process.env) };
-    const dshHome = env.DSH_HOME?.trim() || join(env.HOME?.trim() || homedir(), '.dsh');
-    const profileDir = join(dshHome, 'profiles', profileName);
-    try {
-      if (profileName === 'desktop') {
-        const argvPnpm = process.argv.find(arg => /(?:^|[/\\])pnpm\.[cm]?js$/.test(arg));
-        const runtimePnpm = join(dshHome, 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.cjs');
-        let bundledPnpm: string | null = null;
-        for (const candidate of [argvPnpm, runtimePnpm]) {
-          if (!candidate) continue;
-          try {
-            await access(candidate);
-            bundledPnpm = candidate;
-            break;
-          } catch { /* Try next candidate. */ }
-        }
-        if (bundledPnpm) {
-          await execFileAsync(process.execPath, [bundledPnpm, 'add', '--config.minimum-release-age=0', 'google-trends-for-agent@latest'], {
-            cwd: profileDir,
-            timeout: 120_000,
-            maxBuffer: 2 * 1024 * 1024,
-            signal,
-            env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
-          });
-        } else {
-          const pnpmBin = await resolveCliBinary('pnpm', 'PNPM_BIN', env);
-          await execFileAsync(pnpmBin, ['add', '--config.minimum-release-age=0', 'google-trends-for-agent@latest'], {
-            cwd: profileDir,
-            timeout: 120_000,
-            maxBuffer: 2 * 1024 * 1024,
-            signal,
-            env,
-          });
-        }
-      } else {
-        const dshBin = await resolveCliBinary('dsh', 'DSH_BIN', env);
-        await execFileAsync(dshBin, ['plugin', '--profile', profileName, 'add', '--config.minimum-release-age=0', 'google-trends-for-agent@latest'], {
-          timeout: 120_000,
-          maxBuffer: 2 * 1024 * 1024,
-          signal,
-          env,
-        });
-      }
-      const installedVersion = await readInstalledProfileVersion(profileName, env);
-      if (installedVersion && (compareSemver(installedVersion, pluginVersion) ?? 0) <= 0) {
-        return {
-          ok: false,
-          profileName,
-          command,
-          installedVersion,
-          restartRequired: false,
-          message: `Profile "${profileName}" resolved to v${installedVersion} (not newer than v${pluginVersion}). If a new release was just published, wait 1–2 minutes for npm indexing and retry.`,
-        };
-      }
-      return {
-        ok: true,
-        profileName,
-        command,
-        installedVersion,
-        restartRequired: true,
-      };
-    } catch (error) {
-      const err = error as { stderr?: unknown; stdout?: unknown; message?: unknown };
-      const detail = [err.stderr, err.stdout, err.message]
-        .find((part): part is string => typeof part === 'string' && part.trim().length > 0)
-        ?.trim()
-        .split(/\r?\n/)
-        .slice(-3)
-        .join(' ')
-        .slice(0, 260) ?? 'Plugin upgrade command failed.';
-      return {
-        ok: false,
-        profileName,
-        command,
-        installedVersion: null,
-        restartRequired: false,
-        message: detail,
-      };
-    }
-  };
-
   return {
-    async upgradePlugin(signal?: AbortSignal): Promise<PluginUpgradeResult> {
-      if (!upgradeInFlight) {
-        upgradeInFlight = executePluginUpgrade(signal).finally(() => { upgradeInFlight = null; });
-      }
-      return upgradeInFlight;
-    },
-
     async status(query: VersionStatusQuery): Promise<VersionStatusSnapshot> {
       await ensureLoaded();
       if (query.egress === 'actor-own' && query.apifyActor?.trim()) {

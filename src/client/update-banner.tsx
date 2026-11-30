@@ -6,7 +6,6 @@ import {
   GTFA_UPGRADE_COMMAND,
   compareSemver,
   parseVersionStatus,
-  type PluginUpgradeResult,
   type VersionStatusSnapshot,
 } from '../version-check.js';
 
@@ -16,7 +15,6 @@ export const CLIENT_VERSION: string | null = typeof __GTFA_CLIENT_VERSION__ === 
   ? __GTFA_CLIENT_VERSION__ : null;
 
 export const VERSION_URL = 'api/gtfa.version';
-export const PLUGIN_UPGRADE_URL = 'api/gtfa.plugin-upgrade';
 const DISMISS_STORAGE_KEY = 'gtfa.update.dismissed.1';
 
 type Translate = (key: string) => string;
@@ -25,18 +23,6 @@ export type UpdateBannerMode = 'restart-needed' | 'both-outdated' | 'plugin-upda
 
 function template(text: string, values: Record<string, string | number>): string {
   return text.replace(/\{(\w+)\}/g, (_, key: string) => String(values[key] ?? ''));
-}
-
-/** Detect the OS-appropriate quit shortcut for Desktop restart instructions. */
-export function detectQuitShortcut(platformHint?: string): string | null {
-  const raw = (platformHint ?? (typeof navigator !== 'undefined'
-    ? ((navigator as { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || navigator.userAgent || '')
-    : '')).toLowerCase();
-  if (!raw) return null;
-  if (raw.includes('mac') || raw.includes('darwin')) return '⌘Q';
-  if (raw.includes('win')) return 'Alt+F4';
-  if (raw.includes('linux') || raw.includes('x11')) return 'Ctrl+Q';
-  return null;
 }
 
 export async function loadVersionStatus(refresh = false, signal?: AbortSignal): Promise<VersionStatusSnapshot | null> {
@@ -52,45 +38,6 @@ export async function loadVersionStatus(refresh = false, signal?: AbortSignal): 
     return parseVersionStatus(raw);
   } catch {
     return null;
-  }
-}
-
-export async function triggerPluginUpgrade(signal?: AbortSignal): Promise<PluginUpgradeResult> {
-  try {
-    const response = await fetch(PLUGIN_UPGRADE_URL, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: { accept: 'application/json' },
-      signal,
-    });
-    const raw = await response.json().catch(() => null) as Partial<PluginUpgradeResult> | null;
-    if (raw && typeof raw.ok === 'boolean') {
-      return {
-        ok: raw.ok,
-        profileName: typeof raw.profileName === 'string' ? raw.profileName : 'web',
-        command: typeof raw.command === 'string' ? raw.command : GTFA_UPGRADE_COMMAND,
-        installedVersion: typeof raw.installedVersion === 'string' ? raw.installedVersion : null,
-        restartRequired: raw.restartRequired === true,
-        ...(typeof raw.message === 'string' && raw.message ? { message: raw.message } : {}),
-      };
-    }
-    return {
-      ok: false,
-      profileName: 'web',
-      command: GTFA_UPGRADE_COMMAND,
-      installedVersion: null,
-      restartRequired: false,
-      message: `HTTP ${response.status}`,
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      profileName: 'web',
-      command: GTFA_UPGRADE_COMMAND,
-      installedVersion: null,
-      restartRequired: false,
-      message: error instanceof Error ? error.message : 'Network error',
-    };
   }
 }
 
@@ -217,10 +164,6 @@ export function UpdateBanner({
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [upgradingPlugin, setUpgradingPlugin] = useState(false);
-  const [upgradeDoneVersion, setUpgradeDoneVersion] = useState<string | null>(null);
-  const [upgradeError, setUpgradeError] = useState<string | null>(null);
-  const [resolvedCommand, setResolvedCommand] = useState<string | null>(null);
 
   useEffect(() => {
     if (!copied) return;
@@ -234,42 +177,29 @@ export function UpdateBanner({
   const { targetPluginVersion } = effectiveUpdateFlags(status, egressOverride, actorIdOverride);
 
   if (surface === 'dashboard') {
-    if (mode === 'up-to-date' && !upgradeDoneVersion) return null;
-    if (dismissed && mode !== 'restart-needed' && !upgradeDoneVersion) return null;
+    if (mode === 'up-to-date') return null;
+    if (dismissed && mode !== 'restart-needed') return null;
   }
 
   const releaseUrl = status.latestRelease?.url ?? GTFA_RELEASES_URL;
   const nextVersion = targetPluginVersion ?? status.latestRelease?.version ?? '';
   const actorVer = status.observedActor?.version ?? '';
-  const upgradeCommand = resolvedCommand ?? status.upgradeCommand ?? GTFA_UPGRADE_COMMAND;
+  const isDesktop = status.profileName === 'desktop';
+  const upgradeCommand = isDesktop ? null : (status.upgradeCommand ?? GTFA_UPGRADE_COMMAND);
   const checkedLabel = status.checkedAt
     ? new Date(status.checkedAt).toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     : null;
 
   const copyCommand = async () => {
+    if (!upgradeCommand || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      setCopied(false);
+      return;
+    }
     try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(upgradeCommand);
-      }
+      await navigator.clipboard.writeText(upgradeCommand);
       setCopied(true);
     } catch {
       setCopied(false);
-    }
-  };
-
-  const runOneClickUpgrade = async () => {
-    if (upgradingPlugin) return;
-    setUpgradingPlugin(true);
-    setUpgradeError(null);
-    const result = await triggerPluginUpgrade();
-    setUpgradingPlugin(false);
-    if (result.command) setResolvedCommand(result.command);
-    if (result.ok) {
-      setUpgradeDoneVersion(result.installedVersion ?? (nextVersion || 'latest'));
-      setDrawerOpen(false);
-    } else {
-      setUpgradeError(result.message || t('updateFailedFallback'));
-      setDrawerOpen(true);
     }
   };
 
@@ -306,26 +236,6 @@ export function UpdateBanner({
       {status.checkError ? <p className="gtfa-update-feedback" role="status">
         {t(status.checkError === 'rate-limited' ? 'updateCheckRateLimited' : 'updateCheckFailed')}
       </p> : null}
-    </aside>;
-  }
-
-  if (upgradeDoneVersion) {
-    const quitShortcut = detectQuitShortcut();
-    return <aside className="gtfa-update-banner warn" role="status">
-      <div className="gtfa-update-row">
-        <span className="gtfa-update-icon"><Icon name="check" size={14} /></span>
-        <div className="gtfa-update-copy">
-          <div className="gtfa-update-title">
-            <span>{t('updateDoneTitle')}</span>
-            <span className="gtfa-ver-pill ok">v{status.pluginVersion} → v{upgradeDoneVersion}</span>
-          </div>
-          <p className="gtfa-update-sub">
-            {quitShortcut
-              ? template(t('updateDoneSubShortcut'), { version: upgradeDoneVersion, shortcut: quitShortcut })
-              : template(t('updateDoneSub'), { version: upgradeDoneVersion })}
-          </p>
-        </div>
-      </div>
     </aside>;
   }
 
@@ -399,12 +309,7 @@ export function UpdateBanner({
         </p>
       </div>
       <div className="gtfa-update-actions">
-        <button type="button" className="gtfa-update-btn primary" disabled={upgradingPlugin}
-          onClick={() => { void runOneClickUpgrade(); }}>
-          {upgradingPlugin ? <span className="gtfa-spin"><Icon name="refresh" size={12} /></span> : <Icon name="upload" size={12} />}
-          {t(upgradingPlugin ? 'updateUpgrading' : 'updateNow')}
-        </button>
-        <button type="button" className="gtfa-update-btn"
+        <button type="button" className="gtfa-update-btn primary"
           aria-expanded={drawerOpen} onClick={() => setDrawerOpen(open => !open)}>
           {t(drawerOpen ? 'updateHideSteps' : 'updateShowSteps')}
         </button>
@@ -425,19 +330,18 @@ export function UpdateBanner({
       </div>
     </div>
     {drawerOpen ? <div className="gtfa-update-drawer">
-      {upgradeError ? <p className="gtfa-update-feedback" role="alert">{upgradeError}</p> : null}
       {highlights.length > 0 ? <ul className="gtfa-update-highlights">
         {highlights.map((line, index) => <li key={index}>{line}</li>)}
       </ul> : null}
-      <div className="gtfa-update-cmd">
+      {upgradeCommand ? <div className="gtfa-update-cmd">
         <code>{upgradeCommand}</code>
         <button type="button" className={`gtfa-update-btn${copied ? ' primary' : ''}`} onClick={() => { void copyCommand(); }}>
           <Icon name={copied ? 'check' : 'copy'} size={12} />
           {t(copied ? 'updateCopied' : 'updateCopyCmd')}
         </button>
-      </div>
+      </div> : null}
       <div className="gtfa-update-drawer-foot">
-        <span>{t('updateRestartHint')}</span>
+        <span>{t(isDesktop ? 'updateDesktopHint' : 'updateRestartHint')}</span>
         <a href={releaseUrl} target="_blank" rel="noopener noreferrer">{t('updateReleaseNotes')}</a>
       </div>
     </div> : null}

@@ -24,7 +24,7 @@ import { createTools } from './tools.js';
 import { dashboardRoute, type DashboardBoundary } from './dashboard-routes.js';
 import type { MekaBaselineBoundary } from './dsh-baselines-sync.js';
 import type { VersionStatusBoundary } from './dsh-version.js';
-import { PLUGIN_UPGRADE_PATH, VERSION_STATUS_PATH } from './version-check.js';
+import { VERSION_STATUS_PATH } from './version-check.js';
 import {
   CONNECTION_FILTER, CONNECTION_KEYWORDS, CONNECTION_PROBE_PROTOCOL, connectionErrorCode,
   emptyDataCheck, summarizeConnectionProbe, type ConnectionCode, type ConnectionDiagnostics, type ConnectionResult,
@@ -37,7 +37,7 @@ export const APIFY_UPDATE_PATH = '/api/gtfa.apify-update';
 export const TEST_CONNECTION_PATH = '/api/gtfa.test-connection';
 export const BASELINES_STATUS_PATH = '/api/gtfa.baselines';
 export const BASELINES_SYNC_PATH = '/api/gtfa.baselines-sync';
-export { PLUGIN_UPGRADE_PATH, VERSION_STATUS_PATH };
+export { VERSION_STATUS_PATH };
 
 const TRENDS_URL = 'https://trends.google.com/trends/';
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -625,31 +625,6 @@ function attachRoutes(connection: unknown, getSettings: () => RouteSettings, ove
         }
       },
     }));
-    if (typeof overrides.versionStatus.upgradePlugin === 'function') {
-      disposers.push(service.fetch.register({
-        path: PLUGIN_UPGRADE_PATH,
-        methods: ['POST'],
-        requestBody: 'buffered',
-        fetch: async request => {
-          if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
-          const rejected = rejectCrossSite(request);
-          if (rejected) return rejected;
-          try {
-            const result = await overrides.versionStatus!.upgradePlugin!(request.signal);
-            return json(result, result.ok ? 200 : 500);
-          } catch {
-            return json({
-              ok: false,
-              profileName: 'web',
-              command: 'dsh plugin --profile web add google-trends-for-agent@latest',
-              installedVersion: null,
-              restartRequired: false,
-              message: 'Could not complete the plugin upgrade.',
-            }, 500);
-          }
-        },
-      }));
-    }
   }
 
   if (overrides.oauth) {

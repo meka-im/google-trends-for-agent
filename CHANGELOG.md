@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.49 — 2026-11-30
+
+### Host-managed upgrade guidance (remove fragile self-upgrade)
+- Remove the plugin's shell-based self-upgrade endpoint (`POST /api/gtfa.plugin-upgrade`) and `--config.minimum-release-age=0` bypass so package installation, lockfiles, and supply-chain cooldown policies remain cleanly owned by the dsh host (`src/dsh-version.ts`, `src/dsh-routes.ts`, `src/version-check.ts`).
+- Tailor upgrade guidance by runtime profile: Desktop (`profile === 'desktop'`) directs users to the sidebar **Plugins** page without showing a CLI command box, while Web/CLI profiles show the matching `dsh plugin --profile <name> add google-trends-for-agent@latest` command (`src/client/update-banner.tsx`, `src/client/index.tsx`).
+- Fix clipboard copy feedback so **Copied** is only shown when `navigator.clipboard.writeText` actually succeeds (`src/client/update-banner.tsx`).
+
 ## 0.2.48 — 2026-11-30
 
 ### OS-aware restart shortcut in upgrade banner

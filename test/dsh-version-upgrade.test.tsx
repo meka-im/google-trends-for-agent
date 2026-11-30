@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EN } from '../src/client/index.js';
-import { UpdateBanner, detectQuitShortcut, dismissKeyForStatus, resolveUpdateMode } from '../src/client/update-banner.js';
+import { UpdateBanner, dismissKeyForStatus, resolveUpdateMode } from '../src/client/update-banner.js';
 import { createVersionStatusMonitor, detectDshProfileName, extractReleaseHighlights } from '../src/dsh-version.js';
 import { QueryHistoryStore } from '../src/query-history.js';
 import {
@@ -288,66 +288,33 @@ describe('UpdateBanner UI', () => {
     expect(screen.getByText(t('updateRestartTitle'))).toBeTruthy();
   });
 
-  it('detects active dsh profile name and formats profile-specific upgrade command', () => {
+  it('detects active dsh profile name and omits CLI command on desktop', () => {
     expect(detectDshProfileName({ env: { DSH_PROFILE: 'desktop' } as NodeJS.ProcessEnv })).toBe('desktop');
     expect(detectDshProfileName({
       env: {} as NodeJS.ProcessEnv,
       paths: ['/Users/demo/.dsh/profiles/desktop/node_modules/google-trends-for-agent/dist'],
     })).toBe('desktop');
     expect(detectDshProfileName({ env: {} as NodeJS.ProcessEnv, paths: ['/tmp/other'] })).toBe('web');
-    expect(formatUpgradeCommand('desktop')).toBe('pnpm --dir ~/.dsh/profiles/desktop add --config.minimum-release-age=0 google-trends-for-agent@latest');
-    expect(formatUpgradeCommand('tui')).toBe('dsh plugin --profile tui add --config.minimum-release-age=0 google-trends-for-agent@latest');
+    expect(formatUpgradeCommand('desktop')).toBeNull();
+    expect(formatUpgradeCommand('tui')).toBe('dsh plugin --profile tui add google-trends-for-agent@latest');
   });
 
-  it('rejects silent no-op or cooldown downgrade during one-click upgrade', async () => {
-    const dir = makeTempDir();
-    const monitor = createVersionStatusMonitor({
-      getSnapshotDir: () => dir,
-      pluginVersion: '0.2.46',
+  it('guides Desktop users to Plugins UI without rendering a CLI command box', () => {
+    const status = makeSnapshot({
+      pluginUpdateAvailable: true,
       profileName: 'desktop',
-      runUpgrade: async () => ({ ok: true, installedVersion: '0.2.44' }),
+      upgradeCommand: null,
+      latestRelease: {
+        version: '0.2.49',
+        tagName: 'v0.2.49',
+        url: 'https://github.com/meka-im/google-trends-for-agent/releases/tag/v0.2.49',
+        publishedAt: '2026-11-30T00:00:00.000Z',
+        highlights: ['Clean host-managed upgrade guidance'],
+      },
     });
-    const res = await monitor.upgradePlugin!();
-    expect(res.ok).toBe(false);
-    expect(res.restartRequired).toBe(false);
-    expect(res.message).toContain('0.2.44');
-  });
-
-  it('runs one-click plugin upgrade and shows restart prompt on success', async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
-      ok: true,
-      profileName: 'desktop',
-      command: 'dsh plugin --profile desktop add google-trends-for-agent@latest',
-      installedVersion: '0.2.45',
-      restartRequired: true,
-    }), { status: 200, headers: { 'content-type': 'application/json' } }));
-    vi.stubGlobal('fetch', fetchMock);
-    try {
-      const status = makeSnapshot({
-        pluginUpdateAvailable: true,
-        profileName: 'desktop',
-        upgradeCommand: 'dsh plugin --profile desktop add google-trends-for-agent@latest',
-        latestRelease: {
-          version: '0.2.45',
-          tagName: 'v0.2.45',
-          url: 'https://github.com/meka-im/google-trends-for-agent/releases/tag/v0.2.45',
-          publishedAt: '2026-11-30T00:00:00.000Z',
-          highlights: ['One-click upgrade'],
-        },
-      });
-      render(<UpdateBanner surface="dashboard" status={status} t={t} clientVersion="0.2.40" />);
-      fireEvent.click(screen.getByRole('button', { name: t('updateNow') }));
-      expect(await screen.findByText(t('updateDoneTitle'))).toBeTruthy();
-      expect(screen.getByText('v0.2.40 → v0.2.45')).toBeTruthy();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('detects OS-specific quit shortcuts cleanly', () => {
-    expect(detectQuitShortcut('MacIntel')).toBe('⌘Q');
-    expect(detectQuitShortcut('Win32')).toBe('Alt+F4');
-    expect(detectQuitShortcut('Linux x86_64')).toBe('Ctrl+Q');
-    expect(detectQuitShortcut('')).toBeNull();
+    render(<UpdateBanner surface="dashboard" status={status} t={t} clientVersion="0.2.40" />);
+    fireEvent.click(screen.getByRole('button', { name: t('updateShowSteps') }));
+    expect(screen.getByText(t('updateDesktopHint'))).toBeTruthy();
+    expect(screen.queryByRole('button', { name: t('updateCopyCmd') })).toBeNull();
   });
 });
