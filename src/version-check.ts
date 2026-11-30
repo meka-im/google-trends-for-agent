@@ -41,6 +41,8 @@ export interface VersionStatusSnapshot {
   latestRelease: ReleaseInfo | null;
   pluginUpdateAvailable: boolean;
   observedActor: ObservedActorRuntime | null;
+  observedPublicActor?: ObservedActorRuntime | null;
+  observedOwnActor?: ObservedActorRuntime | null;
   actorUpdateAvailable: boolean;
   checkedAt: string | null;
   checkError: VersionCheckErrorCode | null;
@@ -168,18 +170,22 @@ export function parseVersionStatus(value: unknown): VersionStatusSnapshot | null
     }
   }
 
-  let observedActor: ObservedActorRuntime | null = null;
-  if (row.observedActor && typeof row.observedActor === 'object' && !Array.isArray(row.observedActor)) {
-    const obs = row.observedActor as Record<string, unknown>;
+  const parseObserved = (raw: unknown): ObservedActorRuntime | null => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obs = raw as Record<string, unknown>;
     const parsedRuntime = parseActorRuntime(obs);
     if (parsedRuntime && typeof obs.actorId === 'string' && obs.actorId.trim() && typeof obs.observedAt === 'string' && Number.isFinite(Date.parse(obs.observedAt))) {
-      observedActor = {
+      return {
         ...parsedRuntime,
         actorId: obs.actorId.trim(),
         observedAt: obs.observedAt,
       };
     }
-  }
+    return null;
+  };
+  const observedActor = parseObserved(row.observedActor);
+  const observedPublicActor = parseObserved(row.observedPublicActor);
+  const observedOwnActor = parseObserved(row.observedOwnActor);
 
   const checkError = row.checkError === 'network' || row.checkError === 'rate-limited' || row.checkError === 'http'
     ? row.checkError : null;
@@ -198,6 +204,8 @@ export function parseVersionStatus(value: unknown): VersionStatusSnapshot | null
     latestRelease,
     pluginUpdateAvailable: row.pluginUpdateAvailable === true,
     observedActor,
+    ...(observedPublicActor ? { observedPublicActor } : {}),
+    ...(observedOwnActor ? { observedOwnActor } : {}),
     actorUpdateAvailable: row.actorUpdateAvailable === true,
     checkedAt: typeof row.checkedAt === 'string' && Number.isFinite(Date.parse(row.checkedAt)) ? row.checkedAt : null,
     checkError,

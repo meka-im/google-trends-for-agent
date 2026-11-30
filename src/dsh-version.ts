@@ -301,6 +301,8 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
         ? (apifyActor?.trim() || null)
         : null;
     const observedActor = actorId ? (cache.observedActors[actorId] ?? null) : null;
+    const observedPublicActor = cache.observedActors[GTFA_PUBLIC_ACTOR_ID] ?? null;
+    const observedOwnActor = apifyActor?.trim() ? (cache.observedActors[apifyActor.trim()] ?? null) : null;
 
     const releaseNewer = Boolean(
       cache.latestRelease && (compareSemver(cache.latestRelease.version, pluginVersion) ?? 0) > 0,
@@ -337,6 +339,8 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
       latestRelease: cache.latestRelease,
       pluginUpdateAvailable,
       observedActor,
+      observedPublicActor,
+      observedOwnActor,
       actorUpdateAvailable,
       checkedAt: cache.checkedAt,
       checkError,

@@ -314,6 +314,7 @@ export const EN: Record<string, string> = {
   updateFooterAvailable: 'v{version} available',
   updateFooterActorOld: 'Actor v{version}',
   recommended: 'Recommended',
+  actorCardUpdateTag: 'Update',
   routeLocalDescription: 'Use this machine · No account needed',
   routePublicDescription: 'Apify network · Nothing to deploy',
   routeOwnDescription: 'Use an Actor you deploy',
@@ -643,6 +644,7 @@ export const ZH: Record<string, string> = {
   updateFooterAvailable: '有新版 v{version}',
   updateFooterActorOld: 'Actor 旧版 v{version}',
   recommended: '推荐',
+  actorCardUpdateTag: '有更新',
   routeLocalDescription: '使用本机网络 · 无需账号',
   routePublicDescription: '使用 Apify 网络 · 无需部署',
   routeOwnDescription: '使用你部署的 Apify Actor',
@@ -2091,7 +2093,7 @@ function AnchorCell({ label, children }: { label: string; children: ReactNode })
 function Segmented<V extends string>({ label, value, options, onChange, disabled }: {
   label: string;
   value: V;
-  options: readonly { value: V; label: string; description?: string; icon?: string; recommended?: string }[];
+  options: readonly { value: V; label: string; description?: string; icon?: string; recommended?: string; versionBadge?: { text: string; tone?: 'neutral' | 'warn' } }[];
   onChange: (value: V) => void;
   disabled: boolean;
 }) {
@@ -2123,7 +2125,11 @@ function Segmented<V extends string>({ label, value, options, onChange, disabled
           <span className="gtfa-route-radio" aria-hidden="true" />
         </span>
         <span className="gtfa-route-card-body">
-          <span className="gtfa-route-title" style={{ fontWeight: 600 }}>{option.label}{option.recommended ? <span className="gtfa-recommended">{option.recommended}</span> : null}</span>
+          <span className="gtfa-route-title" style={{ fontWeight: 600 }}>
+            {option.label}
+            {option.recommended ? <span className="gtfa-recommended">{option.recommended}</span> : null}
+            {option.versionBadge ? <span className={`gtfa-ver-pill${option.versionBadge.tone === 'warn' ? ' warn' : ''}`} style={{ fontWeight: 600 }}>{option.versionBadge.text}</span> : null}
+          </span>
           {option.description ? <span style={{ ...styles.hint, display: 'block', marginTop: 3 }}>{option.description}</span> : null}
         </span>
       </button>;
@@ -2765,6 +2771,29 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
     };
   }, [versionStatus, draft.egress, draft.actor]);
 
+  const publicActorBadge = useMemo(() => {
+    const obs = versionStatus?.observedPublicActor
+      ?? (versionStatus?.egress === 'actor-public' ? versionStatus.observedActor : null);
+    return obs ? { text: `v${obs.version}`, tone: 'neutral' as const } : undefined;
+  }, [versionStatus]);
+
+  const ownActorBadge = useMemo(() => {
+    if (!versionStatus) return undefined;
+    const obs = versionStatus.observedOwnActor
+      ?? (versionStatus.egress === 'actor-own' ? versionStatus.observedActor : null);
+    if (!obs) return undefined;
+    if (draft.actor.trim() && obs.actorId !== draft.actor.trim()) return undefined;
+    const target = versionStatus.latestRelease?.version ?? versionStatus.pluginVersion;
+    const olderVersion = (compareSemver(obs.version, versionStatus.pluginVersion) ?? 0) < 0
+      || (compareSemver(obs.version, target) ?? 0) < 0;
+    const olderCatalog = obs.baselineCatalogRevision < versionStatus.baselineCatalogRevision;
+    const outdated = olderVersion || olderCatalog;
+    return {
+      text: outdated ? `v${obs.version} · ${t('actorCardUpdateTag')}` : `v${obs.version}`,
+      tone: outdated ? ('warn' as const) : ('neutral' as const),
+    };
+  }, [versionStatus, draft.actor, t]);
+
   return <form className="gtfa-settings" style={styles.page} onSubmit={event => { event.preventDefault(); void save(); }}>
     <style dangerouslySetInnerHTML={{ __html: SETTINGS_CSS }} />
     <UpdateBanner
@@ -2785,8 +2814,8 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
       <Segmented label={t('egress')} value={draft.egress} disabled={!editable}
         options={[
           { value: 'local', label: t('egressLocal'), description: t('routeLocalDescription'), icon: 'laptop' },
-          { value: 'actor-public', label: t('egressPublic'), description: t('routePublicDescription'), icon: 'cloud', recommended: t('recommended') },
-          { value: 'actor-own', label: t('egressOwn'), description: t('routeOwnDescription'), icon: 'server' },
+          { value: 'actor-public', label: t('egressPublic'), description: t('routePublicDescription'), icon: 'cloud', recommended: t('recommended'), versionBadge: publicActorBadge },
+          { value: 'actor-own', label: t('egressOwn'), description: t('routeOwnDescription'), icon: 'server', versionBadge: ownActorBadge },
         ]}
         onChange={value => { if (value !== 'actor-own') resetDeployment(); edit({ egress: value, egressNotice: undefined }); setTestResult(null); }} />
       {draft.egressNotice ? <p style={styles.warning} role="status">

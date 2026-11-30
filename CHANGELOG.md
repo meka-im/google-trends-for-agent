@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.51 — 2026-11-30
+
+### Show observed Actor versions on Settings egress cards
+- Expose `observedPublicActor` and `observedOwnActor` in `/api/gtfa.version` so Settings displays observed version badges directly on the **Public Actor** and **My Actor** cards, highlighting outdated personal Actors with a `vX.Y.Z · Update` badge (`src/version-check.ts`, `src/dsh-version.ts`, `src/client/index.tsx`).
+
 ## 0.2.50 — 2026-11-30
 
 ### Reduce HTTP 429 rate limits on Apify Actor runs
