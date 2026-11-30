@@ -27,6 +27,18 @@ function template(text: string, values: Record<string, string | number>): string
   return text.replace(/\{(\w+)\}/g, (_, key: string) => String(values[key] ?? ''));
 }
 
+/** Detect the OS-appropriate quit shortcut for Desktop restart instructions. */
+export function detectQuitShortcut(platformHint?: string): string | null {
+  const raw = (platformHint ?? (typeof navigator !== 'undefined'
+    ? ((navigator as { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || navigator.userAgent || '')
+    : '')).toLowerCase();
+  if (!raw) return null;
+  if (raw.includes('mac') || raw.includes('darwin')) return '⌘Q';
+  if (raw.includes('win')) return 'Alt+F4';
+  if (raw.includes('linux') || raw.includes('x11')) return 'Ctrl+Q';
+  return null;
+}
+
 export async function loadVersionStatus(refresh = false, signal?: AbortSignal): Promise<VersionStatusSnapshot | null> {
   try {
     const response = await fetch(refresh ? `${VERSION_URL}?refresh=1` : VERSION_URL, {
@@ -298,6 +310,7 @@ export function UpdateBanner({
   }
 
   if (upgradeDoneVersion) {
+    const quitShortcut = detectQuitShortcut();
     return <aside className="gtfa-update-banner warn" role="status">
       <div className="gtfa-update-row">
         <span className="gtfa-update-icon"><Icon name="check" size={14} /></span>
@@ -306,7 +319,11 @@ export function UpdateBanner({
             <span>{t('updateDoneTitle')}</span>
             <span className="gtfa-ver-pill ok">v{status.pluginVersion} → v{upgradeDoneVersion}</span>
           </div>
-          <p className="gtfa-update-sub">{template(t('updateDoneSub'), { version: upgradeDoneVersion })}</p>
+          <p className="gtfa-update-sub">
+            {quitShortcut
+              ? template(t('updateDoneSubShortcut'), { version: upgradeDoneVersion, shortcut: quitShortcut })
+              : template(t('updateDoneSub'), { version: upgradeDoneVersion })}
+          </p>
         </div>
       </div>
     </aside>;

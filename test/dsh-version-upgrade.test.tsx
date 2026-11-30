@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EN } from '../src/client/index.js';
-import { UpdateBanner, dismissKeyForStatus, resolveUpdateMode } from '../src/client/update-banner.js';
+import { UpdateBanner, detectQuitShortcut, dismissKeyForStatus, resolveUpdateMode } from '../src/client/update-banner.js';
 import { createVersionStatusMonitor, detectDshProfileName, extractReleaseHighlights } from '../src/dsh-version.js';
 import { QueryHistoryStore } from '../src/query-history.js';
 import {
@@ -342,5 +342,12 @@ describe('UpdateBanner UI', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('detects OS-specific quit shortcuts cleanly', () => {
+    expect(detectQuitShortcut('MacIntel')).toBe('⌘Q');
+    expect(detectQuitShortcut('Win32')).toBe('Alt+F4');
+    expect(detectQuitShortcut('Linux x86_64')).toBe('Ctrl+Q');
+    expect(detectQuitShortcut('')).toBeNull();
   });
 });

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.48 — 2026-11-30
+
+### OS-aware restart shortcut in upgrade banner
+- Show the platform-appropriate quit shortcut (`⌘Q` on macOS, `Alt+F4` on Windows, `Ctrl+Q` on Linux, with a neutral fallback when unknown) in the post-upgrade restart instruction banner (`src/client/update-banner.tsx`, `src/client/index.tsx`).
+
 ## 0.2.47 — 2026-11-30
 
 ### Reliable one-click upgrade under pnpm minimumReleaseAge & Electron runtime
