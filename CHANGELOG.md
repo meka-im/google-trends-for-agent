@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.52 — 2026-11-30
+
+### Smooth Google Trends-style curves in Dashboard TrendChart
+- Upgrade `TrendChart` from jagged segmented polylines to continuous Fritsch–Carlson monotone cubic Hermite splines (zero overshoot) across internal low-sample gaps, with a dashed tail segment for the latest unsettled point matching Google Trends' official chart style (`src/client/trend-chart.tsx`).
+
 ## 0.2.51 — 2026-11-30
 
 ### Show observed Actor versions on Settings egress cards

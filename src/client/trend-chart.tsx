@@ -15,6 +15,70 @@ const validBand = (point: VolumeBandPoint): point is VolumeBandPoint & { low: nu
 export const hasChartPoints = (series: Pick<ChartSeries, 'points' | 'range'>) =>
   series.points.some(point => point.value !== null && validStamp(point.t)) || Boolean(series.range?.points.some(validBand));
 
+interface Point2D { x: number; y: number }
+
+/**
+ * Compute Fritsch–Carlson monotone cubic Hermite spline segments (zero overshoot,
+ * matching Google Trends' smooth continuous curve). Returns one SVG `C ...`
+ * command per adjacent pair so the final unsettled tail can be styled dashed.
+ */
+export function monotoneSplineSegments(pts: Point2D[]): string[] {
+  const n = pts.length;
+  if (n < 2) return [];
+  const dx: number[] = [];
+  const dy: number[] = [];
+  const slopes: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const h = pts[i + 1]!.x - pts[i]!.x;
+    const d = pts[i + 1]!.y - pts[i]!.y;
+    dx.push(h);
+    dy.push(d);
+    slopes.push(h === 0 ? 0 : d / h);
+  }
+  const tangents: number[] = new Array(n).fill(0);
+  tangents[0] = slopes[0]!;
+  tangents[n - 1] = slopes[n - 2]!;
+  for (let i = 1; i < n - 1; i++) {
+    const prev = slopes[i - 1]!;
+    const next = slopes[i]!;
+    if (prev === 0 || next === 0 || Math.sign(prev) !== Math.sign(next)) {
+      tangents[i] = 0;
+    } else {
+      const hPrev = dx[i - 1]!;
+      const hNext = dx[i]!;
+      tangents[i] = (3 * (hPrev + hNext)) / ((2 * hNext + hPrev) / prev + (hNext + 2 * hPrev) / next);
+    }
+  }
+  for (let i = 0; i < n - 1; i++) {
+    const s = slopes[i]!;
+    if (s === 0) {
+      tangents[i] = 0;
+      tangents[i + 1] = 0;
+      continue;
+    }
+    const alpha = tangents[i]! / s;
+    const beta = tangents[i + 1]! / s;
+    const norm = Math.hypot(alpha, beta);
+    if (norm > 3) {
+      const scale = 3 / norm;
+      tangents[i] = scale * alpha * s;
+      tangents[i + 1] = scale * beta * s;
+    }
+  }
+  const cmds: string[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = pts[i]!;
+    const p1 = pts[i + 1]!;
+    const h = dx[i]!;
+    const c1x = p0.x + h / 3;
+    const c1y = p0.y + (tangents[i]! * h) / 3;
+    const c2x = p1.x - h / 3;
+    const c2y = p1.y - (tangents[i + 1]! * h) / 3;
+    cmds.push(`C${c1x.toFixed(2)},${c1y.toFixed(2)} ${c2x.toFixed(2)},${c2y.toFixed(2)} ${p1.x.toFixed(2)},${p1.y.toFixed(2)}`);
+  }
+  return cmds;
+}
+
 function segments<T>(points: (T | null)[]): T[][] {
   const lines: T[][] = [];
   let line: T[] = [];
@@ -37,14 +101,19 @@ export function TrendChart({ series, traffic, label, empty, logLabel, perDay = '
 }) {
   const gradId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const [hover, setHover] = useState<{ stamp: number; left: number } | null>(null);
-  const curves = series.map(row => ({
-    ...row,
-    lines: segments<LineSample>(row.points.map(point => point.value !== null && validStamp(point.t)
-      ? { stamp: Date.parse(point.t), value: point.value } : null)),
-    bands: segments<BandSample>((row.range?.points ?? []).map(point => validBand(point)
-      ? { stamp: Date.parse(point.t), low: point.low, high: point.high } : null)),
-  }));
-  const lines = curves.flatMap(row => row.lines.flat());
+  const curves = series.map(row => {
+    const validPoints = row.points
+      .filter((point): point is { t: string; value: number } => point.value !== null && validStamp(point.t))
+      .map(point => ({ stamp: Date.parse(point.t), value: point.value }))
+      .sort((a, b) => a.stamp - b.stamp);
+    return {
+      ...row,
+      pointsList: validPoints,
+      bands: segments<BandSample>((row.range?.points ?? []).map(point => validBand(point)
+        ? { stamp: Date.parse(point.t), low: point.low, high: point.high } : null)),
+    };
+  });
+  const lines = curves.flatMap(row => row.pointsList);
   const bands = curves.flatMap(row => row.bands.flat());
   const values = [...lines.map(point => point.value), ...bands.flatMap(point => [point.low, point.high])];
   if (!values.length) return <div className="gd-empty"><p>{empty}</p></div>;
@@ -75,7 +144,7 @@ export function TrendChart({ series, traffic, label, empty, logLabel, perDay = '
   const active = hover && buckets.includes(hover.stamp) ? hover : null;
   const readings = active ? curves.map(row => ({
     term: row.term, color: row.color,
-    value: row.lines.flat().find(point => point.stamp === active.stamp)?.value,
+    value: row.pointsList.find(point => point.stamp === active.stamp)?.value,
     band: row.bands.flat().find(point => point.stamp === active.stamp),
   })) : [];
   return <div className="gd-chart-wrap"><svg className="gd-trend-chart" viewBox="0 0 672 252" role="img" aria-label={logarithmic ? label + ' · ' + logLabel : label}>
@@ -90,22 +159,36 @@ export function TrendChart({ series, traffic, label, empty, logLabel, perDay = '
       <line x1={padL} x2={padL + plotW} y1={y(value)} y2={y(value)} stroke="var(--gtfa-line)" strokeDasharray={idx === 0 ? undefined : '2 3'} />
       <text x={padL - 10} y={y(value) + 3.5} textAnchor="end">{tickText.format(value)}</text>
     </g>)}
-    {curves.map(row => <g key={row.term}>
-      {row.bands.map((band, index) => {
-        const upper = band.map(point => position(point.stamp, point.high));
-        const lower = [...band].reverse().map(point => position(point.stamp, point.low));
-        const coordinates = [...upper, ...lower];
-        return <path key={index} d={'M' + coordinates.join(' L') + ' Z'}
-          fill={row.color} fillOpacity=".2" stroke={row.color} strokeWidth="1.2" strokeLinejoin="round" />;
-      })}
-      {singleLine && row.lines.map((line, index) => line.length > 1
-        ? <path key={`area-${index}`} d={`M${line.map(point => position(point.stamp, point.value)).join(' L')} L${x(line.at(-1)!.stamp).toFixed(2)},${baseY} L${x(line[0]!.stamp).toFixed(2)},${baseY} Z`}
-          fill={`url(#gd-area-${gradId})`} /> : null)}
-      {row.lines.map((line, index) => line.length === 1
-        ? <circle key={index} cx={x(line[0]!.stamp)} cy={y(line[0]!.value)} r="3" fill={row.color} />
-        : <path key={index} d={'M' + line.map(point => position(point.stamp, point.value)).join(' L')}
-          fill="none" stroke={row.color} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />)}
-    </g>)}
+    {curves.map(row => {
+      const coords = row.pointsList.map(point => ({ x: x(point.stamp), y: y(point.value) }));
+      const splineCmds = monotoneSplineSegments(coords);
+      const hasDashedTail = coords.length >= 3;
+      const solidCmds = hasDashedTail ? splineCmds.slice(0, -1) : splineCmds;
+      const tailCmd = hasDashedTail ? splineCmds.at(-1) : null;
+      const fullPath = coords.length > 1 ? `M${coords[0]!.x.toFixed(2)},${coords[0]!.y.toFixed(2)} ${splineCmds.join(' ')}` : '';
+      const solidPath = coords.length > 1 && solidCmds.length
+        ? `M${coords[0]!.x.toFixed(2)},${coords[0]!.y.toFixed(2)} ${solidCmds.join(' ')}` : '';
+      const tailPath = tailCmd
+        ? `M${coords.at(-2)!.x.toFixed(2)},${coords.at(-2)!.y.toFixed(2)} ${tailCmd}` : '';
+      return <g key={row.term}>
+        {row.bands.map((band, index) => {
+          const upper = band.map(point => position(point.stamp, point.high));
+          const lower = [...band].reverse().map(point => position(point.stamp, point.low));
+          const coordinates = [...upper, ...lower];
+          return <path key={index} d={'M' + coordinates.join(' L') + ' Z'}
+            fill={row.color} fillOpacity=".2" stroke={row.color} strokeWidth="1.2" strokeLinejoin="round" />;
+        })}
+        {singleLine && fullPath
+          ? <path d={`${fullPath} L${coords.at(-1)!.x.toFixed(2)},${baseY} L${coords[0]!.x.toFixed(2)},${baseY} Z`}
+            fill={`url(#gd-area-${gradId})`} /> : null}
+        {coords.length === 1
+          ? <circle cx={coords[0]!.x} cy={coords[0]!.y} r="3" fill={row.color} />
+          : <>
+            {solidPath ? <path d={solidPath} fill="none" stroke={row.color} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /> : null}
+            {tailPath ? <path d={tailPath} fill="none" stroke={row.color} strokeWidth="2.2" strokeLinecap="round" strokeDasharray="3 4" strokeOpacity="0.82" /> : null}
+          </>}
+      </g>;
+    })}
     {xTicks.map(fraction => <text key={fraction} x={padL + plotW * fraction} y="238"
       textAnchor={fraction === 0 ? 'start' : fraction === 1 ? 'end' : 'middle'}>{dateText(start + fraction * (end - start))}</text>)}
     {active && <g pointerEvents="none">

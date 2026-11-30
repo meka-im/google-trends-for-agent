@@ -162,7 +162,10 @@ describe('dashboard interactions', () => {
     const { container } = render(<TrendChart series={series} traffic label="Volume" empty="No curve" logLabel="Log scale" />);
     expect(screen.getByRole('img', { name: 'Volume · Log scale' })).toBeDefined();
     expect(container.querySelectorAll('path[fill="blue"]')).toHaveLength(2);
-    expect(container.querySelectorAll('path[stroke="purple"]')).toHaveLength(1);
+    const purplePaths = container.querySelectorAll('path[stroke="purple"]');
+    expect(purplePaths).toHaveLength(2);
+    expect(purplePaths[0]?.getAttribute('d')).toContain('C');
+    expect(purplePaths[1]?.getAttribute('stroke-dasharray')).toBeTruthy();
   });
   it('keeps one in-flight query alive across leaving and reopening the panel, including real progress', async () => {
     let finish!: () => void;
