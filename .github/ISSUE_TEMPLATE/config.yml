@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Interactive Demo & Documentation
+    url: https://meka.im/google-trends-for-agent
+    about: Try Google Trends calibration online and browse setup guides
+  - name: Open Google Ads Calibration Anchors Dataset
+    url: https://meka.im/datasets/google-trends-anchors
+    about: Inspect the 59 open calibration anchors and methodology
+  - name: Report a Security Vulnerability
+    url: https://github.com/meka-im/google-trends-for-agent/security/advisories/new
+    about: Privately report security issues instead of opening a public issue

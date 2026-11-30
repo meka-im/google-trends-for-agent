@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a bug in gtfa CLI, gtfa-mcp, Apify Actor, or the dsh plugin
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      options:
+        - gtfa CLI
+        - gtfa-mcp (MCP server)
+        - dsh plugin (Desktop / Web)
+        - Apify Actor
+        - Node.js Library API
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: e.g. 0.2.52
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `npx -y -p google-trends-for-agent gtfa ask "pytrends" --validate --json`
+        2. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output / logs (redact any tokens or proxy credentials)
+      render: text
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: e.g. macOS 15, Node 22.x, Codex / Claude Code / Cursor / dsh Desktop
