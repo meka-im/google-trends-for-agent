@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { access, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { parseActorRuntime, type ActorRuntime } from './actor-runtime.js';
@@ -69,11 +69,11 @@ async function resolveCliBinary(name: 'dsh' | 'pnpm', envKey: string, env: NodeJ
 function buildAugmentedPath(env: NodeJS.ProcessEnv): string {
   const home = env.HOME?.trim() || homedir();
   const extras = [join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
-  const current = (env.PATH ?? '').split(':').filter(Boolean);
+  const current = (env.PATH ?? '').split(delimiter).filter(Boolean);
   for (const dir of extras) {
     if (!current.includes(dir)) current.push(dir);
   }
-  return current.join(':');
+  return current.join(delimiter);
 }
 
 async function readInstalledProfileVersion(profileName: string, env: NodeJS.ProcessEnv): Promise<string | null> {
@@ -438,11 +438,22 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
     const command = formatUpgradeCommand(profileName);
     if (options.runUpgrade) {
       const outcome = await options.runUpgrade(profileName, signal);
+      const installedVersion = outcome.installedVersion ?? null;
+      if (outcome.ok && installedVersion && (compareSemver(installedVersion, pluginVersion) ?? 0) <= 0) {
+        return {
+          ok: false,
+          profileName,
+          command,
+          installedVersion,
+          restartRequired: false,
+          message: `Profile "${profileName}" resolved to v${installedVersion} (not newer than v${pluginVersion}). If a new release was just published, wait 1–2 minutes for npm indexing and retry.`,
+        };
+      }
       return {
         ok: outcome.ok,
         profileName,
         command,
-        installedVersion: outcome.installedVersion ?? null,
+        installedVersion,
         restartRequired: outcome.ok,
         ...(outcome.message ? { message: outcome.message } : {}),
       };
@@ -464,16 +475,16 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
           } catch { /* Try next candidate. */ }
         }
         if (bundledPnpm) {
-          await execFileAsync(process.execPath, [bundledPnpm, 'add', 'google-trends-for-agent@latest'], {
+          await execFileAsync(process.execPath, [bundledPnpm, 'add', '--config.minimum-release-age=0', 'google-trends-for-agent@latest'], {
             cwd: profileDir,
             timeout: 120_000,
             maxBuffer: 2 * 1024 * 1024,
             signal,
-            env,
+            env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
           });
         } else {
           const pnpmBin = await resolveCliBinary('pnpm', 'PNPM_BIN', env);
-          await execFileAsync(pnpmBin, ['add', 'google-trends-for-agent@latest'], {
+          await execFileAsync(pnpmBin, ['add', '--config.minimum-release-age=0', 'google-trends-for-agent@latest'], {
             cwd: profileDir,
             timeout: 120_000,
             maxBuffer: 2 * 1024 * 1024,
@@ -483,7 +494,7 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
         }
       } else {
         const dshBin = await resolveCliBinary('dsh', 'DSH_BIN', env);
-        await execFileAsync(dshBin, ['plugin', '--profile', profileName, 'add', 'google-trends-for-agent@latest'], {
+        await execFileAsync(dshBin, ['plugin', '--profile', profileName, 'add', '--config.minimum-release-age=0', 'google-trends-for-agent@latest'], {
           timeout: 120_000,
           maxBuffer: 2 * 1024 * 1024,
           signal,
@@ -491,6 +502,16 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
         });
       }
       const installedVersion = await readInstalledProfileVersion(profileName, env);
+      if (installedVersion && (compareSemver(installedVersion, pluginVersion) ?? 0) <= 0) {
+        return {
+          ok: false,
+          profileName,
+          command,
+          installedVersion,
+          restartRequired: false,
+          message: `Profile "${profileName}" resolved to v${installedVersion} (not newer than v${pluginVersion}). If a new release was just published, wait 1–2 minutes for npm indexing and retry.`,
+        };
+      }
       return {
         ok: true,
         profileName,

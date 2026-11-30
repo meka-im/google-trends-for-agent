@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.47 — 2026-11-30
+
+### Reliable one-click upgrade under pnpm minimumReleaseAge & Electron runtime
+- Pass `--config.minimum-release-age=0` in both one-click upgrades (`POST /api/gtfa.plugin-upgrade`) and fallback upgrade commands so newly published releases are never silently downgraded by `dsh`'s `pnpm 11` supply-chain cooldown policy (`src/version-check.ts`, `src/dsh-version.ts`).
+- Set `ELECTRON_RUN_AS_NODE=1` when invoking Electron's `process.execPath` to run DeepSeek Harness's bundled `pnpm.mjs`, preventing Electron Desktop from spawning a second app window, and use cross-platform `path.delimiter` for `PATH` augmentation (`src/dsh-version.ts`).
+- Verify `installedVersion > pluginVersion` after running the upgrade command so npm indexing delays or policy rollbacks report an actionable error instead of falsely claiming success (`src/dsh-version.ts`).
+
 ## 0.2.46 — 2026-11-30
 
 ### One-click dsh plugin upgrade & cloud Actor 429 UX polish

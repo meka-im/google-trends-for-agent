@@ -295,8 +295,22 @@ describe('UpdateBanner UI', () => {
       paths: ['/Users/demo/.dsh/profiles/desktop/node_modules/google-trends-for-agent/dist'],
     })).toBe('desktop');
     expect(detectDshProfileName({ env: {} as NodeJS.ProcessEnv, paths: ['/tmp/other'] })).toBe('web');
-    expect(formatUpgradeCommand('desktop')).toBe('pnpm --dir ~/.dsh/profiles/desktop add google-trends-for-agent@latest');
-    expect(formatUpgradeCommand('tui')).toBe('dsh plugin --profile tui add google-trends-for-agent@latest');
+    expect(formatUpgradeCommand('desktop')).toBe('pnpm --dir ~/.dsh/profiles/desktop add --config.minimum-release-age=0 google-trends-for-agent@latest');
+    expect(formatUpgradeCommand('tui')).toBe('dsh plugin --profile tui add --config.minimum-release-age=0 google-trends-for-agent@latest');
+  });
+
+  it('rejects silent no-op or cooldown downgrade during one-click upgrade', async () => {
+    const dir = makeTempDir();
+    const monitor = createVersionStatusMonitor({
+      getSnapshotDir: () => dir,
+      pluginVersion: '0.2.46',
+      profileName: 'desktop',
+      runUpgrade: async () => ({ ok: true, installedVersion: '0.2.44' }),
+    });
+    const res = await monitor.upgradePlugin!();
+    expect(res.ok).toBe(false);
+    expect(res.restartRequired).toBe(false);
+    expect(res.message).toContain('0.2.44');
   });
 
   it('runs one-click plugin upgrade and shows restart prompt on success', async () => {

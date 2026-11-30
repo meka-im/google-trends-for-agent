@@ -4,7 +4,7 @@ import { GTFA_SOURCE_URL, type EgressMode } from './options.js';
 
 export const GTFA_RELEASES_URL = `${GTFA_SOURCE_URL}/releases`;
 export const GTFA_LATEST_RELEASE_API_URL = 'https://api.github.com/repos/meka-im/google-trends-for-agent/releases/latest';
-export const GTFA_UPGRADE_COMMAND = 'dsh plugin --profile web add google-trends-for-agent@latest';
+export const GTFA_UPGRADE_COMMAND = 'dsh plugin --profile web add --config.minimum-release-age=0 google-trends-for-agent@latest';
 export const VERSION_STATUS_PATH = '/api/gtfa.version';
 export const PLUGIN_UPGRADE_PATH = '/api/gtfa.plugin-upgrade';
 
@@ -16,9 +16,9 @@ export function formatUpgradeCommand(profileName?: string | null): string {
     ? profileName.trim()
     : 'web';
   if (clean === 'desktop') {
-    return 'pnpm --dir ~/.dsh/profiles/desktop add google-trends-for-agent@latest';
+    return 'pnpm --dir ~/.dsh/profiles/desktop add --config.minimum-release-age=0 google-trends-for-agent@latest';
   }
-  return `dsh plugin --profile ${clean} add google-trends-for-agent@latest`;
+  return `dsh plugin --profile ${clean} add --config.minimum-release-age=0 google-trends-for-agent@latest`;
 }
 
 export interface PluginUpgradeResult {
