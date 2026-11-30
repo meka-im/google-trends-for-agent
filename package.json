@@ -129,7 +129,7 @@
     "type": "git",
     "url": "git+https://github.com/meka-im/google-trends-for-agent.git"
   },
-  "homepage": "https://github.com/meka-im/google-trends-for-agent",
+  "homepage": "https://meka.im/google-trends-for-agent",
   "bugs": {
     "url": "https://github.com/meka-im/google-trends-for-agent/issues"
   },
