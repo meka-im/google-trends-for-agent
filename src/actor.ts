@@ -68,7 +68,7 @@ try {
   const snapshotDir = process.env.GTFA_SNAPSHOT_DIR || '/tmp/gtfa/snapshots';
   const chartDir = process.env.GTFA_CHART_DIR || '/tmp/gtfa/charts';
   const relayTransport = proxyTransport ?? createDefaultTransport();
-  const retryOptions = proxyTransport ? { defaultMaxRetries: 2 as const } : {};
+  const retryOptions = proxyTransport ? { defaultMaxRetries: 4 as const } : {};
   const tools: GtfaTool[] = createTools({
     transport: relayTransport,
     defaultGeo: geo,

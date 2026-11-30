@@ -206,6 +206,23 @@ export class OnDemandActorClient {
   }
 }
 
+/** Replace local-CLI proxy hints in Actor-originated 429/challenge errors with cloud Actor guidance. */
+export function rewriteActorErrorMessage(result: Record<string, unknown>): Record<string, unknown> {
+  const err = row(result.error);
+  if (typeof err.code !== 'string' || typeof err.message !== 'string') return result;
+  if (!/HTTPS_PROXY|HTTP_PROXY/i.test(err.message)) return result;
+  let nextMessage: string | null = null;
+  if (err.code === 'RATE_LIMITED') {
+    nextMessage = 'Google Trends rate limit (HTTP 429) on the Apify Actor. Proxies were rotated, but Google still rate-limited this run—wait a few seconds and retry.';
+  } else if (err.code === 'BLOCKED') {
+    nextMessage = 'Google Trends returned a challenge (CAPTCHA/unusual traffic) on the Apify Actor. Wait a moment and retry.';
+  } else if (err.code === 'TRENDS_TIMEOUT') {
+    nextMessage = 'Google Trends timed out on the Apify Actor. Wait a moment and retry.';
+  }
+  if (!nextMessage) return result;
+  return { ...result, error: { ...err, message: nextMessage } };
+}
+
 /** Local result reuse avoids starting an Actor at all on a snapshot cache hit. */
 export async function callActorTool(client: OnDemandActorClient, options: {
   token: string; actorId: string; name: GtfaTool['name']; input: Record<string, unknown>;
@@ -253,8 +270,8 @@ export async function callActorTool(client: OnDemandActorClient, options: {
       settings: cloudSettings, history: history.slice(0, 12),
     }, options.signal, options.progress, options.started, options.onRunFinished);
     throwIfAborted(options.signal);
-    result = { ...output.result, meta: { ...row(output.result.meta), actorRunId: output.runId, execution: 'on-demand', actorRuntime: output.runtime,
-      ...(output.usageUsd !== undefined ? { actorUsageUsd: output.usageUsd } : {}) } };
+    result = rewriteActorErrorMessage({ ...output.result, meta: { ...row(output.result.meta), actorRunId: output.runId, execution: 'on-demand', actorRuntime: output.runtime,
+      ...(output.usageUsd !== undefined ? { actorUsageUsd: output.usageUsd } : {}) } });
     const runtimeWarning = describeActorRuntimeDrift(output.runtime, VERSION, BASELINE_CATALOG_REVISION, options.egress).warning;
     if (runtimeWarning) result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), runtimeWarning];
     for (const snapshot of output.snapshots) {

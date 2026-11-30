@@ -6,6 +6,29 @@ export const GTFA_RELEASES_URL = `${GTFA_SOURCE_URL}/releases`;
 export const GTFA_LATEST_RELEASE_API_URL = 'https://api.github.com/repos/meka-im/google-trends-for-agent/releases/latest';
 export const GTFA_UPGRADE_COMMAND = 'dsh plugin --profile web add google-trends-for-agent@latest';
 export const VERSION_STATUS_PATH = '/api/gtfa.version';
+export const PLUGIN_UPGRADE_PATH = '/api/gtfa.plugin-upgrade';
+
+const SAFE_PROFILE_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+
+/** Build the profile-specific upgrade command (Desktop profile is Electron-managed, so dsh CLI blocks --profile desktop). */
+export function formatUpgradeCommand(profileName?: string | null): string {
+  const clean = typeof profileName === 'string' && SAFE_PROFILE_RE.test(profileName.trim())
+    ? profileName.trim()
+    : 'web';
+  if (clean === 'desktop') {
+    return 'pnpm --dir ~/.dsh/profiles/desktop add google-trends-for-agent@latest';
+  }
+  return `dsh plugin --profile ${clean} add google-trends-for-agent@latest`;
+}
+
+export interface PluginUpgradeResult {
+  ok: boolean;
+  profileName: string;
+  command: string;
+  installedVersion: string | null;
+  restartRequired: boolean;
+  message?: string;
+}
 
 export interface ReleaseInfo {
   version: string;
@@ -33,6 +56,8 @@ export interface VersionStatusSnapshot {
   actorUpdateAvailable: boolean;
   checkedAt: string | null;
   checkError: VersionCheckErrorCode | null;
+  profileName?: string | null;
+  upgradeCommand?: string | null;
 }
 
 export interface ParsedSemver {
@@ -171,6 +196,13 @@ export function parseVersionStatus(value: unknown): VersionStatusSnapshot | null
   const checkError = row.checkError === 'network' || row.checkError === 'rate-limited' || row.checkError === 'http'
     ? row.checkError : null;
 
+  const profileName = typeof row.profileName === 'string' && SAFE_PROFILE_RE.test(row.profileName.trim())
+    ? row.profileName.trim() : null;
+  const upgradeCommand = typeof row.upgradeCommand === 'string'
+    && (row.upgradeCommand.trim().startsWith('dsh plugin ') || row.upgradeCommand.trim().startsWith('pnpm '))
+    ? row.upgradeCommand.trim()
+    : profileName ? formatUpgradeCommand(profileName) : null;
+
   return {
     pluginVersion: row.pluginVersion,
     baselineCatalogRevision: row.baselineCatalogRevision,
@@ -182,5 +214,7 @@ export function parseVersionStatus(value: unknown): VersionStatusSnapshot | null
     actorUpdateAvailable: row.actorUpdateAvailable === true,
     checkedAt: typeof row.checkedAt === 'string' && Number.isFinite(Date.parse(row.checkedAt)) ? row.checkedAt : null,
     checkError,
+    ...(profileName ? { profileName } : {}),
+    ...(upgradeCommand ? { upgradeCommand } : {}),
   };
 }

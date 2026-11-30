@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.46 — 2026-11-30
+
+### One-click dsh plugin upgrade & cloud Actor 429 UX polish
+- Add a one-click **Upgrade now** action (`POST /api/gtfa.plugin-upgrade`) in the dsh update banner with automatic profile detection (`desktop` vs `web`/`tui`), using DeepSeek Harness's bundled `pnpm` runtime for the Electron-managed `desktop` profile and `dsh plugin --profile <name>` for CLI profiles, plus matching fallback commands (`src/version-check.ts`, `src/dsh-version.ts`, `src/dsh-routes.ts`, `src/client/update-banner.tsx`).
+- Downgrade Dashboard display from red **Blocked** to **Partial** with a calm hint whenever primary trend chart data already loaded and only secondary related queries or companion windows hit HTTP 429 (`src/client/dashboard.tsx`, `src/client/dashboard-locale.ts`).
+- Replace local-only `HTTPS_PROXY/HTTP_PROXY` hints on cloud Actor 429/challenge errors with accurate Apify Actor guidance, and raise the Actor's proxy-rotation retry budget from `2` to `4` (`src/actor-on-demand.ts`, `src/actor.ts`, `src/core.ts`, `src/trending.ts`, `src/client.ts`).
+
 ## 0.2.45 — 2026-11-30
 
 ### npm package metadata & migration guide links

@@ -101,7 +101,7 @@ export async function fetchTrending(input: TrendingInput, options: TrendingOptio
       [input.minVolume, input.limit].some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 0)) ||
       (input.categories !== undefined && (!Array.isArray(input.categories) || !input.categories.every(n => Number.isSafeInteger(n) && n > 0))) ||
       (options.timeoutMs !== undefined && (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)) ||
-      (options.maxRetries !== undefined && (!Number.isSafeInteger(options.maxRetries) || options.maxRetries < 0 || options.maxRetries > 2))) {
+      (options.maxRetries !== undefined && (!Number.isSafeInteger(options.maxRetries) || options.maxRetries < 0 || options.maxRetries > 4))) {
       throw new GTrendsError('INVALID_INPUT', 'invalid geo, hours, language, filters, retries, or timeout');
     }
     const limiter = options.limiter ?? new RateLimiter({ ...options, minIntervalMs: options.minIntervalMs ?? 1500 });

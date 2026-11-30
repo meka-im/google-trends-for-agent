@@ -875,13 +875,15 @@ function Result({ saved, actorRuns, metric, setMetric, t, egress, estimate, busy
 
   if (record.tool === 'trends_now') return <div className="gd-results">{actionBanner}<div className="gd-toolbar"><div><h2>{t('dashNow')} <Badge record={record} t={t} /></h2><p>{record.geo} · {record.time} · {t('dashReadSaved')}</p></div></div><div className="gd-related">{array(result.byGeo).map((region, index) => <article className="gd-card" key={index}><h3>{regionLabel(String(region.geo), isZh ? 'zh' : 'en')}</h3>{array(region.items).map((item, i) => <p key={i}><span>{i + 1}. {String(item.title ?? item.query ?? '')}</span><strong>{String(item.trafficLabel ?? item.traffic ?? '—')}</strong></p>)}{!array(region.items).length ? <p className="gd-muted">{t('dashUnavailable')}</p> : null}</article>)}</div>{errorMessage && !isLocalFailure && !isActorConfigError ? <p className="gd-error" role="alert">{errorMessage}</p> : null}</div>;
   const showLegend = !failedEmpty && (legend.length > 1 || legend.some(row => !hasChartPoints(row) || row.range?.points.length));
+  const partialRateLimited = record.status === 'blocked' && !failedEmpty;
+  const displayRecord = partialRateLimited ? { ...record, status: 'partial' as const } : record;
   return <div className="gd-results">
     {actionBanner}
     <div className="gd-result-grid">
       <article className="gd-card gd-chart-card">
         <div className="gd-result-head">
           <div className="gd-result-title-block">
-            <div className="gd-result-title-row"><h2>{record.terms.join(' vs ')}</h2><Badge record={record} t={t} /></div>
+            <div className="gd-result-title-row"><h2>{record.terms.join(' vs ')}</h2><Badge record={displayRecord} t={t} /></div>
             <div className="gd-result-meta">
               <span>{t(currentMetric === 'traffic' ? 'dashMetricVolume' : 'dashMetricIndex')}</span><span>·</span>
               <span>{regionLabel(record.geo, isZh ? 'zh' : 'en')}</span><span>·</span>
@@ -951,7 +953,7 @@ function Result({ saved, actorRuns, metric, setMetric, t, egress, estimate, busy
           <VolumeCards saved={saved} t={t} busy={busy} egress={egress} estimate={estimate} />
           {!result.ok && errorCode ? <div className="gd-status-box">
             <span>{t('dashQueryStatus')}</span>
-            <span className="gd-badge blocked">{errorCode}</span>
+            <span className={`gd-badge ${partialRateLimited ? 'partial' : 'blocked'}`}>{partialRateLimited ? t('dashPartial') : errorCode}</span>
           </div> : null}
           <details className="gd-query-details" open={!result.ok}><summary><span>{t('dashQueryDetails')}</span><svg className="gd-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg></summary><dl>{[[t('dashFetchedAt'), dateText(record.fetchedAt, true)], [t('dashCalledAt'), dateText(record.createdAt, true)], [t('dashRunDuration'), duration(record.durationMs)], [t('dashEgress'), egressLabel(record.egress, t)], [t('dashSources'), t(record.source === 'manual' ? 'dashManual' : 'dashAgent')], [t('dashDetailActorCost'), costSummaryValue], ...(errorMessage ? [[t('dashRawErrorLabel'), errorMessage]] : [])].map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>{costInfo.runs.length > 0 ? <div className="gd-detail-runs"><span className="gd-detail-runs-head">{t('dashDetailRunsList')} ({costInfo.runs.length})</span>{costInfo.runs.map(item => <div className="gd-detail-run-row" key={item.runId}><span className="gd-detail-run-meta"><span>{runPurposeText(item, t)}{item.anchor ? ` · ${t('dashAnchorTag')} ${item.anchor}` : ''}</span><code>{shortRunId(item.runId)}</code></span><span className="gd-detail-run-cost" title={exactCostTitle(item.costUsd)}>{item.costUsd !== null ? formatCostUsd(item.costUsd) : t('dashCostPending')}</span></div>)}</div> : null}</details>
         </div>
@@ -983,7 +985,8 @@ function Result({ saved, actorRuns, metric, setMetric, t, egress, estimate, busy
         </div> : null}
       </aside>
     </div>
-    {errorMessage && !isLocalFailure && !isActorConfigError ? <p className="gd-error" role="alert">{errorMessage}</p> : null}
+    {partialRateLimited ? <p className="gd-chart-note" role="status">{t('dashPartialRateLimitedHint')}</p>
+      : errorMessage && !isLocalFailure && !isActorConfigError ? <p className="gd-error" role="alert">{errorMessage}</p> : null}
     {warnings.length ? <details className="gd-warnings"><summary>{t('dashResultInfo')} · {warnings.length}</summary>{warnings.map((warning, i) => <p key={i}>{warning}</p>)}</details> : null}
   </div>;
 }

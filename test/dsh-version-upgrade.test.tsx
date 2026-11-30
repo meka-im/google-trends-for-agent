@@ -6,12 +6,14 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EN } from '../src/client/index.js';
 import { UpdateBanner, dismissKeyForStatus, resolveUpdateMode } from '../src/client/update-banner.js';
-import { createVersionStatusMonitor, extractReleaseHighlights } from '../src/dsh-version.js';
+import { createVersionStatusMonitor, detectDshProfileName, extractReleaseHighlights } from '../src/dsh-version.js';
+import { rewriteActorErrorMessage } from '../src/actor-on-demand.js';
 import { QueryHistoryStore } from '../src/query-history.js';
 import {
   GTFA_UPGRADE_COMMAND,
   compareSemver,
   describeActorRuntimeDrift,
+  formatUpgradeCommand,
   type VersionStatusSnapshot,
 } from '../src/version-check.js';
 
@@ -285,5 +287,60 @@ describe('UpdateBanner UI', () => {
     expect(dismissKeyForStatus(status, 'restart-needed', null)).toBeNull();
     render(<UpdateBanner surface="dashboard" status={status} t={t} clientVersion="0.2.41" dismissed />);
     expect(screen.getByText(t('updateRestartTitle'))).toBeTruthy();
+  });
+
+  it('detects active dsh profile name and formats profile-specific upgrade command', () => {
+    expect(detectDshProfileName({ env: { DSH_PROFILE: 'desktop' } as NodeJS.ProcessEnv })).toBe('desktop');
+    expect(detectDshProfileName({
+      env: {} as NodeJS.ProcessEnv,
+      paths: ['/Users/demo/.dsh/profiles/desktop/node_modules/google-trends-for-agent/dist'],
+    })).toBe('desktop');
+    expect(detectDshProfileName({ env: {} as NodeJS.ProcessEnv, paths: ['/tmp/other'] })).toBe('web');
+    expect(formatUpgradeCommand('desktop')).toBe('pnpm --dir ~/.dsh/profiles/desktop add google-trends-for-agent@latest');
+    expect(formatUpgradeCommand('tui')).toBe('dsh plugin --profile tui add google-trends-for-agent@latest');
+  });
+
+  it('runs one-click plugin upgrade and shows restart prompt on success', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      profileName: 'desktop',
+      command: 'dsh plugin --profile desktop add google-trends-for-agent@latest',
+      installedVersion: '0.2.45',
+      restartRequired: true,
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const status = makeSnapshot({
+        pluginUpdateAvailable: true,
+        profileName: 'desktop',
+        upgradeCommand: 'dsh plugin --profile desktop add google-trends-for-agent@latest',
+        latestRelease: {
+          version: '0.2.45',
+          tagName: 'v0.2.45',
+          url: 'https://github.com/meka-im/google-trends-for-agent/releases/tag/v0.2.45',
+          publishedAt: '2026-11-30T00:00:00.000Z',
+          highlights: ['One-click upgrade'],
+        },
+      });
+      render(<UpdateBanner surface="dashboard" status={status} t={t} clientVersion="0.2.40" />);
+      fireEvent.click(screen.getByRole('button', { name: t('updateNow') }));
+      expect(await screen.findByText(t('updateDoneTitle'))).toBeTruthy();
+      expect(screen.getByText('v0.2.40 → v0.2.45')).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rewrites local HTTPS_PROXY hints on cloud Actor 429 errors', () => {
+    const rewritten = rewriteActorErrorMessage({
+      ok: false,
+      status: 'blocked',
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Google Trends rate limit (HTTP 429). Wait a few seconds before retrying; lower request rate or set HTTPS_PROXY/HTTP_PROXY.',
+      },
+    });
+    expect((rewritten.error as { message: string }).message).not.toContain('HTTPS_PROXY');
+    expect((rewritten.error as { message: string }).message).toContain('Apify Actor');
   });
 });

@@ -9,13 +9,13 @@ export interface TrendsResult {
   error?: { code: string; message: string; retryAfterSec?: number };
   meta: { upstreamRequests: number; durationMs: number; warnings: string[] };
 }
-export interface ClientOptions extends RateLimitOptions { transport?: Transport; limiter?: RateLimiter; signal?: AbortSignal; timeoutSurface?: TimeoutSurface; defaultMaxRetries?: 0 | 1 | 2 }
+export interface ClientOptions extends RateLimitOptions { transport?: Transport; limiter?: RateLimiter; signal?: AbortSignal; timeoutSurface?: TimeoutSurface; defaultMaxRetries?: 0 | 1 | 2 | 3 | 4 }
 export class TrendsClient {
   private readonly transport: Transport;
   private readonly limiter: RateLimiter;
   private readonly signal: AbortSignal | undefined;
   private readonly timeoutSurface: TimeoutSurface | undefined;
-  private readonly defaultMaxRetries: 0 | 1 | 2 | undefined;
+  private readonly defaultMaxRetries: 0 | 1 | 2 | 3 | 4 | undefined;
   constructor(options: ClientOptions = {}) {
     this.transport = options.transport ?? createDefaultTransport();
     this.limiter = options.limiter ?? new RateLimiter(options);

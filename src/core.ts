@@ -181,7 +181,7 @@ export function parseGTrendsInput(raw: unknown, now: Date = new Date()): GTrends
 
   if (raw.timeoutMs !== undefined && (!Number.isSafeInteger(raw.timeoutMs) || raw.timeoutMs < 1000 || raw.timeoutMs > 60000)) throw bad('timeoutMs must be an integer between 1000 and 60000');
   const maxRetries = raw.maxRetries ?? 1;
-  if (!Number.isSafeInteger(maxRetries) || maxRetries < 0 || maxRetries > 2) throw bad('maxRetries must be an integer between 0 and 2');
+  if (!Number.isSafeInteger(maxRetries) || maxRetries < 0 || maxRetries > 4) throw bad('maxRetries must be an integer between 0 and 4');
   return { ...(raw.timeoutMs !== undefined ? { timeoutMs: raw.timeoutMs } : {}), maxRetries, queries, geo, timeRange, startDate, endDate, category, searchType, locale, timezoneOffsetMinutes, dataTypes };
 }
 
