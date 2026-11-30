@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.50 — 2026-11-30
+
+### Reduce HTTP 429 rate limits on Apify Actor runs
+- Reset `Session` `CookieJar` on HTTP 429 / challenge responses so retries over newly rotated Apify residential proxy IPs start with a clean Google session instead of re-sending tainted `NID` cookies (`src/transport.ts`).
+- Remove the rigid `apifyProxyCountry: "US"` default pin in `ACTOR_PROXY_DEFAULTS` and `.actor/input_schema.json` so Apify rotates across the global residential proxy pool instead of the most contested US pool while preserving explicit country overrides (`src/actor-proxy.ts`, `.actor/input_schema.json`).
+
 ## 0.2.49 — 2026-11-30
 
 ### Host-managed upgrade guidance (remove fragile self-upgrade)

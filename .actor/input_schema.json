@@ -433,21 +433,19 @@
     "proxyConfiguration": {
       "title": "Proxy configuration",
       "type": "object",
-      "description": "Egress for Google Trends requests inside the Actor. Example: Apify Residential proxy in the US. Residential traffic is billed per GB from your Apify credits.",
+      "description": "Egress for Google Trends requests inside the Actor. Defaults to Apify Residential proxy across global residential IPs. Residential traffic is billed per GB from your Apify credits.",
       "editor": "proxy",
       "default": {
         "useApifyProxy": true,
         "apifyProxyGroups": [
           "RESIDENTIAL"
-        ],
-        "apifyProxyCountry": "US"
+        ]
       },
       "prefill": {
         "useApifyProxy": true,
         "apifyProxyGroups": [
           "RESIDENTIAL"
-        ],
-        "apifyProxyCountry": "US"
+        ]
       },
       "sectionCaption": "Advanced: proxy",
       "sectionDescription": "Keep the default residential egress unless you have a reason to change it."

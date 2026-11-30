@@ -197,7 +197,7 @@ export class RateLimiter {
 }
 
 export class Session {
-  private readonly jar = new CookieJar();
+  private jar = new CookieJar();
   upstreamRequests = 0;
   constructor(private transport: Transport, private limiter: RateLimiter) {}
   async request(req: TransportRequest): Promise<string> {
@@ -226,6 +226,9 @@ export class Session {
       }
       const blocked = isChallengeResponse(res);
       if (blocked || isRateLimitResponse(res)) {
+        // Clear tainted cookies so a retried request (especially over a rotated proxy IP)
+        // starts with a fresh Google session instead of re-sending a rate-limited NID cookie.
+        this.jar = new CookieJar();
         const retry = headers['retry-after'];
         const delay = retry ? (/^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - this.limiter.now()) : 0;
         this.limiter.penalize(Number.isFinite(delay) ? delay : 0);

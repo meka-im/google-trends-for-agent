@@ -17,15 +17,39 @@ afterEach(() => vi.clearAllMocks());
 const request = { url: 'https://trends.google.com/trends/api/explore', headers: {}, timeoutMs: 1000 };
 
 describe('Actor proxy wiring', () => {
-  it('defaults to US residential and preserves an explicit proxy choice', () => {
+  it('defaults to global residential rotation and preserves an explicit proxy choice', () => {
     expect(actorProxyInput(undefined)).toEqual({
       useApifyProxy: true,
       apifyProxyGroups: ['RESIDENTIAL'],
-      apifyProxyCountry: 'US',
     });
-    expect(ACTOR_PROXY_DEFAULTS.apifyProxyCountry).toBe('US');
+    expect(ACTOR_PROXY_DEFAULTS.apifyProxyGroups).toEqual(['RESIDENTIAL']);
     const custom = { useApifyProxy: true, apifyProxyGroups: ['DATACENTER'], apifyProxyCountry: 'GB' };
     expect(actorProxyInput(custom)).toBe(custom);
+  });
+
+  it('clears Session cookies on HTTP 429 so retries over rotated IPs do not leak tainted cookies', async () => {
+    const { RateLimiter, Session } = await import('../src/transport.js');
+    const seenCookies: (string | undefined)[] = [];
+    let attempt = 0;
+    const session = new Session(async req => {
+      seenCookies.push(req.headers.cookie);
+      attempt += 1;
+      if (attempt === 1) {
+        return { status: 200, headers: { 'set-cookie': 'NID=tainted_cookie_1; Path=/; Domain=trends.google.com' }, body: 'ok' };
+      }
+      if (attempt === 2) {
+        return { status: 429, headers: {}, body: 'rate limited' };
+      }
+      return { status: 200, headers: {}, body: 'recovered' };
+    }, new RateLimiter({ minIntervalMs: 0, sleep: async () => {} }));
+
+    await session.request(request);
+    await expect(session.request(request)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+    await session.request(request);
+
+    expect(seenCookies[0]).toBeUndefined();
+    expect(seenCookies[1]).toContain('NID=tainted_cookie_1');
+    expect(seenCookies[2]).toBeUndefined();
   });
 
   it('rotates the proxy session id without mutating process.env', async () => {

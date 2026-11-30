@@ -10,12 +10,11 @@ import {
 export const ACTOR_PROXY_DEFAULTS = {
   useApifyProxy: true,
   apifyProxyGroups: ['RESIDENTIAL'],
-  apifyProxyCountry: 'US',
 } as const;
 
 export type ActorProxyInput = Record<string, unknown>;
 
-/** Use the user's proxy choice when present; otherwise default to US residential. */
+/** Use the user's proxy choice when present; otherwise default to global residential rotation. */
 export function actorProxyInput(value: unknown): ActorProxyInput {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value as ActorProxyInput;
   return { ...ACTOR_PROXY_DEFAULTS, apifyProxyGroups: [...ACTOR_PROXY_DEFAULTS.apifyProxyGroups] };
