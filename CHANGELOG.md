@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.45 — 2026-11-30
+
+### npm package metadata & migration guide links
+- Point `package.json` `homepage` to `https://meka.im/google-trends-for-agent` so npm and downstream registries link directly to the official product page while `repository` stays on GitHub.
+- Add a **Migration guides & resources** section to `README.md` and `README.zh-CN.md` linking to the interactive demo, the 59 open Google Ads calibration anchors dataset, and both `pytrends` migration & real daily search volume guides.
+
 ## 0.2.44 — 2026-11-26
 
 ### dsh UI polish, local-failure Actor CTA & 1-click settings
