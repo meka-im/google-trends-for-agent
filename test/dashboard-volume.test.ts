@@ -88,6 +88,43 @@ describe('on-demand batch calibration', () => {
     expect(state.series.find(s => s.keyword === 'Gemini')?.traffic.average).toBeGreaterThan(700_000);
     expect(state.series.find(s => s.keyword === 'Claude')?.traffic.average).toBeGreaterThan(500_000);
   });
+
+  it('re-projects legacy cached batch volumes onto the current display curve including trailing breakout days', async () => {
+    const breakoutDates = Array.from({ length: 31 }, (_, i) => new Date(Date.UTC(2026, 10, 1 + i)).toISOString());
+    const displayPoints = breakoutDates.map((t, i) => ({ t, value: i === 29 ? 55 : i === 30 ? 100 : 12 }));
+    const current = {
+      record: { terms: ['Grok Build'], geo: 'US', time: 'today 1-m' },
+      result: { interest: { points: displayPoints } },
+    } as SavedQuery;
+    // Simulate a v0.2.53 history entry whose batchVolume.points stopped at day 29 with distorted values.
+    const legacyPrevious = {
+      record: { terms: ['Grok Build'], geo: 'US', time: 'today 1-m' },
+      result: {
+        interest: { points: displayPoints },
+        batchVolume: {
+          requestId: 'old',
+          complete: true,
+          rounds: [],
+          runs: [],
+          series: [{
+            keyword: 'Grok Build',
+            anchor: { term: 'kph to mph', dailySearches: 1600, tolerance: 0.5 },
+            traffic: { unit: 'searches/day', average: 450, latest: 340, settledLatest: 340, peak: 880, low: 225, high: 675, gapCount: 0 },
+            points: breakoutDates.slice(0, 29).map((t, i) => ({ t, value: i === 3 ? 880 : 340 })),
+          }],
+        },
+      },
+    } as SavedQuery;
+    const compare = vi.fn();
+    const out = await estimateBatch(current, { geo: 'US' }, 'req-reuse', compare, async () => {}, async () => legacyPrevious);
+    expect(compare).not.toHaveBeenCalled();
+    const series = out.series[0]!;
+    expect(series.reused).toBe(true);
+    expect(series.points).toHaveLength(31);
+    expect(series.points.at(-2)?.value).toBe(2063);
+    expect(series.points.at(-1)?.value).toBe(3750);
+    expect(series.traffic).toMatchObject({ average: 450, settledLatest: 450, latest: 3750, peak: 3750 });
+  });
 });
 
 describe('single-keyword automatic calibration', () => {

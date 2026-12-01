@@ -158,7 +158,11 @@ export class DashboardController {
     const id = this.value.result?.record.id;
     if (!id || !ID.test(id)) return;
     await this.operate(action === 'batch' ? this.value.result!.record.terms : [term], async (signal, requestId) => {
-      const reply = await dashboardRequest<{ saved: SavedQuery }>('', { action, id, ...(action === 'batch' ? {} : { term }), requestId }, signal);
+      const reply = await dashboardRequest<{ saved: SavedQuery }>('', {
+        action, id, ...(action === 'batch' ? {} : { term }),
+        ...(action === 'batch' || action === 'estimate' ? { fresh: !this.value.reuse } : {}),
+        requestId,
+      }, signal);
       if (this.disposed || signal.aborted) return;
       const batchSeries = Array.isArray(row(reply.saved.result.batchVolume).series)
         ? (row(reply.saved.result.batchVolume).series as Record<string, unknown>[]) : [];

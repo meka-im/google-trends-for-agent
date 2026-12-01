@@ -564,12 +564,12 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
     dashboard: {
       settings,
       execute: (name, input, signal, progress) => run(tools.find(tool => tool.name === name)!, input, signal, 'manual', progress),
-      batch: async (saved, requestId, signal, progress, publish) => {
+      batch: async (saved, requestId, signal, progress, publish, fresh) => {
         const current = settings(), tool = tools.find(t => t.name === 'trends_compare')!;
         const history = new QueryHistoryStore(current.snapshotDir);
         return estimateBatch(saved, current, requestId, (keywords, meta) => execute(tool, {
           keywords, geo: saved.record.geo, time: saved.record.time, timeoutMs: 60000,
-          ...(meta?.fresh ? { fresh: true } : {}),
+          ...(fresh || meta?.fresh ? { fresh: true } : {}),
         }, current, signal, progress, undefined, {
           purpose: 'batch-round',
           ...(meta?.round !== undefined ? { round: meta.round } : {}),
@@ -579,10 +579,10 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
           geo: saved.record.geo,
           time: saved.record.time,
           queryRecordId: saved.record.id,
-        }), publish, term => current.cache
+        }), publish, term => !fresh && current.cache
           ? history.previousCalibration(term,saved.record.geo,saved.record.time) : Promise.resolve(null));
       },
-      estimate: async (saved, term, requestId, startedAt, egress, signal, progress) => {
+      estimate: async (saved, term, requestId, startedAt, egress, signal, progress, fresh) => {
         const current = { ...settings(), egress };
         const request = estimateRequest(saved, term, current);
         if (!request) return undefined;
@@ -590,6 +590,7 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
         const input = tool.inputSchema.parse({
           keywords: [request.keyword, ...request.references.map(anchor => anchor.term)],
           geo: request.filter.geo, time: request.filter.time, timeoutMs: 60000,
+          ...(fresh ? { fresh: true } : {}),
         }) as Record<string, unknown>;
         let result = await execute(tool, input, current, signal, progress, undefined, {
           purpose: 'estimate',

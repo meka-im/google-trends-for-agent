@@ -118,7 +118,11 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
       normalizeTerm(s.keyword) === normalizeTerm(term.keyword) && s.traffic.average !== null);
     const base = prior?.anchor && refs.lookup(prior.anchor.term);
     if (prior && base && anchorDailySearches(base) === prior.anchor?.dailySearches && (!pinned || pinned.term === base.term)) {
-      put({ ...prior, keyword: term.keyword, reused: true });
+      const projected = projectToDisplayCurve(prior, term.points, filter);
+      const projectedTimes = projected.points.map(p => ({ time: p.t, value: p.value ?? 0 }));
+      if (aligned(term.points, projectedTimes)) {
+        put({ ...projected, keyword: term.keyword, reused: true });
+      }
     }
   }
   const pending = terms.filter(t => !latest.has(normalizeTerm(t.keyword))).sort((a,b) => b.quality-a.quality);

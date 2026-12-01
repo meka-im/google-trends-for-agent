@@ -246,4 +246,24 @@ describe('dsh query history and dashboard', () => {
     controller.abort(); expect((await pending).status).toBe(502);
     expect((await (await poll(requestId)).json()).progress).toBeNull();
   });
+  it('forwards fresh flag on batch estimation requests', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'gtfa-dashboard-fresh-')); directories.push(directory);
+    const store = new QueryHistoryStore(directory);
+    const record = await store.save({
+      tool: 'trends_ask', input: { term: 'Grok Build', geo: 'US', time: 'today 1-m' },
+      result: { ok: true, status: 'ok', onDemand: true, interest: { points: [] } },
+      source: 'manual', egress: 'actor-public', defaultGeo: 'US', startedAt: Date.now(),
+    });
+    const batch = vi.fn(async (_saved, requestId, _signal, _report, publish, fresh) => {
+      expect(fresh).toBe(true);
+      await publish({ requestId, series: [], rounds: [], runs: [], complete: true });
+    });
+    const route = dashboardRoute({ settings: () => ({ egress: 'actor-public', geo: 'US', cache: true, snapshotDir: directory }), execute: vi.fn(), batch }, () => undefined);
+    const response = await route.fetch(new Request('http://localhost/api/gtfa.dashboard', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'batch', id: record.id, fresh: true, requestId: randomUUID() }),
+    }));
+    expect(response.status).toBe(200);
+    expect(batch).toHaveBeenCalledOnce();
+  });
 });

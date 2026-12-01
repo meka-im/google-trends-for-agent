@@ -15,14 +15,14 @@ export interface DashboardBoundary {
   settings(): { egress: EgressMode; geo: string; cache: boolean; snapshotDir: string };
   execute(name: GtfaTool['name'], input: unknown, signal?: AbortSignal, progress?: (phase: QueryPhase) => void): Promise<Record<string, unknown>>;
   batch?(saved: SavedQuery, requestId: string, signal: AbortSignal, report: (phase: QueryPhase) => void,
-    publish: (batch: BatchResult) => Promise<void>): Promise<unknown>;
+    publish: (batch: BatchResult) => Promise<void>, fresh?: boolean): Promise<unknown>;
   estimate?(saved: SavedQuery, term: string, requestId: string, startedAt: number, egress: EgressMode,
-    signal: AbortSignal, progress: (phase: QueryPhase) => void): Promise<VolumeCheck | undefined>;
+    signal: AbortSignal, progress: (phase: QueryPhase) => void, fresh?: boolean): Promise<VolumeCheck | undefined>;
   restore?(saved: SavedQuery, check: VolumeCheck, signal: AbortSignal): Promise<VolumeCheck | undefined>;
   reconcileRuns?(signal?: AbortSignal): Promise<{ updated: number; remaining: number }>;
 }
 const query = z.object({ action: z.literal('query'), name: z.enum(['trends_snapshot', 'trends_compare', 'trends_ask']), input: z.record(z.string(), z.unknown()), requestId: z.uuid().optional() }).strict();
-const estimate = z.object({ action: z.enum(['estimate', 'restore']), id: z.uuid(), term: z.string().trim().min(1).max(100), requestId: z.uuid().optional() }).strict();
+const estimate = z.object({ action: z.enum(['estimate', 'restore']), id: z.uuid(), term: z.string().trim().min(1).max(100), fresh: z.boolean().optional(), requestId: z.uuid().optional() }).strict();
 const clear = z.object({ action: z.literal('clear'), ids: z.array(z.uuid()).min(1).max(HISTORY_LIMIT) }).strict();
 const reconcileRuns = z.object({ action: z.literal('reconcileRuns') }).strict();
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
@@ -77,7 +77,7 @@ export function dashboardRoute(boundary: DashboardBoundary, reject: (request: Re
           return json({ ok: true, ...summary, actorRuns });
         } catch { return json({ ok: false, error: 'Could not refresh pending Actor billing.' }, 500); }
       }
-      const parsed = z.union([query, estimate, z.object({action:z.literal('batch'), id:z.uuid(), requestId:z.uuid()}).strict()]).safeParse(body);
+      const parsed = z.union([query, estimate, z.object({action:z.literal('batch'), id:z.uuid(), fresh:z.boolean().optional(), requestId:z.uuid()}).strict()]).safeParse(body);
       if (!parsed.success) return json({ ok: false, error: 'Invalid dashboard request.' }, 400);
       const operation = parsed.data;
       if (querying) return json({ ok: false, error: 'A query is already running.' }, 409);
@@ -103,7 +103,7 @@ export function dashboardRoute(boundary: DashboardBoundary, reject: (request: Re
             if (!persisted) throw new Error('Record removed');
             updated = persisted;
             if (progress) progress = {...progress, batch, recordId:operation.id};
-          });
+          }, operation.fresh);
           const actorRuns = await ledger.forQuery(operation.id, updated.record);
           return json({ok:true,saved:{...updated,actorRuns}});
         }
@@ -125,7 +125,7 @@ export function dashboardRoute(boundary: DashboardBoundary, reject: (request: Re
           if (checks.some(previous => previous.requestId === requestId) || (last && !last.errorCode && !rebuild)) {
             return json({ ok: true, saved });
           }
-          check = await boundary.estimate?.(saved, operation.term, requestId, startedAt, settings.egress, signal, report);
+          check = await boundary.estimate?.(saved, operation.term, requestId, startedAt, settings.egress, signal, report, operation.fresh);
           if (!check) return json({ ok: false, error: 'Search-volume estimate unavailable for this record.', code: 'ESTIMATE_UNAVAILABLE' }, 422);
         }
         report('saving');

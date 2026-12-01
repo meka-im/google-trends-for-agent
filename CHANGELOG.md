@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.56 — 2026-12-01
+
+### Re-project cached batch volume curves & honor Reuse saved result on estimation
+- Re-project reused `batchVolume` entries onto the current **Interest** display curve (`projectToDisplayCurve`) and verify timestamp alignment before reusing, preventing pre-`0.2.55` history entries (with truncated trailing days or unprojected curves) from overriding **Estimated searches** (`src/dashboard-batch.ts`).
+- Forward the Dashboard **Reuse saved result** checkbox (`fresh: !reuse`) through `action: 'batch'` and `action: 'estimate'` so unchecking it bypasses both saved history calibration reuse and Actor cache (`src/client/dashboard-state.ts`, `src/dashboard-routes.ts`, `src/dsh.ts`).
+
 ## 0.2.55 — 2026-12-01
 
 ### Reliable cache reuse, aligned volume curves, real zeroes & version polish
