@@ -653,7 +653,7 @@ export function resultSeries(saved: SavedQuery, traffic = false): Series[] {
   const stats = object(data.interest);
   return [{ term: saved.record.terms.join(', '), points: visible ? points : points.map(point => ({ ...point, value: null })),
     average: usable.length ? number(stats.average) ?? usable.reduce((a, b) => a + b, 0) / usable.length : null,
-    latest: usable.length ? number(stats.settledLatest ?? stats.latest) ?? usable.at(-1)! : null,
+    latest: usable.length ? number(stats.latest) ?? usable.at(-1)! : null,
     peak: usable.length ? number(stats.peak) ?? Math.max(...usable) : null }];
 }
 

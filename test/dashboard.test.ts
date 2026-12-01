@@ -220,7 +220,7 @@ describe('dsh query history and dashboard', () => {
     expect(response.status).toBe(200);
     const { saved } = await response.json();
     expect(saved.volumeChecks).toMatchObject([{ requestId, actorRunId: 'saved-run', costUsd: .001, estimate: {
-      range: { low: 747, high: 2473, points: timeline.slice(0, 8).map(t => ({ t, low: 747, high: 2473 })) },
+      range: { low: 747, high: 2473, points: timeline.map(t => ({ t, low: 747, high: 2473 })) },
     } }]);
     expect((await restore()).status).toBe(200);
     expect(actorFetch).toHaveBeenCalledTimes(2);

@@ -59,6 +59,7 @@ export function hasVolumeSignal(points: readonly CalibrationPoint[]): boolean {
 
 function estimateAgainst(
   points: ReturnType<typeof markGaps<CalibrationPoint>>,
+  allMarked: ReturnType<typeof markGaps<CalibrationPoint>>,
   anchorPoints: CalibrationPoint[],
   anchor: Anchor,
   filter: TrendsFilter,
@@ -79,21 +80,31 @@ function estimateAgainst(
   // rounding makes this reference too weak to report a volume estimate.
   if (peak(references) < 10 || anchorMean < 3) return { anchorTargetDaily };
   const average = Math.round(anchorTargetDaily);
-  const latest = Math.round([...terms].reverse().find(point => point.value > 0)!.value * factor);
+  const settledLatest = Math.round([...terms].reverse().find(point => point.value > 0)!.value * factor);
   const tolerance = anchor.tolerance ?? .5;
+  const pairedTimes = new Set(terms.map(point => point.time));
+  const lastSettledStamp = points.length ? Date.parse(points.at(-1)!.time) : -Infinity;
+  // Scale trailing unsettled points (e.g. breakout spikes on the latest 1-2 days) using
+  // the settled calibration factor so the volume chart stays aligned with the interest chart
+  // without biasing the settled average or settledLatest.
+  const estimatedPoints = allMarked.map(point => {
+    const isTrailingUnsettled = Date.parse(point.time) > lastSettledStamp;
+    const usable = isTrailingUnsettled ? (!point.gap && point.value > 0) : (point.value > 0 && pairedTimes.has(point.time));
+    return { t: point.time, value: usable ? Math.round(point.value * factor) : null };
+  });
+  const usableEstimated = estimatedPoints.flatMap(point => point.value === null ? [] : [point.value]);
+  const latest = usableEstimated.at(-1) ?? settledLatest;
+  const peakEstimated = usableEstimated.length ? Math.max(...usableEstimated) : Math.round(peak(terms) * factor);
   const traffic: TrafficEstimate = {
-    unit: 'searches/day', average, latest, settledLatest: latest, peak: Math.round(peak(terms) * factor),
+    unit: 'searches/day', average, latest, settledLatest, peak: peakEstimated,
     low: Math.round(average * (1 - tolerance)), high: Math.round(average * (1 + tolerance)),
     gapCount: points.length - terms.length,
   };
-  const pairedTimes = new Set(terms.map(point => point.time));
   return {
     anchorTargetDaily,
     estimate: {
       anchor: describeAnchor(anchor), traffic, distance: Math.abs(Math.log(ratio)),
-      points: points.map(point => ({
-        t: point.time, value: point.value > 0 && pairedTimes.has(point.time) ? Math.round(point.value * factor) : null,
-      })),
+      points: estimatedPoints,
     },
   };
 }
@@ -104,14 +115,15 @@ export function estimateVolume(
   references: { anchor: Anchor; points: CalibrationPoint[] }[], filter: TrendsFilter,
   missingReference: VolumeReason = 'anchor',
 ): VolumeSeries {
-  const settled = settledPoints(markGaps(termPoints), filter);
+  const allMarked = markGaps(termPoints);
+  const settled = settledPoints(allMarked, filter);
   const period = settled.length ? { from: settled[0]!.time, to: settled.at(-1)!.time } : undefined;
   const unavailable = { keyword, traffic: nullTraffic(), points: [], period };
   if (!supportsVolumeWindow(filter.time)) return { ...unavailable, reason: 'window' };
   if (!references.length) return { ...unavailable, reason: missingReference };
   if (!hasVolumeSignal(settled)) return { ...unavailable, reason: 'samples' };
   const comparisons = references.flatMap(({ anchor, points }) => {
-    const comparison = estimateAgainst(settled, points, anchor, filter);
+    const comparison = estimateAgainst(settled, allMarked, points, anchor, filter);
     return comparison ? [comparison] : [];
   });
   const estimates = comparisons.flatMap(({ estimate }) => estimate ? [estimate] : [])
@@ -125,10 +137,10 @@ export function estimateVolume(
   const averages = estimates.map(estimate => estimate.traffic.average!);
   const low = Math.min(...averages), high = Math.max(...averages);
   if (high > 2 * low) {
-    const points = settled.map((point, index) => {
+    const points = allMarked.map((point, index) => {
       const values = estimates.flatMap(estimate => {
-        const value = estimate.points[index]!.value;
-        return value === null ? [] : [value];
+        const value = estimate.points[index]?.value;
+        return value == null ? [] : [value];
       });
       const aligned = values.length === estimates.length;
       return { t: point.time, low: aligned ? Math.min(...values) : null, high: aligned ? Math.max(...values) : null };

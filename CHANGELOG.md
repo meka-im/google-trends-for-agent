@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.54 — 2026-12-01
+
+### Preserve trailing breakout days in Estimated Searches chart & clean Y-axis ticks
+- Keep trailing unsettled days (e.g., the latest 1–2 breakout days on `today 1-m`) in Dashboard calibrated volume `points`, `latest`, and `peak` using the settled calibration factor, so switching from **Interest** to **Estimated searches** no longer truncates recent spikes while keeping `average` and `settledLatest` strictly settled (`src/dashboard-volume.ts`).
+- Display `stats.latest` (instead of `settledLatest`) in the **Latest** column of the **Interest** table so it matches the rightmost point on the curve (`src/client/dashboard.tsx`).
+- Snap linear **Estimated searches** Y-axis ceilings to clean round ticks (`0 / 250 / 500 / 750 / 1K` instead of decimals like `246.4 / 985.6`) via `niceCeiling()` (`src/client/trend-chart.tsx`).
+
 ## 0.2.53 — 2026-12-01
 
 ### Official MCP Registry metadata & 400×400 Marketplace icon

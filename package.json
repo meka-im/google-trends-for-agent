@@ -1,6 +1,6 @@
 {
   "name": "google-trends-for-agent",
-  "version": "0.2.53",
+  "version": "0.2.54",
   "mcpName": "io.github.meka-im/google-trends-for-agent",
   "description": "Search-interest signals for AI agents — an unofficial Google Trends client",
   "type": "module",

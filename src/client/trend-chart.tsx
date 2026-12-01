@@ -94,6 +94,15 @@ function segments<T>(points: (T | null)[]): T[][] {
   return lines;
 }
 
+export function niceCeiling(rawMax: number): number {
+  const target = Math.max(4, rawMax * 1.08);
+  const stepRaw = target / 4;
+  const mag = 10 ** Math.floor(Math.log10(stepRaw));
+  const norm = stepRaw / mag;
+  const niceStep = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+  return niceStep * mag * 4;
+}
+
 const tickText = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 
 export function TrendChart({ series, traffic, label, empty, logLabel, perDay = 'searches/day' }: {
@@ -125,7 +134,7 @@ export function TrendChart({ series, traffic, label, empty, logLabel, perDay = '
   const minPower = logarithmic ? Math.floor(Math.log10(min)) : 0;
   const maxPower = logarithmic ? Math.ceil(Math.log10(max)) : 0;
   const powerStep = Math.max(1, Math.ceil((maxPower - minPower) / 5));
-  const ceiling = traffic ? Math.max(1, max) * 1.12 : 100;
+  const ceiling = traffic ? niceCeiling(Math.max(1, max)) : 100;
   const ticks = logarithmic
     ? Array.from({ length: Math.floor((maxPower - minPower) / powerStep) + 1 }, (_, index) => 10 ** (minPower + index * powerStep))
     : [0, .25, .5, .75, 1].map(fraction => ceiling * fraction);

@@ -204,6 +204,24 @@ describe('one-batch dashboard comparison', () => {
     const pts = Array.from({ length: 32 }, (_, i) => ({ t: new Date(Date.UTC(2026, 9, 19 + i)).toISOString(), score: 5 }));
     expect(calibratedSnapshot({ ok: true, anchor: { term: 'sudoku' }, series: { points: pts, anchorPoints: pts.map(p => ({ ...p, score: 88 })) } },
       { term: 'Alpha', geo, time }, { geo })).toMatchObject({ calibration: { status: 'ok', series: [{ traffic: { average: 5000, peak: 5000 } }] } });
+
+    // Trailing unsettled breakout days (last 2 days on today 1-m) stay visible in points & peak
+    // while settled average and settledLatest remain unbiased.
+    const breakout = Array.from({ length: 31 }, (_, i) => ({
+      t: new Date(Date.UTC(2026, 10, 1 + i)).toISOString(),
+      score: i === 29 ? 55 : i === 30 ? 100 : 12,
+    }));
+    const anchorPts = breakout.map(p => ({ t: p.t, score: 40 }));
+    const snapped = calibratedSnapshot(
+      { ok: true, anchor: { term: 'kph to mph' }, series: { points: breakout, anchorPoints: anchorPts } },
+      { term: 'Grok Build', geo, time },
+      { geo },
+    ) as { calibration: { series: { traffic: { average: number; settledLatest: number; latest: number; peak: number }; points: { t: string; value: number | null }[] }[] } };
+    const est = snapped.calibration.series[0]!;
+    expect(est.traffic).toMatchObject({ average: 480, settledLatest: 480, latest: 4000, peak: 4000 });
+    expect(est.points).toHaveLength(31);
+    expect(est.points.at(-2)?.value).toBe(2200);
+    expect(est.points.at(-1)?.value).toBe(4000);
   });
 
   it('enforces 5-slot capacity, unsupported regions, user overrides, and upstream blocking', async () => {
