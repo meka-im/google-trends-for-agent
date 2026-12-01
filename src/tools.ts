@@ -162,10 +162,11 @@ export function findDuplicateKeyword(keywords: string[]): string | undefined {
 export function compareEnvelope(keywords: string[], r: TrendsResponse, filter: { geo: string; time: string } = { geo: DEFAULTS.geo, time: DEFAULTS.time }) {
   const iot = r.data?.interestOverTime as InterestOverTime | undefined;
   const series = keywords.map((keyword, i) => {
-    const points = (iot?.timeline ?? []).map(p => ({ t: p.time, value: p.values[i] ?? 0 }));
-    const gaps = detectGaps(points);
-    const kept = points.filter((_, idx) => !gaps[idx]);
-    return { keyword, points, average: iot?.averages?.[i] ?? avg(points.map(p => p.value)), latest: kept.at(-1)?.value ?? 0, peak: Math.max(0, ...kept.map(p => p.value)) };
+    const rawPoints = (iot?.timeline ?? []).map(p => ({ t: p.time, value: p.values[i] ?? 0 }));
+    const gaps = detectGaps(rawPoints);
+    const points = rawPoints.map((p, idx) => gaps[idx] ? { ...p, gap: true } : p);
+    const kept = rawPoints.filter((_, idx) => !gaps[idx]);
+    return { keyword, points, average: iot?.averages?.[i] ?? avg(kept.map(p => p.value)), latest: kept.at(-1)?.value ?? 0, peak: Math.max(0, ...kept.map(p => p.value)) };
   });
   const summary = `${keywords.join(' vs ')} (${filter.geo}·${filter.time}): ` + series.map(s => `${s.keyword} latest ${s.latest}/peak ${s.peak}`).join(', ');
   return { ok: r.status !== 'error', schemaVersion: SCHEMA_VERSION, status: r.status, filter, summary, series, ...err(r.error),
@@ -367,6 +368,7 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
       geo: geoField,
       time: time.default(DEFAULTS.time),
       calibrate: z.boolean().default(false),
+      fresh: z.boolean().default(false),
       timeoutMs: timeoutMsField,
     }),
     async execute(raw, context) {

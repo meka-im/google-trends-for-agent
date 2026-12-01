@@ -116,7 +116,7 @@ describe('dsh plugin registration', () => {
     const { ctx, tools } = fakeCtx();
     await apply(ctx, config());
     expect([...tools.keys()].sort()).toEqual(['trends_ask', 'trends_compare', 'trends_now', 'trends_snapshot']);
-    expect(Object.keys(tools.get('trends_compare')!.parameters.properties as object).sort()).toEqual(['calibrate', 'geo', 'keywords', 'time', 'timeoutMs']);
+    expect(Object.keys(tools.get('trends_compare')!.parameters.properties as object).sort()).toEqual(['calibrate', 'fresh', 'geo', 'keywords', 'time', 'timeoutMs']);
     for (const tool of tools.values()) {
       expect(tool.description).toMatch(/Output: ok, schemaVersion/);
       expect(tool.parameters).toMatchObject({ type: 'object', properties: expect.any(Object) });
@@ -208,7 +208,11 @@ describe('dsh plugin execution', () => {
     const compare = tools.get('trends_compare')!;
     expect(await compare.execute({ keywords: ['chatgpt', 'claude'] }, {})).toMatchObject({ ok: true });
     await credentials.set(GTFA_APIFY_OAUTH_SESSION, JSON.stringify({ access_token: 'oauth-b' }));
-    expect(await compare.execute({ keywords: ['chatgpt', 'claude'] }, {})).toMatchObject({ ok: true });
+    // Cached compare reuses local result without triggering a second Actor run even after OAuth rotation.
+    expect(await compare.execute({ keywords: ['chatgpt', 'claude'] }, {})).toMatchObject({ ok: true, meta: { cached: true } });
+    expect(tokens).toEqual(['oauth-a']);
+    // Explicit fresh=true bypasses cache and resolves the rotated OAuth token.
+    expect(await compare.execute({ keywords: ['chatgpt', 'claude'], fresh: true }, {})).toMatchObject({ ok: true });
     expect(tokens).toEqual(['oauth-a', 'oauth-b']);
   });
 

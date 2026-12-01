@@ -480,7 +480,7 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
             {fieldError ? <p className="gd-field-error" id="gd-keyword-error" role="alert">{t(fieldError)}</p> : null}
           </form>
           <div className="gd-query-sub" id="gd-keyword-hint">
-            {terms.length <= 1 ? <Checkbox checked={reuse && state?.settings.cache !== false} disabled={busy || state?.settings.cache === false} label={t('dashReuse')} onChange={setReuse} /> : null}
+            <Checkbox checked={reuse && state?.settings.cache !== false} disabled={busy || state?.settings.cache === false} label={t('dashReuse')} onChange={setReuse} />
             <span className="gd-query-sub-note">{t('dashOnDemand')}</span>
           </div>
         </div>
@@ -614,12 +614,15 @@ interface Series {
   range?: { low: number; high: number; points: VolumeBandPoint[] };
 }
 
+const sameTerm = (a: unknown, b: unknown) =>
+  String(a ?? '').trim().toLowerCase().replace(/\s+/g, ' ') === String(b ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+
 function volumeRows(saved: SavedQuery) {
   const { record, result, volumeChecks } = saved;
   const calibration = object(result.calibration), rows = array(calibration.series);
   return record.terms.map(term => {
-    const last = [...(volumeChecks ?? [])].reverse().find(check => check.keyword === term);
-    const primary = array(object(result.batchVolume).series).find(row => row.keyword === term) ?? rows.find(row => row.keyword === term) ?? (record.tool === 'trends_compare' ? {} : { traffic: result.traffic, anchor: result.anchor });
+    const last = [...(volumeChecks ?? [])].reverse().find(check => sameTerm(check.keyword, term));
+    const primary = array(object(result.batchVolume).series).find(row => sameTerm(row.keyword, term)) ?? rows.find(row => sameTerm(row.keyword, term)) ?? (record.tool === 'trends_compare' ? {} : { traffic: result.traffic, anchor: result.anchor });
     const reading = last?.estimate ? { ...last.estimate } : primary;
     const legacy = !last?.estimate && calibration.settledOnly !== true && number(object(primary.traffic).average) !== null;
     return { term, reading, primary, last, legacy };
@@ -632,7 +635,9 @@ export function resultSeries(saved: SavedQuery, traffic = false): Series[] {
     const displayed = last?.estimate && !last.sameWindow ? primary : reading;
     const stats = object(displayed.traffic);
     const range = object(displayed.range), low = number(range.low), high = number(range.high);
-    const values = Array.isArray(displayed.points) ? array(displayed.points)
+    const hasCalibrationPoints = Array.isArray(displayed.points) && (displayed.points.length > 0 || number(stats.average) === null);
+    const values = hasCalibrationPoints
+      ? array(displayed.points)
       : !Array.isArray(data.series)
         ? array(object(data.series).points).map(point => ({ t: point.t, value: point.traffic, gap: point.gap })) : [];
     return { term, points: values.map(point => ({ t: String(point.t), value: point.gap ? null : number(point.value) })),
@@ -681,9 +686,9 @@ function VolumeCards({ saved, t, egress, estimate, busy }: { saved: SavedQuery; 
       <h4>{t('dashDailyVolume')}</h4>
       {running && current && <p role="status" className="gd-estimate-step"><span className="gd-spinner"><Icon name="refresh" size={14} /></span>{t('dashRound')} {current.round} · {current.targets.join('、')}</p>}
       {batch && record.terms.map((term, index) => {
-        const reading = batch.series.find(item => item.keyword === term);
+        const reading = batch.series.find(item => sameTerm(item.keyword, term));
         const daily = reading?.traffic.average;
-        const round = [...batch.rounds].reverse().find(step => step.targets.includes(term));
+        const round = [...batch.rounds].reverse().find(step => step.targets.some(target => sameTerm(target, term)));
         if (batch.error && daily == null && !reading?.below) return null;
         const anchor = reading?.anchor?.term ?? round?.anchor;
         const value = daily != null ? '≈ ' + formatNumber(daily) + ' ' + t('dashPerDay')

@@ -29,7 +29,7 @@ describe('MCP offline', () => {
     const client = await connect();
     const { tools } = await client.listTools();
     const props = Object.fromEntries(tools.map(t => [t.name, Object.keys((t.inputSchema as { properties: object }).properties).sort()]));
-    expect(props).toEqual({ trends_ask: ['fresh', 'geo', 'points', 'term', 'time', 'timeoutMs', 'validate'], trends_compare: ['calibrate', 'geo', 'keywords', 'time', 'timeoutMs'], trends_now: ['geos', 'hours', 'limit', 'timeoutMs'], trends_snapshot: ['anchor', 'fresh', 'geo', 'svg', 'term', 'time', 'timeoutMs', 'tz'] });
+    expect(props).toEqual({ trends_ask: ['fresh', 'geo', 'points', 'term', 'time', 'timeoutMs', 'validate'], trends_compare: ['calibrate', 'fresh', 'geo', 'keywords', 'time', 'timeoutMs'], trends_now: ['geos', 'hours', 'limit', 'timeoutMs'], trends_snapshot: ['anchor', 'fresh', 'geo', 'svg', 'term', 'time', 'timeoutMs', 'tz'] });
     for (const t of tools) expect((t.inputSchema.properties as Record<string, Record<string, unknown>>).timeoutMs).toMatchObject({ type: 'integer', minimum: 1000, maximum: 60000 });
     for (const t of tools) expect(t.description).toMatch(/Output: ok, schemaVersion/);
     expect(tools.find(t => t.name === 'trends_now')!.description).toMatch(/Supported geos: .*SG/);

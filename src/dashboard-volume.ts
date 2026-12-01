@@ -80,16 +80,16 @@ function estimateAgainst(
   // rounding makes this reference too weak to report a volume estimate.
   if (peak(references) < 10 || anchorMean < 3) return { anchorTargetDaily };
   const average = Math.round(anchorTargetDaily);
-  const settledLatest = Math.round([...terms].reverse().find(point => point.value > 0)!.value * factor);
+  const settledLatest = Math.round(terms.at(-1)!.value * factor);
   const tolerance = anchor.tolerance ?? .5;
   const pairedTimes = new Set(terms.map(point => point.time));
   const lastSettledStamp = points.length ? Date.parse(points.at(-1)!.time) : -Infinity;
   // Scale trailing unsettled points (e.g. breakout spikes on the latest 1-2 days) using
   // the settled calibration factor so the volume chart stays aligned with the interest chart
-  // without biasing the settled average or settledLatest.
+  // without biasing the settled average or settledLatest. Preserve real non-gap zeroes.
   const estimatedPoints = allMarked.map(point => {
     const isTrailingUnsettled = Date.parse(point.time) > lastSettledStamp;
-    const usable = isTrailingUnsettled ? (!point.gap && point.value > 0) : (point.value > 0 && pairedTimes.has(point.time));
+    const usable = isTrailingUnsettled ? !point.gap : (!point.gap && pairedTimes.has(point.time));
     return { t: point.time, value: usable ? Math.round(point.value * factor) : null };
   });
   const usableEstimated = estimatedPoints.flatMap(point => point.value === null ? [] : [point.value]);

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.55 — 2026-12-01
+
+### Reliable cache reuse, aligned volume curves, real zeroes & version polish
+- Stabilize on-demand Actor cache keys by decoupling them from patch `VERSION`, volatile OAuth tokens, and irrelevant settings; extend local cache reuse to `trends_compare` and `partial` results so checking **Reuse saved result** avoids redundant Actor runs (`src/actor-on-demand.ts`, `src/tools.ts`, `src/client/dashboard-state.ts`, `src/client/dashboard.tsx`).
+- Project calibrated batch daily volumes onto the displayed **Interest** curve (`projectToDisplayCurve`) so **Estimated searches** and **Interest** share identical curve shapes and peaks, and preserve real non-gap zero points instead of turning zeroes into `null` (`src/dashboard-batch.ts`, `src/dashboard-volume.ts`).
+- Prevent cached Actor responses from overwriting newer observed Actor runtime versions, fall back cleanly when legacy calibration `points` is empty, ensure log-scale Y-axis ticks include the top bound, and fix SemVer prerelease numeric comparison (`rc.2 < rc.10`) (`src/dsh.ts`, `src/client/dashboard.tsx`, `src/client/trend-chart.tsx`, `src/version-check.ts`).
+
 ## 0.2.54 — 2026-12-01
 
 ### Preserve trailing breakout days in Estimated Searches chart & clean Y-axis ticks

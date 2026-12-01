@@ -358,7 +358,7 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
       const records = await store.list();
       let inspected = 0;
       for (const record of records) {
-        if (record.egress !== 'actor-own') continue;
+        if (record.egress !== 'actor-own' || record.cached) continue;
         if (Number.isFinite(clearedAtMs) && Date.parse(record.createdAt) <= clearedAtMs) break;
         if (++inspected > 5) break;
         const saved = await store.get(record.id);

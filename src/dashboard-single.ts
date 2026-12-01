@@ -98,20 +98,38 @@ export async function singleVolume(input: Envelope, settings: VolumeSettings, pr
     const next = retryAnchors(target, reference, used, remaining, filter);
     if (next.length) {
       rounds.push(next.map(a => a.term));
-      const result = await execute('trends_compare', {
+      const runCompare = (forceFresh: boolean) => execute('trends_compare', {
         keywords: [term, ...next.map(a => a.term)], geo: filter.geo, time: filter.time, timeoutMs: input.timeoutMs,
+        ...(forceFresh ? { fresh: true } : {}),
       }).catch((error: unknown): Envelope => ({
         ok: false, error: { code: error instanceof GTrendsError ? error.code : 'NETWORK_ERROR' },
       }));
+      let result = await runCompare(Boolean(input.fresh));
       retryMeta = row(result.meta);
       if (!result.ok || result.status === 'blocked') retryError = String(row(result.error).code ?? 'NETWORK_ERROR');
       else {
-        const batch = new Map(rows(result.series).map(s => [normalizeTerm(String(s.keyword)), pointsOf(s.points)]));
-        const second = batch.get(normalizeTerm(term)) ?? [];
-        const times = settledPoints(target, filter), newTimes = settledPoints(second, filter);
-        if (times.length === newTimes.length && times.every((p, i) => Date.parse(p.time) === Date.parse(newTimes[i].time))) {
-          estimate = estimateVolume(term, second, next.map(anchor => ({ anchor, points: batch.get(normalizeTerm(anchor.term)) ?? [] })), filter);
-        } else retryError = 'WINDOW_MISMATCH';
+        let batch = new Map(rows(result.series).map(s => [normalizeTerm(String(s.keyword)), pointsOf(s.points)]));
+        let second = batch.get(normalizeTerm(term)) ?? [];
+        const times = settledPoints(target, filter);
+        let newTimes = settledPoints(second, filter);
+        let matches = times.length === newTimes.length && times.every((p, i) => Date.parse(p.time) === Date.parse(newTimes[i].time));
+        if (!matches && retryMeta.cached === true) {
+          result = await runCompare(true);
+          retryMeta = row(result.meta);
+          if (!result.ok || result.status === 'blocked') {
+            retryError = String(row(result.error).code ?? 'NETWORK_ERROR');
+          } else {
+            batch = new Map(rows(result.series).map(s => [normalizeTerm(String(s.keyword)), pointsOf(s.points)]));
+            second = batch.get(normalizeTerm(term)) ?? [];
+            newTimes = settledPoints(second, filter);
+            matches = times.length === newTimes.length && times.every((p, i) => Date.parse(p.time) === Date.parse(newTimes[i].time));
+          }
+        }
+        if (!retryError) {
+          if (matches) {
+            estimate = estimateVolume(term, second, next.map(anchor => ({ anchor, points: batch.get(normalizeTerm(anchor.term)) ?? [] })), filter);
+          } else retryError = 'WINDOW_MISMATCH';
+        }
       }
     }
   }

@@ -146,7 +146,7 @@ export class DashboardController {
     const name = terms.length === 1 ? 'trends_ask' : 'trends_compare';
     return this.operate(terms, async (signal, requestId, startedAt) => {
       const output = await dashboardRequest<{ result: Record<string, unknown> }>('', { action: 'query', name, requestId,
-        input: { ...(terms.length === 1 ? { term: terms[0], points: true, validate: false, fresh: !reuse } : { keywords: terms }), geo, time, timeoutMs: 60000 } }, signal);
+        input: { ...(terms.length === 1 ? { term: terms[0], points: true, validate: false } : { keywords: terms }), fresh: !reuse, geo, time, timeoutMs: 60000 } }, signal);
       if (this.disposed || signal.aborted) return;
       const next = await this.refresh(), id = row(output.result.meta).queryRecordId;
       const record = next?.records.find(record => record.id === id);

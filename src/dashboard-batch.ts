@@ -1,6 +1,6 @@
 import { estimateVolume, hasVolumeSignal, normalizeTerm, pointsOf, row, rows, volumeFilter, volumeReferences, type VolumeSettings } from './dashboard-volume.js';
 import { settledPoints } from './filter.js';
-import { settledNonGapPoints } from './gaps.js';
+import { markGaps, settledNonGapPoints } from './gaps.js';
 import { anchorDailySearches } from './traffic.js';
 import type { SavedQuery } from './query-history-types.js';
 import { supportsVolumeWindow } from './volume-types.js';
@@ -17,6 +17,37 @@ function aligned(a: CalibrationPoint[], b: CalibrationPoint[]) {
   return a.length > 0 && a.length === b.length && a.every((p, i) => Date.parse(p.time) === Date.parse(b[i]!.time));
 }
 const mean = (points: CalibrationPoint[]) => points.reduce((sum, p) => sum + p.value, 0) / points.length;
+
+function projectToDisplayCurve(
+  estimate: BatchReading,
+  displayPoints: CalibrationPoint[],
+  filter: ReturnType<typeof volumeFilter>,
+): BatchReading {
+  const avg = estimate.traffic.average;
+  if (avg === null || !displayPoints.length) return estimate;
+  const marked = markGaps(displayPoints);
+  const settledAll = settledPoints(marked, filter);
+  const settledDisplay = settledAll.filter(p => !p.gap);
+  // Skip projection if the initial display curve was crushed near zero by a giant peer
+  // (avoiding extreme quantization spikes); keep the cleaner anchor-paired curve instead.
+  if (!settledDisplay.length || !hasVolumeSignal(settledDisplay)) return estimate;
+  const displayMean = mean(settledDisplay);
+  if (displayMean < 5) return estimate;
+  const displayFactor = avg / displayMean;
+  const projected = marked.map(point => ({
+    t: point.time,
+    value: point.gap ? null : Math.round(point.value * displayFactor),
+  }));
+  const usable = projected.flatMap(point => point.value === null ? [] : [point.value]);
+  const settledLatest = Math.round(settledDisplay.at(-1)!.value * displayFactor);
+  const latest = usable.at(-1) ?? settledLatest;
+  const peak = usable.length ? Math.max(...usable) : estimate.traffic.peak;
+  return {
+    ...estimate,
+    points: projected,
+    traffic: { ...estimate.traffic, latest, settledLatest, peak, gapCount: settledAll.filter(p => p.gap).length },
+  };
+}
 
 /** Older completed comparisons retained the shared interest curves even when
  * the volume gate discarded a dense low-scoring term. Recover its scale
@@ -54,7 +85,7 @@ export function recoverComparisonCurves(saved: SavedQuery) {
 }
 
 export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings, requestId: string,
-  compare: (keywords: string[], meta?: { round: number; anchor: string; targets: string[] }) => Promise<Record<string, unknown>>,
+  compare: (keywords: string[], meta?: { round: number; anchor: string; targets: string[]; fresh?: boolean }) => Promise<Record<string, unknown>>,
   publish: (state: BatchResult, round?: BatchRound) => Promise<void>,
   cached: (term: string) => Promise<SavedQuery | null>,
 ) {
@@ -122,13 +153,36 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
       state.error = code;
       break;
     }
-    const byTerm = new Map(rows(output.series).map(s => [normalizeTerm(String(s.keyword)), pointsOf(s.points)]));
-    const base = byTerm.get(normalizeTerm(anchor.term)) ?? [];
+    let byTerm = new Map(rows(output.series).map(s => [normalizeTerm(String(s.keyword)), pointsOf(s.points)]));
+    let base = byTerm.get(normalizeTerm(anchor.term)) ?? [];
+    if (meta.cached === true && (batch.some(t => !aligned(t.points, byTerm.get(normalizeTerm(t.keyword)) ?? [])) || !aligned(batch[0]!.points, base))) {
+      try {
+        output = await compare(
+          keywords.map(key => batch.find(t => normalizeTerm(t.keyword) === key)?.keyword ?? anchor!.term),
+          { round, anchor: anchor.term, targets: batch.map(t => t.keyword), fresh: true },
+        );
+      } catch (error) {
+        if (!(error instanceof GTrendsError)) throw error;
+        info.error = state.error = error.code;
+        break;
+      }
+      const freshMeta = row(output.meta);
+      if (typeof freshMeta.actorRunId === 'string') state.runs.push({ actorRunId: freshMeta.actorRunId, costUsd: typeof freshMeta.actorUsageUsd === 'number' ? freshMeta.actorUsageUsd : null, createdAt: new Date().toISOString() });
+      if (!output.ok || output.status === 'blocked') {
+        const code = String(row(output.error).code ?? 'NETWORK_ERROR');
+        info.error = code;
+        state.error = code;
+        break;
+      }
+      byTerm = new Map(rows(output.series).map(s => [normalizeTerm(String(s.keyword)), pointsOf(s.points)]));
+      base = byTerm.get(normalizeTerm(anchor.term)) ?? [];
+    }
     const settledBase = settledNonGapPoints(base, filter);
     for (const term of batch) {
       const target = byTerm.get(normalizeTerm(term.keyword)) ?? [];
       if (!aligned(term.points, target) || !aligned(target, base)) continue;
-      const estimate: BatchReading = estimateVolume(term.keyword, target, [{ anchor, points: base }], filter);
+      const rawEstimate: BatchReading = estimateVolume(term.keyword, target, [{ anchor, points: base }], filter);
+      const estimate: BatchReading = projectToDisplayCurve(rawEstimate, term.points, filter);
       // A censored zero alone cannot bound search volume. Require repeated
       // paired observations below a clearly visible regional floor.
       if (estimate.reason === 'samples' && anchor.term === refs.available[0]?.term) {

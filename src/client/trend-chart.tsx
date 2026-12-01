@@ -135,8 +135,16 @@ export function TrendChart({ series, traffic, label, empty, logLabel, perDay = '
   const maxPower = logarithmic ? Math.ceil(Math.log10(max)) : 0;
   const powerStep = Math.max(1, Math.ceil((maxPower - minPower) / 5));
   const ceiling = traffic ? niceCeiling(Math.max(1, max)) : 100;
+  const logTicks = logarithmic
+    ? (() => {
+        const list = Array.from({ length: Math.floor((maxPower - minPower) / powerStep) + 1 }, (_, index) => 10 ** (minPower + index * powerStep));
+        const top = 10 ** maxPower;
+        if (list.at(-1) !== top) list.push(top);
+        return list;
+      })()
+    : [];
   const ticks = logarithmic
-    ? Array.from({ length: Math.floor((maxPower - minPower) / powerStep) + 1 }, (_, index) => 10 ** (minPower + index * powerStep))
+    ? logTicks
     : [0, .25, .5, .75, 1].map(fraction => ceiling * fraction);
   const padL = 46, plotW = 606, baseY = 212, plotH = 186;
   const x = (stamp: number) => padL + (stamp - start) / (end - start || 1) * plotW;

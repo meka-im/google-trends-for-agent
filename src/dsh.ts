@@ -340,6 +340,10 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
   const tools = createTools({
     transport,
     minIntervalMs: overrides.minIntervalMs ?? 1500,
+    settings: () => {
+      const s = settings();
+      return { defaultGeo: s.geo, anchor: s.anchor, baselines: s.baselines, cache: s.cache, snapshotDir: s.snapshotDir, chartDir: s.chartDir };
+    },
   });
   interface RunLedgerContext {
     purpose: ActorRunPurpose;
@@ -427,7 +431,7 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
         },
       });
       const observed = parseActorRuntime(row(result.meta).actorRuntime);
-      if (actorId && observed) void versionStatus.recordActorRuntime(actorId, observed);
+      if (actorId && observed && !row(result.meta).cached) void versionStatus.recordActorRuntime(actorId, observed);
     } else {
       result = await tool.execute(queryInput, { signal, settings: executionSettings });
     }
@@ -565,6 +569,7 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
         const history = new QueryHistoryStore(current.snapshotDir);
         return estimateBatch(saved, current, requestId, (keywords, meta) => execute(tool, {
           keywords, geo: saved.record.geo, time: saved.record.time, timeoutMs: 60000,
+          ...(meta?.fresh ? { fresh: true } : {}),
         }, current, signal, progress, undefined, {
           purpose: 'batch-round',
           ...(meta?.round !== undefined ? { round: meta.round } : {}),
@@ -586,7 +591,7 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
           keywords: [request.keyword, ...request.references.map(anchor => anchor.term)],
           geo: request.filter.geo, time: request.filter.time, timeoutMs: 60000,
         }) as Record<string, unknown>;
-        const result = await execute(tool, input, current, signal, progress, undefined, {
+        let result = await execute(tool, input, current, signal, progress, undefined, {
           purpose: 'estimate',
           ...(request.references.length ? { anchor: request.references.map(anchor => anchor.term).join(', ') } : {}),
           source: 'manual',
@@ -596,7 +601,21 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
           queryRecordId: saved.record.id,
         });
         progress('calibrating');
-        return finishEstimate(request, result, egress, requestId, new Date(startedAt).toISOString());
+        let check = finishEstimate(request, result, egress, requestId, new Date(startedAt).toISOString());
+        if (row(result.meta).cached === true && !check.sameWindow) {
+          result = await execute(tool, { ...input, fresh: true }, current, signal, progress, undefined, {
+            purpose: 'estimate',
+            ...(request.references.length ? { anchor: request.references.map(anchor => anchor.term).join(', ') } : {}),
+            source: 'manual',
+            terms: [request.keyword],
+            geo: request.filter.geo,
+            time: request.filter.time,
+            queryRecordId: saved.record.id,
+          });
+          progress('calibrating');
+          check = finishEstimate(request, result, egress, requestId, new Date(startedAt).toISOString());
+        }
+        return check;
       },
       restore: async (saved, check, signal) => {
         if (!check.actorRunId) return undefined;

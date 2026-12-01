@@ -7,6 +7,7 @@ import { SnapshotStore, atomicJson } from './snapshot.js';
 import { ACTOR_REQUEST_PROTOCOL, ACTOR_RESPONSE_KEY, storedSnapshotSchema, type ActorToolRequest } from './actor-request.js';
 import { baselinesForActor, defaultAnchorFor } from './traffic.js';
 import { BASELINE_CATALOG_REVISION } from './baseline-catalog.js';
+import { currentMekaBaselineVersion } from './dsh-baselines.js';
 import type { GtfaTool, ToolLiveSettings } from './tools.js';
 import { parseActorRuntime } from './actor-runtime.js';
 import { VERSION } from './version.js';
@@ -223,6 +224,57 @@ export function rewriteActorErrorMessage(result: Record<string, unknown>): Recor
   return { ...result, error: { ...err, message: nextMessage } };
 }
 
+const ACTOR_CACHE_SCHEMA_VERSION = 2;
+
+function canonicalizeCacheInput(name: GtfaTool['name'], input: Record<string, unknown>, geo: string, calibrates: boolean, cloudSettings: Record<string, unknown>) {
+  const { fresh: _fresh, timeoutMs: _timeoutMs, svg: _svg, ...rest } = input;
+  const normalized: Record<string, unknown> = {
+    time: 'now 7-d',
+    ...(name === 'trends_ask' ? { validate: false, points: false } : {}),
+    ...(name === 'trends_compare' ? { calibrate: false } : {}),
+    ...rest,
+    geo: geo.trim().toUpperCase(),
+  };
+  if (typeof normalized.term === 'string') normalized.term = normalized.term.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (Array.isArray(normalized.keywords)) {
+    normalized.keywords = normalized.keywords.map(k => String(k).trim().toLowerCase().replace(/\s+/g, ' '));
+  }
+  if (typeof normalized.anchor === 'string') normalized.anchor = normalized.anchor.trim().toLowerCase().replace(/\s+/g, ' ');
+  const sorted = Object.fromEntries(Object.keys(normalized).sort().map(k => [k, normalized[k]]));
+  return {
+    name,
+    input: sorted,
+    ...(calibrates ? { anchor: cloudSettings.anchor ?? null, baselines: cloudSettings.baselines ?? null } : {}),
+  };
+}
+
+function hasPrimaryTimeline(name: GtfaTool['name'], envelope: Record<string, unknown>): boolean {
+  if (name === 'trends_ask') return row(envelope.interest).average !== null && row(envelope.interest).average !== undefined;
+  if (name === 'trends_snapshot') return Array.isArray(row(envelope.series).points) && (row(envelope.series).points as unknown[]).length > 0;
+  if (name === 'trends_compare') {
+    return Array.isArray(envelope.series) && envelope.series.some(s => Array.isArray(row(s).points) && (row(s).points as unknown[]).length > 0);
+  }
+  return true;
+}
+
+function remapCachedLabels(name: GtfaTool['name'], envelope: Record<string, unknown>, input: Record<string, unknown>): Record<string, unknown> {
+  if ((name === 'trends_ask' || name === 'trends_snapshot') && typeof input.term === 'string') {
+    return { ...envelope, term: input.term };
+  }
+  if (name === 'trends_compare' && Array.isArray(input.keywords) && Array.isArray(envelope.series)) {
+    const requested = new Map(input.keywords.map(k => [String(k).trim().toLowerCase().replace(/\s+/g, ' '), String(k)]));
+    return {
+      ...envelope,
+      series: envelope.series.map(s => {
+        const entry = row(s);
+        const key = String(entry.keyword ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+        return requested.has(key) ? { ...entry, keyword: requested.get(key) } : entry;
+      }),
+    };
+  }
+  return envelope;
+}
+
 /** Local result reuse avoids starting an Actor at all on a snapshot cache hit. */
 export async function callActorTool(client: OnDemandActorClient, options: {
   token: string; actorId: string; name: GtfaTool['name']; input: Record<string, unknown>;
@@ -234,23 +286,35 @@ export async function callActorTool(client: OnDemandActorClient, options: {
   const { input, settings, name } = options;
   const store = new SnapshotStore(settings.snapshotDir);
   const geo = String(input.geo ?? settings.defaultGeo ?? 'US');
-  const calibrates = name === 'trends_snapshot' || name === 'trends_ask' && input.validate === true;
+  const legacyActorCalibrates = name === 'trends_snapshot' || (name === 'trends_ask' && input.validate === true);
+  const calibrates = legacyActorCalibrates || (name === 'trends_compare' && input.calibrate === true);
   const cloudSettings = { defaultGeo: settings.defaultGeo, anchor: settings.anchor,
-    baselines: calibrates ? baselinesForActor(geo, settings.baselines) : settings.baselines,
+    baselines: legacyActorCalibrates ? baselinesForActor(geo, settings.baselines) : settings.baselines,
     cache: settings.cache, charts: settings.chartDir !== null };
-  const { fresh: _fresh, ...cacheInput } = input;
-  const cacheable = name === 'trends_ask' || name === 'trends_snapshot';
-  const key = createHash('sha256').update(JSON.stringify([VERSION, BASELINE_CATALOG_REVISION, options.actorId, createHash('sha256').update(options.token).digest('hex'), name, cacheInput, cloudSettings])).digest('hex');
+  const cacheable = name === 'trends_ask' || name === 'trends_snapshot' || name === 'trends_compare';
+  const cacheKeyPayload = [
+    ACTOR_CACHE_SCHEMA_VERSION,
+    currentMekaBaselineVersion(),
+    options.actorId,
+    canonicalizeCacheInput(name, input, geo, calibrates, cloudSettings),
+  ];
+  const key = createHash('sha256').update(JSON.stringify(cacheKeyPayload)).digest('hex');
   const cachePath = join(store.dir, '.actor-results', `${key}.json`);
+  const reusableEnvelope = (envelope: Record<string, unknown>) => {
+    const status = String(envelope.status);
+    if (envelope.error) return false;
+    if (status === 'ok' || status === 'no_data') return true;
+    return status === 'partial' && hasPrimaryTimeline(name, envelope);
+  };
   let result: Record<string, unknown> | undefined;
   if (cacheable && settings.cache !== false && !input.fresh) {
     try {
       const cached = row(JSON.parse(await readFile(cachePath, 'utf8')));
       const envelope = row(cached.result), meta = row(envelope.meta);
       const age = Date.now() - Date.parse(String(meta.fetchedAt));
-      if (age >= 0 && age < 360 * 60_000 && ['ok', 'no_data'].includes(String(envelope.status)) && !envelope.error) {
+      if (age >= 0 && age < 360 * 60_000 && reusableEnvelope(envelope)) {
         options.progress?.('cache');
-        result = { ...envelope, meta: { ...meta, cached: true, ageMin: Math.round(age / 6000) / 10 } };
+        result = remapCachedLabels(name, { ...envelope, meta: { ...meta, cached: true, ageMin: Math.round(age / 6000) / 10 } }, input);
       }
     } catch { /* A missing or damaged local cache is fetched again. */ }
   }
@@ -278,7 +342,7 @@ export async function callActorTool(client: OnDemandActorClient, options: {
       const parsed = storedSnapshotSchema.safeParse(snapshot);
       if (parsed.success) await store.save(parsed.data as never);
     }
-    if (cacheable && ['ok', 'no_data'].includes(String(result.status)) && !result.error) await atomicJson(cachePath, { result });
+    if (cacheable && reusableEnvelope(result)) await atomicJson(cachePath, { result });
   }
   if (name === 'trends_snapshot') {
     result = structuredClone(result);

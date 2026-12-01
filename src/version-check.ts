@@ -83,7 +83,26 @@ export function compareSemver(a: string | null | undefined, b: string | null | u
   if (left.prerelease === right.prerelease) return 0;
   if (left.prerelease === null) return 1;
   if (right.prerelease === null) return -1;
-  return left.prerelease < right.prerelease ? -1 : 1;
+  const leftParts = left.prerelease.split('.');
+  const rightParts = right.prerelease.split('.');
+  const len = Math.max(leftParts.length, rightParts.length);
+  for (let i = 0; i < len; i++) {
+    const lp = leftParts[i];
+    const rp = rightParts[i];
+    if (lp === undefined) return -1;
+    if (rp === undefined) return 1;
+    if (lp === rp) continue;
+    const lNum = /^\d+$/.test(lp) ? Number(lp) : null;
+    const rNum = /^\d+$/.test(rp) ? Number(rp) : null;
+    if (lNum !== null && rNum !== null) {
+      if (lNum !== rNum) return lNum < rNum ? -1 : 1;
+      continue;
+    }
+    if (lNum !== null) return -1;
+    if (rNum !== null) return 1;
+    return lp < rp ? -1 : 1;
+  }
+  return 0;
 }
 
 export type RuntimeDriftStatus = 'aligned' | 'actor-behind' | 'plugin-behind' | 'catalog-behind' | 'unknown';
