@@ -1,5 +1,5 @@
 import * as core from './core.js';
-import { abortError, createDefaultTransport, isAbortError, RateLimiter, Session, throwIfAborted, withRetry, type RateLimitOptions, type SessionRequestOptions, type TimeoutSurface, type Transport } from './transport.js';
+import { abortError, createDefaultTransport, isAbortError, isRotatedError, RateLimiter, Session, throwIfAborted, withRetry, type RateLimitOptions, type SessionRequestOptions, type TimeoutSurface, type Transport } from './transport.js';
 /** Default timeout for each Explore request made by a TrendsClient. */
 export const DEFAULT_EXPLORE_TIMEOUT_MS = 30_000;
 export const CHROME_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -139,20 +139,33 @@ export class TrendsClient {
         maxRetries = coreMaxRetries,
       ): Promise<T> => {
         let attempt = 0;
+        let lastError: unknown;
+        let lastFailureFromWidget = false;
         return withRetry(
           async () => {
             try {
               if (attempt > 0) {
-                session.reset();
-                widgets = await reExplore();
+                const shouldReExplore = !lastFailureFromWidget
+                  || !isRotatedError(lastError)
+                  || !(lastError instanceof core.GTrendsError)
+                  || lastError.code !== 'RATE_LIMITED'
+                  || attempt % 4 === 0;
+                if (shouldReExplore) {
+                  lastFailureFromWidget = false;
+                  session.reset();
+                  widgets = await reExplore();
+                }
               }
               attempt++;
               const { w, req = w.request } = resolveWidget(widgets);
+              lastFailureFromWidget = true;
               const body = await rawApiRequest(core.widgetUrl(path, req, w.token, i), i, {
+                preserveSessionOnRotatedRateLimit: true,
                 retryableStatusCodes: [401],
               });
               return parse(core.stripXssi(body), w, req);
             } catch (error) {
+              lastError = error;
               if (error instanceof core.GTrendsError && error.code === 'RATE_LIMITED') sawRateLimit = true;
               throw error;
             }

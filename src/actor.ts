@@ -87,7 +87,7 @@ try {
   const snapshotDir = process.env.GTFA_SNAPSHOT_DIR || '/tmp/gtfa/snapshots';
   const chartDir = process.env.GTFA_CHART_DIR || '/tmp/gtfa/charts';
   const minIntervalMs = resolvedProxy.rotatePerRequest ? 500 : 1500;
-  const retryOptions = proxyTransport ? { defaultMaxRetries: 4 as const, rotatedMaxRetries: 12 } : {};
+  const retryOptions = proxyTransport ? { defaultMaxRetries: 4 as const, rotatedMaxRetries: 15 } : {};
   const tools: GtfaTool[] = createTools({
     ...(proxyTransport ? { transport: proxyTransport } : {}),
     defaultGeo: geo,

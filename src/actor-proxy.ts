@@ -39,6 +39,7 @@ export interface ProxyTier {
   label: string;
   config: ActorProxyInput;
   isFallbackAuto?: boolean;
+  failoverThreshold?: number;
 }
 
 export interface ResolvedActorProxy {
@@ -91,6 +92,7 @@ function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyT
     label: 'auto-global',
     config: { useApifyProxy: true },
     isFallbackAuto: true,
+    failoverThreshold: 4,
   };
 
   let raw: ProxyTier[];
@@ -98,7 +100,7 @@ function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyT
     if (explicitCountry) {
       const rest = remainingCleanResidentialTiers(explicitCountry);
       raw = [
-        { label: `auto-${explicitCountry.toLowerCase()}`, config: proxyInput, isFallbackAuto: true },
+        { label: `auto-${explicitCountry.toLowerCase()}`, config: proxyInput, isFallbackAuto: true, failoverThreshold: 2 },
         residentialCountryTier(explicitCountry),
         autoGlobalTier,
         ...rest.slice(0, 2),
@@ -109,7 +111,7 @@ function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyT
       raw = [
         autoGlobalTier,
         residentialCountryTier(country),
-        { label: `auto-${country.toLowerCase()}`, config: { useApifyProxy: true, apifyProxyCountry: country }, isFallbackAuto: true },
+        { label: `auto-${country.toLowerCase()}`, config: { useApifyProxy: true, apifyProxyCountry: country }, isFallbackAuto: true, failoverThreshold: 2 },
         ...rest.slice(0, 2),
         residentialGlobalTier,
       ];
@@ -294,7 +296,8 @@ export class ApifyProxySession {
 
   /** Rotate to a fresh proxy session (advancing proxy tier after threshold failures) and return the new URL. */
   async rotate(): Promise<string | null> {
-    if (this.consecutiveFailures >= this.failoverThreshold) {
+    const threshold = this.tiers[this.tierIndex]?.failoverThreshold ?? this.failoverThreshold;
+    if (this.consecutiveFailures >= threshold) {
       const switchedUrl = await this.tryNextTier();
       if (switchedUrl) return switchedUrl;
     }
