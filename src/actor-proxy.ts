@@ -1,18 +1,23 @@
 import {
+  abortError,
   createDefaultTransport,
   errorLabel,
+  isAbortError,
   isChallengeResponse,
   isRateLimitResponse,
   type Transport,
+  type TransportRequest,
 } from './transport.js';
 
 /** Default proxy configuration exposed by the Actor input schema. */
 export const ACTOR_PROXY_DEFAULTS = {
   useApifyProxy: true,
+  apifyProxyGroups: ['RESIDENTIAL'],
 } as const;
 
 export const STABLE_PROXY_COUNTRIES = ['US', 'GB', 'CA', 'DE', 'FR', 'AU', 'JP', 'IN'] as const;
 const STABLE_PROXY_COUNTRY_SET = new Set<string>(STABLE_PROXY_COUNTRIES);
+const CLEAN_RESIDENTIAL_FALLBACK_COUNTRIES = ['US', 'CA', 'GB', 'AU'] as const;
 
 /** Pick a stable proxy country matching `geo` when supported, defaulting to `US`. */
 export function preferredProxyCountry(geo?: string): string {
@@ -43,7 +48,7 @@ export interface ProxyTier {
 export interface ResolvedActorProxy {
   session: ApifyProxySession | null;
   mode: 'requested' | 'fallback-auto-proxy' | 'direct-fallback' | 'disabled' | 'local-direct';
-  rotatePerRequest: boolean;
+  rotateOnBootstrap: boolean;
   fallbackReason?: string;
 }
 
@@ -60,6 +65,19 @@ function tierKey(cfg: ActorProxyInput): string {
   return JSON.stringify({ useApifyProxy: cfg.useApifyProxy !== false, groups, country });
 }
 
+function residentialCountryTier(countryCode: string): ProxyTier {
+  return {
+    label: `residential-${countryCode.toLowerCase()}`,
+    config: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: countryCode },
+  };
+}
+
+function remainingCleanResidentialTiers(excludeCountry: string): ProxyTier[] {
+  return CLEAN_RESIDENTIAL_FALLBACK_COUNTRIES
+    .filter(c => c !== excludeCountry)
+    .map(residentialCountryTier);
+}
+
 function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyTier[] {
   const country = preferredProxyCountry(geo);
   const explicitCountry = typeof proxyInput.apifyProxyCountry === 'string' && proxyInput.apifyProxyCountry.trim()
@@ -69,43 +87,43 @@ function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyT
     ? proxyInput.apifyProxyGroups.map(String).filter(Boolean)
     : [];
 
+  const residentialGlobalTier: ProxyTier = {
+    label: 'residential-global',
+    config: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] },
+  };
+  const autoGlobalTier: ProxyTier = {
+    label: 'auto-global',
+    config: { useApifyProxy: true },
+    isFallbackAuto: true,
+  };
+
   let raw: ProxyTier[];
-  if (!groups.length) {
-    if (explicitCountry) {
-      raw = [
-        { label: 'requested', config: proxyInput },
-        { label: 'auto-global', config: { useApifyProxy: true }, isFallbackAuto: true },
-        { label: `residential-${explicitCountry.toLowerCase()}`, config: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: explicitCountry } },
-        { label: 'residential-global', config: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] } },
-      ];
-    } else {
-      raw = [
-        { label: 'auto-global', config: { useApifyProxy: true }, isFallbackAuto: true },
-        { label: `auto-${country.toLowerCase()}`, config: { useApifyProxy: true, apifyProxyCountry: country }, isFallbackAuto: true },
-        { label: 'residential-global', config: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] } },
-        { label: `residential-${country.toLowerCase()}`, config: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: country } },
-      ];
-    }
-  } else if (groups.includes('RESIDENTIAL')) {
+  if (groups.includes('RESIDENTIAL')) {
     if (explicitCountry) {
       raw = [
         { label: `residential-${explicitCountry.toLowerCase()}`, config: proxyInput },
-        { label: 'auto-global', config: { useApifyProxy: true }, isFallbackAuto: true },
-        { label: 'residential-global', config: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] } },
-        { label: `auto-${explicitCountry.toLowerCase()}`, config: { useApifyProxy: true, apifyProxyCountry: explicitCountry }, isFallbackAuto: true },
+        ...remainingCleanResidentialTiers(explicitCountry),
+        residentialGlobalTier,
+        autoGlobalTier,
       ];
     } else {
       raw = [
         { label: `residential-${country.toLowerCase()}`, config: { ...proxyInput, apifyProxyCountry: country } },
-        { label: 'auto-global', config: { useApifyProxy: true }, isFallbackAuto: true },
+        ...remainingCleanResidentialTiers(country),
         { label: 'residential-global', config: proxyInput },
-        { label: `auto-${country.toLowerCase()}`, config: { useApifyProxy: true, apifyProxyCountry: country }, isFallbackAuto: true },
+        autoGlobalTier,
       ];
     }
   } else {
+    const requestedLabel = !groups.length
+      ? (explicitCountry ? `auto-${explicitCountry.toLowerCase()}` : 'auto-global')
+      : 'requested';
     raw = [
-      { label: 'requested', config: proxyInput },
-      { label: 'auto-global', config: { useApifyProxy: true }, isFallbackAuto: true },
+      { label: requestedLabel, config: proxyInput, ...(!groups.length ? { isFallbackAuto: true } : {}) },
+      residentialCountryTier(country),
+      residentialCountryTier('CA'),
+      residentialGlobalTier,
+      autoGlobalTier,
     ];
   }
 
@@ -131,8 +149,8 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
     && (rawInput as Record<string, unknown>).useApifyProxy === false
     && !hasCustomProxy,
   );
-  if (explicitlyDisabled) return { session: null, mode: 'disabled', rotatePerRequest: false };
-  if (!deps.isAtHome && !hasCustomProxy) return { session: null, mode: 'local-direct', rotatePerRequest: false };
+  if (explicitlyDisabled) return { session: null, mode: 'disabled', rotateOnBootstrap: false };
+  if (!deps.isAtHome && !hasCustomProxy) return { session: null, mode: 'local-direct', rotateOnBootstrap: false };
 
   if (hasCustomProxy) {
     let lastError: unknown;
@@ -141,7 +159,7 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
       if (provider) {
         const session = new ApifyProxySession(provider);
         const url = await session.rotate();
-        if (url) return { session, mode: 'requested', rotatePerRequest: false };
+        if (url) return { session, mode: 'requested', rotateOnBootstrap: false };
       }
     } catch (error) {
       lastError = error;
@@ -166,7 +184,7 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
       const url = await session.rotate();
       if (!url) continue;
       if (index === 0) {
-        return { session, mode: 'requested', rotatePerRequest: true };
+        return { session, mode: 'requested', rotateOnBootstrap: true };
       }
       const mode = tier.isFallbackAuto ? 'fallback-auto-proxy' : 'requested';
       deps.onFallback?.(
@@ -174,7 +192,7 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
           ? `Requested Apify proxy failed (${firstFailureReason ?? 'unavailable'}); falling back to default Apify proxy (${tier.label}).`
           : `Primary Apify proxy tier failed (${firstFailureReason ?? 'unavailable'}); using ${tier.label}.`,
       );
-      return { session, mode, rotatePerRequest: true, fallbackReason: firstFailureReason };
+      return { session, mode, rotateOnBootstrap: true, fallbackReason: firstFailureReason };
     } catch (error) {
       lastError = error;
       firstFailureReason ??= errorLabel(error);
@@ -184,11 +202,11 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
   const reason = firstFailureReason ?? (lastError ? errorLabel(lastError) : 'empty-url');
   if (!deps.isAtHome) {
     deps.onFallback?.('Apify proxy is unavailable locally; continuing with direct egress.');
-    return { session: null, mode: 'direct-fallback', rotatePerRequest: false, fallbackReason: reason };
+    return { session: null, mode: 'direct-fallback', rotateOnBootstrap: false, fallbackReason: reason };
   }
 
   deps.onFallback?.('Apify proxy unavailable for this account; falling back to direct egress.');
-  return { session: null, mode: 'direct-fallback', rotatePerRequest: false, fallbackReason: reason };
+  return { session: null, mode: 'direct-fallback', rotateOnBootstrap: false, fallbackReason: reason };
 }
 
 export interface ApifyProxySessionOptions {
@@ -278,12 +296,14 @@ export class ApifyProxySession {
   }
 }
 
-export type RotateReason = 'per_request' | 'rate_limited' | 'challenge' | 'network';
+export type RotateReason = 'per_session' | 'per_request' | 'rate_limited' | 'challenge' | 'network';
 
 export interface RotatingTransportOptions {
   /** Build one proxy-aware transport from an explicit proxy URL. Defaults to createDefaultTransport. */
   createTransport?: (proxyUrl: string) => Transport;
-  /** Rotate to a fresh proxy session before each subsequent request after the first. */
+  /** Keep one consistent IP across HEAD + explore + widgets of a query, rotating before subsequent bootstraps. */
+  rotateOnBootstrap?: boolean;
+  /** Legacy option: rotate to a fresh proxy session before each subsequent request after the first. */
   rotatePerRequest?: boolean;
   /** Called after a successful proxy-session rotation (safe path + tier only; no credentials/queries). */
   onRotate?: (reason: RotateReason, info: { path: string; tier: string }) => void;
@@ -297,11 +317,161 @@ function safeEndpointPath(rawUrl: string): string {
   try { return new URL(rawUrl).pathname; } catch { return '<invalid-url>'; }
 }
 
+function isBootstrapRequest(req: TransportRequest, path: string): boolean {
+  return (req.method ?? 'GET').toUpperCase() === 'HEAD' || path === '/trends/' || path === '/trending';
+}
+
+function isDataEndpointPath(path: string): boolean {
+  return path.includes('/widgetdata/')
+    || path.includes('/_/Trends')
+    || path.includes('/batchexecute')
+    || path.includes('/trendingsearches')
+    || path === '/trending';
+}
+
+export interface GotScrapingResponseLike {
+  statusCode: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: string;
+}
+
+export type GotScrapingPromiseLike = Promise<GotScrapingResponseLike> & {
+  cancel?: (reason?: string) => void;
+};
+
+export type GotScrapingFn = (options: Record<string, unknown>) => GotScrapingPromiseLike;
+
+export interface GotScrapingTransportFactoryResult {
+  engine: 'http2-chrome' | 'undici';
+  createTransport: (proxyUrl: string) => Transport;
+}
+
+const ALLOWED_GOT_HEADERS = new Set([
+  'cookie',
+  'referer',
+  'accept',
+  'accept-language',
+  'content-type',
+  'upgrade-insecure-requests',
+]);
+
+function filterGotScrapingHeaders(headers: Record<string, string>): Record<string, string> {
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    const lower = key.toLowerCase();
+    if (lower.startsWith('sec-fetch-') || ALLOWED_GOT_HEADERS.has(lower)) {
+      filtered[lower] = value;
+    }
+  }
+  return filtered;
+}
+
+function normalizeGotResponseHeaders(headers: Record<string, string | string[] | undefined>): Record<string, string> {
+  const normalized: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (value === undefined) continue;
+    const lower = key.toLowerCase();
+    if (Array.isArray(value)) {
+      if (!value.length) continue;
+      normalized[lower] = lower === 'set-cookie' ? value.join('\n') : value.join(', ');
+    } else {
+      normalized[lower] = value;
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Wrap `got-scraping` into a GTFA `Transport` using HTTP/2 + Chrome TLS fingerprinting
+ * while forwarding session cookies, referer, accept, and sec-fetch-* headers cleanly.
+ */
+export function createGotScrapingTransport(gotScraping: GotScrapingFn, proxyUrl = ''): Transport {
+  const cleanProxy = proxyUrl.trim();
+  return async req => {
+    if (req.signal?.aborted) throw abortError(req.signal);
+    const promise = gotScraping({
+      url: req.url,
+      method: req.method ?? 'GET',
+      ...(req.body !== undefined ? { body: req.body } : {}),
+      ...(cleanProxy ? { proxyUrl: cleanProxy } : {}),
+      http2: true,
+      followRedirect: false,
+      throwHttpErrors: false,
+      retry: { limit: 0 },
+      headerGeneratorOptions: {
+        browsers: ['chrome'],
+        operatingSystems: ['macos', 'windows'],
+        devices: ['desktop'],
+      },
+      headers: filterGotScrapingHeaders(req.headers),
+      timeout: { request: req.timeoutMs },
+    });
+
+    let onAbort: (() => void) | undefined;
+    if (req.signal) {
+      onAbort = () => { promise.cancel?.(); };
+      req.signal.addEventListener('abort', onAbort, { once: true });
+    }
+    try {
+      const res = await promise;
+      if (req.signal?.aborted) throw abortError(req.signal);
+      return {
+        status: res.statusCode,
+        headers: normalizeGotResponseHeaders(res.headers),
+        body: typeof res.body === 'string' ? res.body : String(res.body ?? ''),
+      };
+    } catch (error) {
+      if (req.signal?.aborted) throw abortError(req.signal);
+      if (isAbortError(error)) throw error;
+      const code = (error as { code?: unknown } | null)?.code;
+      const name = error instanceof Error ? error.name : '';
+      if (name === 'TimeoutError' || code === 'ETIMEDOUT') {
+        const timeoutErr = error instanceof Error ? error : new Error('Request timed out');
+        timeoutErr.name = 'TimeoutError';
+        throw timeoutErr;
+      }
+      throw error;
+    } finally {
+      if (req.signal && onAbort) req.signal.removeEventListener('abort', onAbort);
+    }
+  };
+}
+
+/**
+ * Dynamically load `got-scraping` for Actor runs (HTTP/2 + Chrome TLS) and fall back
+ * cleanly to `createDefaultTransport` (undici) if unavailable.
+ */
+export async function createGotScrapingTransportFactory(
+  loadGotScraping?: () => Promise<GotScrapingFn | undefined>,
+): Promise<GotScrapingTransportFactoryResult> {
+  try {
+    const fn = loadGotScraping
+      ? await loadGotScraping()
+      : await (async () => {
+          const moduleName = 'got-scraping';
+          const mod = (await import(moduleName)) as { gotScraping?: GotScrapingFn };
+          return typeof mod?.gotScraping === 'function' ? mod.gotScraping : undefined;
+        })();
+    if (fn) {
+      return {
+        engine: 'http2-chrome',
+        createTransport: proxyUrl => createGotScrapingTransport(fn, proxyUrl),
+      };
+    }
+  } catch {
+    // Fall back to undici transport when got-scraping is unavailable.
+  }
+  return {
+    engine: 'undici',
+    createTransport: proxyUrl => createDefaultTransport(proxyUrl ? { HTTPS_PROXY: proxyUrl } : {}),
+  };
+}
+
 /**
  * Wraps the existing fetch transport and rotates the Apify proxy session either
- * per request or when Google returns 429, a CAPTCHA challenge, or a network failure.
- * Gracefully closes replaced ProxyAgent dispatchers and reports outcomes for
- * automatic runtime tier failover.
+ * per session (on bootstrap), per request, or when Google returns 429, a CAPTCHA
+ * challenge, or a network failure. Gracefully closes replaced dispatchers and
+ * reports data-endpoint outcomes for automatic runtime tier failover.
  */
 export function createRotatingTransport(
   session: Pick<ApifyProxySession, 'currentUrl' | 'rotate'> & Partial<Pick<ApifyProxySession, 'recordOutcome' | 'currentTierLabel'>>,
@@ -311,6 +481,7 @@ export function createRotatingTransport(
   let current = makeTransport(session.currentUrl ?? '');
   let rotating: Promise<boolean> | null = null;
   let rotateBeforeNext = false;
+  let sessionHasServedRequests = false;
 
   const rotate = async (reason: RotateReason, path: string): Promise<boolean> => {
     rotating ??= (async () => {
@@ -320,9 +491,10 @@ export function createRotatingTransport(
         if (url) {
           const previous = current;
           current = makeTransport(url);
+          sessionHasServedRequests = false;
           void Promise.resolve().then(() => previous.close?.()).catch(() => {});
           const nextTier = session.currentTierLabel ?? 'default';
-          if (nextTier !== previousTier && reason !== 'per_request') {
+          if (nextTier !== previousTier && reason !== 'per_request' && reason !== 'per_session') {
             options.onTierSwitch?.({ from: previousTier, to: nextTier, path, reason });
           }
           options.onRotate?.(reason, { path, tier: nextTier });
@@ -341,7 +513,10 @@ export function createRotatingTransport(
     if (rotateBeforeNext) {
       rotateBeforeNext = false;
       await rotate('per_request', path);
+    } else if (options.rotateOnBootstrap && sessionHasServedRequests && isBootstrapRequest(request, path)) {
+      await rotate('per_session', path);
     }
+    sessionHasServedRequests = true;
     let response: Awaited<ReturnType<Transport>>;
     try {
       response = await current(request);
@@ -366,7 +541,9 @@ export function createRotatingTransport(
       if (rotated) return { ...response, rotated: true };
       return response;
     }
-    session.recordOutcome?.(true);
+    if (isDataEndpointPath(path)) {
+      session.recordOutcome?.(true);
+    }
     if (options.rotatePerRequest) rotateBeforeNext = true;
     return response;
   };
