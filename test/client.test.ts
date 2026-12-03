@@ -117,6 +117,62 @@ describe('offline client sessions', () => {
     expect(r.data.interestOverTime).toBeTruthy();
     expect(r.meta.upstreamRequests).toBe(4);
   });
+  it('degrades gracefully to partial when an optional widget hits RATE_LIMITED after interestOverTime succeeds', async () => {
+    const f = fixtureTransport();
+    const seenPaths: string[] = [];
+    const transport: Transport = async req => {
+      const path = new URL(req.url).pathname;
+      seenPaths.push(path);
+      if (path.endsWith('/comparedgeo')) return response('', 429);
+      return f.transport(req);
+    };
+    const r = await new TrendsClient({ transport, minIntervalMs: 0, sleep: async () => {} })
+      .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime', 'interestBySubregion', 'relatedQueries', 'relatedTopics'], maxRetries: 0 });
+    expect(r.status).toBe('partial');
+    expect(r.error).toBeUndefined();
+    expect(r.data.interestOverTime).toBeTruthy();
+    expect(r.data.interestBySubregion).toBeNull();
+    expect(r.data.relatedQueries).toBeNull();
+    expect(r.data.relatedTopics).toBeNull();
+    expect(r.meta.warnings).toEqual([
+      'interestBySubregion: RATE_LIMITED',
+      'relatedQueries: RATE_LIMITED',
+      'relatedTopics: RATE_LIMITED',
+    ]);
+    expect(seenPaths.filter(p => p.endsWith('/relatedsearches'))).toHaveLength(0);
+
+    // Multi-query comparison preserves already-fetched relatedQueries entries and skips remaining widgets cleanly.
+    const fMulti = fixtureTransport('explore-multi.txt');
+    let relatedCount = 0;
+    const multiTransport: Transport = async req => {
+      const path = new URL(req.url).pathname;
+      if (path.endsWith('/relatedsearches') && ++relatedCount === 2) return response('', 429);
+      return fMulti.transport(req);
+    };
+    const multi = await new TrendsClient({ transport: multiTransport, minIntervalMs: 0, sleep: async () => {} })
+      .query({ queries: ['chatgpt', 'claude'], geo: 'US', dataTypes: ['interestOverTime', 'relatedQueries', 'relatedTopics'], maxRetries: 0 });
+    expect(multi.status).toBe('partial');
+    expect(multi.data.interestOverTime).toBeTruthy();
+    expect(multi.data.relatedQueriesByQuery).toEqual([
+      { query: 'chatgpt', top: [], rising: [] },
+      { query: 'claude', top: null, rising: null },
+    ]);
+    expect(multi.data.relatedTopicsByQuery).toEqual([
+      { query: 'chatgpt', top: null, rising: null },
+      { query: 'claude', top: null, rising: null },
+    ]);
+    expect(multi.meta.warnings).toEqual([
+      'relatedQueries[queryIndex=1]: RATE_LIMITED',
+      'relatedTopics: RATE_LIMITED',
+    ]);
+
+    // When interestOverTime is absent and an optional widget hits RATE_LIMITED, keep returning error.
+    const noTimelineTransport: Transport = async req => req.url.includes('/relatedsearches') ? response('', 429) : f.transport(req);
+    const errOnly = await new TrendsClient({ transport: noTimelineTransport, minIntervalMs: 0 })
+      .query({ queries: ['bitcoin'], dataTypes: ['relatedQueries'], maxRetries: 0 });
+    expect(errOnly.status).toBe('error');
+    expect(errOnly.error?.code).toBe('RATE_LIMITED');
+  });
   it('keeps cookies within a single query session', async () => {
     const f = fixtureTransport();
     const client = new TrendsClient({ transport: f.transport, minIntervalMs: 0 });

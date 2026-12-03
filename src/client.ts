@@ -1,5 +1,5 @@
 import * as core from './core.js';
-import { abortError, createDefaultTransport, isAbortError, isRotatedError, RateLimiter, Session, throwIfAborted, withRetry, type RateLimitOptions, type SessionRequestOptions, type TimeoutSurface, type Transport } from './transport.js';
+import { abortError, createDefaultTransport, isAbortError, RateLimiter, Session, throwIfAborted, withRetry, type RateLimitOptions, type SessionRequestOptions, type TimeoutSurface, type Transport } from './transport.js';
 /** Default timeout for each Explore request made by a TrendsClient. */
 export const DEFAULT_EXPLORE_TIMEOUT_MS = 30_000;
 export const CHROME_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -119,33 +119,20 @@ export class TrendsClient {
         parse: (j: unknown, w: core.Widget, req: Record<string, any>) => T,
       ): Promise<T> => {
         let attempt = 0;
-        let lastError: unknown;
-        let lastFailureFromWidget = false;
         return withRetry(
           async () => {
             try {
               if (attempt > 0) {
-                const reuseSameToken = lastFailureFromWidget
-                  && isRotatedError(lastError)
-                  && lastError instanceof core.GTrendsError
-                  && lastError.code === 'RATE_LIMITED'
-                  && attempt % 2 === 1;
-                if (!reuseSameToken) {
-                  lastFailureFromWidget = false;
-                  session.reset();
-                  widgets = await reExplore();
-                }
+                session.reset();
+                widgets = await reExplore();
               }
               attempt++;
               const { w, req = w.request } = resolveWidget(widgets);
-              lastFailureFromWidget = true;
               const body = await rawApiRequest(core.widgetUrl(path, req, w.token, i), i, {
-                preserveSessionOnRotatedRateLimit: true,
                 retryableStatusCodes: [401],
               });
               return parse(core.stripXssi(body), w, req);
             } catch (error) {
-              lastError = error;
               if (error instanceof core.GTrendsError && error.code === 'RATE_LIMITED') sawRateLimit = true;
               throw error;
             }
@@ -154,7 +141,18 @@ export class TrendsClient {
         );
       };
       let firstFailure: unknown;
-      for (const type of i.dataTypes) {
+      let rateLimitedOptional = false;
+      // Fetch interestOverTime first so primary timeline data is preserved if optional widgets hit 429.
+      const orderedTypes = i.dataTypes.includes('interestOverTime')
+        ? (['interestOverTime', ...i.dataTypes.filter(t => t !== 'interestOverTime')] as core.GTrendsDataType[])
+        : i.dataTypes;
+      for (const type of orderedTypes) {
+        if (rateLimitedOptional && type !== 'interestOverTime') {
+          const key = (type === 'relatedTopics' || type === 'relatedQueries') && i.queries.length > 1 ? `${type}ByQuery` : type;
+          data[key] = key === type ? null : i.queries.map(query => ({ query, top: null, rising: null }));
+          warnings.push(`${type}: RATE_LIMITED`);
+          continue;
+        }
         try {
           if (type === 'interestOverTime') {
             data[type] = await widget(
@@ -209,16 +207,32 @@ export class TrendsClient {
               } catch (e) {
                 if (i.queries.length === 1) throw e;
                 if (!(e instanceof core.GTrendsError) && !(e instanceof core.ProtocolMismatch)) throw e;
+                if (e instanceof core.GTrendsError && e.code === 'BLOCKED') throw e;
+                if (e instanceof core.GTrendsError && e.code === 'RATE_LIMITED') {
+                  if (!data.interestOverTime) throw e;
+                  for (let j = index; j < i.queries.length; j++) {
+                    entries.push({ query: i.queries[j], top: null, rising: null });
+                    warnings.push(`${type}[queryIndex=${j}]: RATE_LIMITED`);
+                  }
+                  rateLimitedOptional = true;
+                  break;
+                }
                 firstFailure ??= e;
                 entries.push({ query, top: null, rising: null });
                 warnings.push(`${type}[queryIndex=${index}]: ${e instanceof core.GTrendsError ? e.code : 'TRENDS_PROTOCOL_CHANGED'}`);
-                if (e instanceof core.GTrendsError && ['BLOCKED', 'RATE_LIMITED'].includes(e.code)) throw e;
               }
             }
           }
         } catch (e) {
           if (!(e instanceof core.GTrendsError) && !(e instanceof core.ProtocolMismatch)) throw e;
-          if (e instanceof core.GTrendsError && ['BLOCKED', 'RATE_LIMITED'].includes(e.code)) throw e;
+          if (e instanceof core.GTrendsError && e.code === 'BLOCKED') throw e;
+          if (e instanceof core.GTrendsError && e.code === 'RATE_LIMITED') {
+            if (type === 'interestOverTime' || !data.interestOverTime) throw e;
+            rateLimitedOptional = true;
+            data[type] = null;
+            warnings.push(`${type}: RATE_LIMITED`);
+            continue;
+          }
           firstFailure ??= e;
           data[type] = null;
           warnings.push(`${type}: ${e instanceof core.GTrendsError ? e.code : 'TRENDS_PROTOCOL_CHANGED'}`);

@@ -148,7 +148,7 @@ export function retryDelayMs(error: GTrendsError, attempt: number, maxWaitMs = D
   if (!(RETRYABLE_ERROR_CODES as readonly string[]).includes(error.code)) return null;
   if (error.code !== 'RATE_LIMITED') return 0;
   if (rotatedErrors.has(error)) {
-    return Math.min(maxWaitMs, DEFAULT_ROTATED_RETRY_MAX_WAIT_MS, 300 * (attempt + 1));
+    return Math.min(maxWaitMs, DEFAULT_ROTATED_RETRY_MAX_WAIT_MS, 400 * (attempt + 1));
   }
   const retryAfterMs = error.retryAfterSec !== undefined ? error.retryAfterSec * 1000 : 0;
   if (retryAfterMs > maxWaitMs) return null;
