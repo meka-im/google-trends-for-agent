@@ -92,7 +92,7 @@ function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyT
     label: 'auto-global',
     config: { useApifyProxy: true },
     isFallbackAuto: true,
-    failoverThreshold: 4,
+    failoverThreshold: 6,
   };
 
   let raw: ProxyTier[];
@@ -103,8 +103,7 @@ function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyT
         { label: `auto-${explicitCountry.toLowerCase()}`, config: proxyInput, isFallbackAuto: true, failoverThreshold: 2 },
         residentialCountryTier(explicitCountry),
         autoGlobalTier,
-        ...rest.slice(0, 2),
-        residentialGlobalTier,
+        ...rest.slice(0, 3),
       ];
     } else {
       const rest = remainingCleanResidentialTiers(country);
@@ -112,8 +111,7 @@ function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyT
         autoGlobalTier,
         residentialCountryTier(country),
         { label: `auto-${country.toLowerCase()}`, config: { useApifyProxy: true, apifyProxyCountry: country }, isFallbackAuto: true, failoverThreshold: 2 },
-        ...rest.slice(0, 2),
-        residentialGlobalTier,
+        ...rest.slice(0, 3),
       ];
     }
   } else if (groups.includes('RESIDENTIAL')) {

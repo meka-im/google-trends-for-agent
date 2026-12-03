@@ -227,25 +227,25 @@ describe('Actor proxy wiring', () => {
     });
     expect(explicitConfigs[0]).toEqual({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'JP' });
 
-    // Default hybrid failover for geo=US: auto-global -> residential-us -> auto-us -> residential-ca -> residential-gb -> residential-global.
+    // Default hybrid failover for geo=US: auto-global -> residential-us -> auto-us -> residential-ca -> residential-gb -> residential-au (no unpinned residential-global).
     const defaultHybridSteps: Record<string, unknown>[] = [];
     const defaultHybrid = await resolveActorProxySession(undefined, {
       isAtHome: true,
       geo: 'US',
       createProxyConfiguration: vi.fn(async cfg => {
         defaultHybridSteps.push(cfg);
-        if (Array.isArray(cfg.apifyProxyGroups) && !cfg.apifyProxyCountry) return provider;
+        if (Array.isArray(cfg.apifyProxyGroups) && cfg.apifyProxyCountry === 'AU') return provider;
         throw new Error('tier unavailable');
       }),
     });
-    expect(defaultHybrid.session?.currentTierLabel).toBe('residential-global');
+    expect(defaultHybrid.session?.currentTierLabel).toBe('residential-au');
     expect(defaultHybridSteps).toEqual([
       { useApifyProxy: true },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
       { useApifyProxy: true, apifyProxyCountry: 'US' },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'CA' },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'GB' },
-      { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] },
+      { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'AU' },
     ]);
 
     // Explicit RESIDENTIAL inserts auto-global immediately after the first two residential tiers (index 2).
@@ -345,7 +345,7 @@ describe('Actor proxy wiring', () => {
     ]);
   });
 
-  it('applies tiered failover thresholds (auto-global: 4, residential: 1, auto-country: 2) and skips HEAD/explore 200 resets', async () => {
+  it('applies tiered failover thresholds (auto-global: 6, residential: 1, auto-country: 2) across clean country pools and skips HEAD/explore 200 resets', async () => {
     const { readFileSync } = await import('node:fs');
     const { TrendsClient } = await import('../src/client.js');
     const { RateLimiter } = await import('../src/transport.js');
@@ -382,7 +382,7 @@ describe('Actor proxy wiring', () => {
         if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': `NID=nid_${session}; Path=/` }, body: '' };
         if (path.endsWith('/api/explore')) return { status: 200, headers: {}, body: fx('explore-single-world.txt') };
         if (path.endsWith('/multiline')) {
-          if (tier !== 'residential-ca') return { status: 429, headers: {}, body: '429' };
+          if (tier !== 'residential-au') return { status: 429, headers: {}, body: '429' };
           return { status: 200, headers: {}, body: fx('multiline-single-custom.txt') };
         }
         throw new Error(`Unexpected ${req.url}`);
@@ -394,19 +394,24 @@ describe('Actor proxy wiring', () => {
       .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
 
     expect(result.status).toBe('ok');
-    expect(resolved.session?.currentTierLabel).toBe('residential-ca');
+    expect(resolved.session?.currentTierLabel).toBe('residential-au');
     expect(switches).toEqual([
       { from: 'auto-global', to: 'residential-us', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
       { from: 'residential-us', to: 'auto-us', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
       { from: 'auto-us', to: 'residential-ca', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'residential-ca', to: 'residential-gb', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'residential-gb', to: 'residential-au', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
     ]);
     const multilineSeen = seen.filter(s => s.path.endsWith('/multiline'));
     expect(multilineSeen.map(s => s.tier)).toEqual([
-      'auto-global', 'auto-global', 'auto-global', 'auto-global', // threshold 4
-      'residential-us',                                           // threshold 1
-      'auto-us', 'auto-us',                                       // threshold 2
-      'residential-ca',                                           // succeeds
+      'auto-global', 'auto-global', 'auto-global', 'auto-global', 'auto-global', 'auto-global', // threshold 6
+      'residential-us',                                                                         // threshold 1
+      'auto-us', 'auto-us',                                                                     // threshold 2
+      'residential-ca',                                                                         // threshold 1
+      'residential-gb',                                                                         // threshold 1
+      'residential-au',                                                                         // succeeds
     ]);
+    expect(seen.some(s => s.tier === 'residential-global')).toBe(false);
     // Every rotation must use a distinct proxy session ID.
     expect(new Set(seen.map(s => s.session)).size).toBe(seen.length);
 
