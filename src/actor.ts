@@ -59,13 +59,20 @@ try {
   if (resolvedProxy.session) {
     proxyTransport = createRotatingTransport(resolvedProxy.session, {
       createTransport: proxyUrl => createDefaultTransport({ HTTPS_PROXY: proxyUrl }),
-      onRotate: reason => console.log(`Rotated Apify proxy session after ${reason === 'rate_limited' ? 'HTTP 429' : reason === 'challenge' ? 'a Google challenge' : 'a failed proxy connection'}.`),
+      rotatePerRequest: resolvedProxy.rotatePerRequest,
+      onTierSwitch: ({ from, to, path, reason }) => {
+        console.log(`Switched Apify proxy tier ${from} -> ${to} on ${path} after ${reason === 'rate_limited' ? 'HTTP 429' : reason === 'challenge' ? 'a Google challenge' : 'a failed proxy connection'}.`);
+      },
+      onRotate: (reason, { path, tier }) => {
+        if (reason === 'per_request') return;
+        console.log(`Rotated Apify proxy session (${tier}) on ${path} after ${reason === 'rate_limited' ? 'HTTP 429' : reason === 'challenge' ? 'a Google challenge' : 'a failed proxy connection'}.`);
+      },
       onError: error => console.error(`Proxy rotation failed; keeping the current egress (${errorLabel(error)}).`),
     });
     console.log(
       resolvedProxy.mode === 'fallback-auto-proxy'
-        ? 'Egress: default Apify proxy fallback (rotates on HTTP 429 or a Google challenge).'
-        : 'Egress: Apify proxy (rotates on HTTP 429 or a Google challenge).',
+        ? `Egress: default Apify proxy fallback (${resolvedProxy.session.currentTierLabel}, rotates per request and on HTTP 429 or challenge).`
+        : `Egress: Apify proxy (${resolvedProxy.session.currentTierLabel}, ${resolvedProxy.rotatePerRequest ? 'rotates per request and on HTTP 429 or challenge' : 'rotates on HTTP 429 or challenge'}).`,
     );
   } else if (resolvedProxy.mode === 'disabled') {
     console.log('Egress: direct (proxy disabled in Actor input).');
@@ -78,6 +85,7 @@ try {
   const snapshotDir = process.env.GTFA_SNAPSHOT_DIR || '/tmp/gtfa/snapshots';
   const chartDir = process.env.GTFA_CHART_DIR || '/tmp/gtfa/charts';
   const relayTransport = proxyTransport ?? createDefaultTransport();
+  const minIntervalMs = resolvedProxy.rotatePerRequest ? 400 : 1500;
   const retryOptions = proxyTransport ? { defaultMaxRetries: 4 as const } : {};
   const tools: GtfaTool[] = createTools({
     transport: relayTransport,
@@ -86,14 +94,14 @@ try {
     ...(baselines ? { baselines } : {}),
     snapshotDir,
     chartDir,
-    minIntervalMs: 1500,
+    minIntervalMs,
     ...retryOptions,
   });
 
   if (input.toolRequest !== undefined) {
     const response = await runToolRequest(input.toolRequest, {
       snapshotDir, chartDir,
-      create: settings => createTools({ ...settings, settings: () => settings, transport: relayTransport, minIntervalMs: 1500, ...retryOptions }),
+      create: settings => createTools({ ...settings, settings: () => settings, transport: relayTransport, minIntervalMs, ...retryOptions }),
     });
     await Actor.setValue(ACTOR_RESPONSE_KEY, response);
     await Actor.exit();
