@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.59 — 2026-12-03
+
+### Tiered proxy failover thresholds, clean country pools & 2-step NID/token refresh
+- Add per-tier `failoverThreshold` on `ProxyTier` (`auto-global`: `6`, `auto-<country>`: `2`, clean-country `residential-*` pools: `1`) and remove unpinned `residential-global` from default Apify Proxy tiers (`auto-global -> residential-us -> auto-us -> residential-ca -> residential-gb -> residential-au`) (`PR #43`, `PR #44`, `src/actor-proxy.ts`).
+- Reuse valid `(NID, widget token)` for one rotated IP hop on widget HTTP 429 and refresh the session (`session.reset()` + `reExplore()`) every 2 retries (`attempt % 2 === 0`), on HTTP `401`, or on non-rotated errors (`PR #43`, `PR #45`, `src/client.ts`).
+- Restore `300..1500ms` rotated `RATE_LIMITED` retry backoff (`min(maxWaitMs, 1500, 300 * (attempt + 1))`) and raise the Actor `rotatedMaxRetries` budget to `15` (`PR #43`, `PR #45`, `src/transport.ts`, `src/actor.ts`).
+
 ## 0.2.58 — 2026-12-03
 
 ### Hybrid Apify Proxy failover, per-request undici rotation, retry budget & partial degradation
