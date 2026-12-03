@@ -345,7 +345,7 @@ describe('Actor proxy wiring', () => {
     ]);
   });
 
-  it('does not reset consecutiveFailures on HEAD/explore 200 and alternates hybrid datacenter/residential pools on every 429', async () => {
+  it('applies tiered failover thresholds (auto-global: 4, residential: 1, auto-country: 2) and skips HEAD/explore 200 resets', async () => {
     const { readFileSync } = await import('node:fs');
     const { TrendsClient } = await import('../src/client.js');
     const { RateLimiter } = await import('../src/transport.js');
@@ -369,6 +369,7 @@ describe('Actor proxy wiring', () => {
     expect(resolved.session?.currentTierLabel).toBe('auto-global');
 
     const switches: Array<{ from: string; to: string; path: string; reason: string }> = [];
+    const seen: Array<{ tier: string; session: string; path: string }> = [];
     const transport = createRotatingTransport(resolved.session!, {
       rotatePerRequest: resolved.rotatePerRequest,
       onTierSwitch: info => switches.push(info),
@@ -377,10 +378,11 @@ describe('Actor proxy wiring', () => {
         const tier = parsed.searchParams.get('tier')!;
         const session = parsed.searchParams.get('session')!;
         const path = new URL(req.url).pathname;
+        seen.push({ tier, session, path });
         if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': `NID=nid_${session}; Path=/` }, body: '' };
         if (path.endsWith('/api/explore')) return { status: 200, headers: {}, body: fx('explore-single-world.txt') };
         if (path.endsWith('/multiline')) {
-          if (tier !== 'residential-global') return { status: 429, headers: {}, body: '429' };
+          if (tier !== 'residential-ca') return { status: 429, headers: {}, body: '429' };
           return { status: 200, headers: {}, body: fx('multiline-single-custom.txt') };
         }
         throw new Error(`Unexpected ${req.url}`);
@@ -388,20 +390,27 @@ describe('Actor proxy wiring', () => {
     });
 
     const limiter = new RateLimiter({ minIntervalMs: 0, sleep: async () => {} });
-    const result = await new TrendsClient({ transport, limiter, defaultMaxRetries: 4, rotatedMaxRetries: 10 })
+    const result = await new TrendsClient({ transport, limiter, defaultMaxRetries: 4, rotatedMaxRetries: 15 })
       .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
 
     expect(result.status).toBe('ok');
-    expect(resolved.session?.currentTierLabel).toBe('residential-global');
+    expect(resolved.session?.currentTierLabel).toBe('residential-ca');
     expect(switches).toEqual([
       { from: 'auto-global', to: 'residential-us', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
       { from: 'residential-us', to: 'auto-us', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
       { from: 'auto-us', to: 'residential-ca', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
-      { from: 'residential-ca', to: 'residential-gb', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
-      { from: 'residential-gb', to: 'residential-global', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
     ]);
+    const multilineSeen = seen.filter(s => s.path.endsWith('/multiline'));
+    expect(multilineSeen.map(s => s.tier)).toEqual([
+      'auto-global', 'auto-global', 'auto-global', 'auto-global', // threshold 4
+      'residential-us',                                           // threshold 1
+      'auto-us', 'auto-us',                                       // threshold 2
+      'residential-ca',                                           // succeeds
+    ]);
+    // Every rotation must use a distinct proxy session ID.
+    expect(new Set(seen.map(s => s.session)).size).toBe(seen.length);
 
-    // Explicit RESIDENTIAL also includes auto-global as index 2 runtime rescue tier.
+    // Explicit RESIDENTIAL still fails over after 1 failure per residential tier (auto-global threshold 4 if reached).
     const explicitRes = await resolveActorProxySession({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }, {
       isAtHome: true,
       geo: 'US',
@@ -426,7 +435,7 @@ describe('Actor proxy wiring', () => {
     expect(resSwitches).toEqual(['residential-ca', 'auto-global']);
   });
 
-  it('always resets session and re-explores on widget HTTP 429 without reusing stale NID or token', async () => {
+  it('reuses NID + token on first 3 rotated widget 429 retries, then resets and re-explores on Retry #4', async () => {
     const { readFileSync } = await import('node:fs');
     const { TrendsClient } = await import('../src/client.js');
     const { RateLimiter } = await import('../src/transport.js');
@@ -458,7 +467,8 @@ describe('Actor proxy wiring', () => {
           return { status: 200, headers: {}, body: ")]}'\n" + JSON.stringify(doc) };
         }
         if (url.pathname.endsWith('/multiline')) {
-          if (seen.filter(s => s.path.endsWith('/multiline')).length === 1) {
+          // Initial + 3 fast retries return 429; Retry #4 (after re-explore) succeeds.
+          if (seen.filter(s => s.path.endsWith('/multiline')).length <= 4) {
             return { status: 429, headers: { 'retry-after': '120' }, body: 'rate limited' };
           }
           return { status: 200, headers: {}, body: fx('multiline-single-custom.txt') };
@@ -470,20 +480,25 @@ describe('Actor proxy wiring', () => {
     let now = 0;
     const sleeps: number[] = [];
     const limiter = new RateLimiter({ minIntervalMs: 0, now: () => now, sleep: async ms => { sleeps.push(ms); now += ms; } });
-    const result = await new TrendsClient({ transport, limiter, defaultMaxRetries: 4 })
+    const result = await new TrendsClient({ transport, limiter, defaultMaxRetries: 4, rotatedMaxRetries: 15 })
       .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
 
     expect(result.status).toBe('ok');
     expect(headCalls).toBe(2);
     expect(exploreCalls).toBe(2);
-    expect(sleeps).toEqual([200]);
+    expect(sleeps).toEqual([200, 400, 600, 800]);
     expect(seen).toEqual([
       { session: 'gtfa_1', path: '/trends/', cookie: undefined, token: null },
       { session: 'gtfa_2', path: '/trends/api/explore', cookie: 'NID=nid_1', token: null },
       { session: 'gtfa_3', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
-      { session: 'gtfa_4', path: '/trends/', cookie: undefined, token: null },
-      { session: 'gtfa_5', path: '/trends/api/explore', cookie: 'NID=nid_2', token: null },
-      { session: 'gtfa_6', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_2', token: 'TIMESERIES_TOK_2' },
+      // Retries #1..#3 reuse NID=nid_1 + TIMESERIES_TOK_1 directly on fresh IPs (1 request each)
+      { session: 'gtfa_4', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
+      { session: 'gtfa_5', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
+      { session: 'gtfa_6', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
+      // Retry #4 resets session, re-bootstraps NID=nid_2 + TIMESERIES_TOK_2, and succeeds
+      { session: 'gtfa_7', path: '/trends/', cookie: undefined, token: null },
+      { session: 'gtfa_8', path: '/trends/api/explore', cookie: 'NID=nid_2', token: null },
+      { session: 'gtfa_9', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_2', token: 'TIMESERIES_TOK_2' },
     ]);
   });
 

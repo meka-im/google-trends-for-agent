@@ -588,5 +588,53 @@ describe('safe error labels and bounded retries', () => {
       .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'], maxRetries: 2 });
     expect(exhausted.error?.code).toBe('RATE_LIMITED');
     expect(widgetAttempts).toBe(3);
+
+    // Rotated widget 429 reuses NID + token on retries 1..3, re-explores on retry 4, and immediately re-explores on 401.
+    let rotatedRound = 0;
+    const rotatedTrace: Array<{ path: string; cookie: string | undefined; token: string | null }> = [];
+    const rotatedWidgetTransport: Transport = async req => {
+      const url = new URL(req.url);
+      const token = url.searchParams.get('token');
+      rotatedTrace.push({ path: url.pathname, cookie: req.headers.cookie, token });
+      if (req.method === 'HEAD') {
+        rotatedRound += 1;
+        return response('', 200, { 'set-cookie': `NID=nid_rot_${rotatedRound}; Path=/` });
+      }
+      if (url.pathname.endsWith('/api/explore')) {
+        const doc = JSON.parse(fx('explore-single-world.txt').replace(/^\)\]\}'[,]?\s*/, ''));
+        for (const w of doc.widgets) w.token = `${w.id}_R${rotatedRound}`;
+        return response(json(doc));
+      }
+      if (url.pathname.endsWith('/multiline')) {
+        const count = rotatedTrace.filter(t => t.path.endsWith('/multiline')).length;
+        if (count <= 4) return { status: 429, headers: {}, body: '429', rotated: true };
+        if (count === 5) return { status: 401, headers: {}, body: '401', rotated: true };
+        return response(fx('multiline-single-custom.txt'));
+      }
+      throw new Error(`Unexpected ${req.url}`);
+    };
+    const fastReuse = await new TrendsClient({
+      transport: rotatedWidgetTransport,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      defaultMaxRetries: 4,
+      rotatedMaxRetries: 15,
+    }).query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
+    expect(fastReuse.status).toBe('ok');
+    expect(rotatedTrace).toEqual([
+      { path: '/trends/', cookie: undefined, token: null },
+      { path: '/trends/api/explore', cookie: 'NID=nid_rot_1', token: null },
+      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_1', token: 'TIMESERIES_R1' },
+      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_1', token: 'TIMESERIES_R1' },
+      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_1', token: 'TIMESERIES_R1' },
+      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_1', token: 'TIMESERIES_R1' },
+      // Retry #4 re-explores -> gets 401 -> Retry #5 immediately re-explores again -> succeeds
+      { path: '/trends/', cookie: undefined, token: null },
+      { path: '/trends/api/explore', cookie: 'NID=nid_rot_2', token: null },
+      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_2', token: 'TIMESERIES_R2' },
+      { path: '/trends/', cookie: undefined, token: null },
+      { path: '/trends/api/explore', cookie: 'NID=nid_rot_3', token: null },
+      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_3', token: 'TIMESERIES_R3' },
+    ]);
   });
 });
