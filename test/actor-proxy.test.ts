@@ -9,12 +9,9 @@ import {
   ApifyProxySession,
   STABLE_PROXY_COUNTRIES,
   actorProxyInput,
-  createGotScrapingTransport,
-  createGotScrapingTransportFactory,
   createRotatingTransport,
   preferredProxyCountry,
   resolveActorProxySession,
-  type GotScrapingFn,
 } from '../src/actor-proxy.js';
 
 afterEach(() => vi.clearAllMocks());
@@ -280,7 +277,7 @@ describe('Actor proxy wiring', () => {
     ]);
   });
 
-  it('rotates per request across HEAD, explore, multiline, and comparedgeo with a fresh sessionToken per request and closes replaced transports', async () => {
+  it('rotates per request across HEAD, explore, multiline, and comparedgeo and closes replaced transports', async () => {
     const { readFileSync } = await import('node:fs');
     const { TrendsClient } = await import('../src/client.js');
     const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
@@ -292,48 +289,37 @@ describe('Actor proxy wiring', () => {
     await proxySession.rotate();
 
     const closedUrls: string[] = [];
-    const seen: Array<{ session: string; method: string; path: string; sessionToken: unknown }> = [];
+    const seen: Array<{ session: string; method: string; path: string }> = [];
     const rotateEvents: Array<{ reason: string; path: string; tier: string }> = [];
     const transport = createRotatingTransport(proxySession, {
       rotatePerRequest: true,
       onRotate: (reason, info) => rotateEvents.push({ reason, ...info }),
       createTransport: proxyUrl => {
-        const inner = createGotScrapingTransport((options => {
-          const url = String(options.url);
-          const path = new URL(url).pathname;
-          const method = String(options.method ?? 'GET');
+        const fn = (async req => {
+          const path = new URL(req.url).pathname;
+          const method = req.method ?? 'GET';
           const session = new URL(proxyUrl).searchParams.get('session') ?? '';
-          seen.push({ session, method, path, sessionToken: options.sessionToken });
-          if (method === 'HEAD') {
-            return Promise.resolve({ statusCode: 200, headers: { 'set-cookie': 'NID=nid_ok; Path=/' }, body: '' }) as ReturnType<GotScrapingFn>;
-          }
-          if (path.endsWith('/api/explore')) {
-            return Promise.resolve({ statusCode: 200, headers: {}, body: fx('explore-single-world.txt') }) as ReturnType<GotScrapingFn>;
-          }
-          if (path.endsWith('/multiline')) {
-            return Promise.resolve({ statusCode: 200, headers: {}, body: fx('multiline-single-custom.txt') }) as ReturnType<GotScrapingFn>;
-          }
-          if (path.endsWith('/comparedgeo')) {
-            return Promise.resolve({ statusCode: 200, headers: {}, body: fx('comparedgeo-country-world.txt') }) as ReturnType<GotScrapingFn>;
-          }
-          throw new Error(`Unexpected ${url}`);
-        }) as GotScrapingFn, proxyUrl);
-        inner.close = async () => { closedUrls.push(proxyUrl); };
-        return inner;
+          seen.push({ session, method, path });
+          if (method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=nid_ok; Path=/' }, body: '' };
+          if (path.endsWith('/api/explore')) return { status: 200, headers: {}, body: fx('explore-single-world.txt') };
+          if (path.endsWith('/multiline')) return { status: 200, headers: {}, body: fx('multiline-single-custom.txt') };
+          if (path.endsWith('/comparedgeo')) return { status: 200, headers: {}, body: fx('comparedgeo-country-world.txt') };
+          throw new Error(`Unexpected ${req.url}`);
+        }) as ReturnType<typeof createDefaultTransport>;
+        fn.close = async () => { closedUrls.push(proxyUrl); };
+        return fn;
       },
     });
 
     const client = new TrendsClient({ transport, minIntervalMs: 0, sleep: async () => {} });
     const first = await client.query({ queries: ['bitcoin'], dataTypes: ['interestOverTime', 'interestBySubregion'] });
     expect(first.status).toBe('ok');
-    expect(seen.map(({ session, method, path }) => ({ session, method, path }))).toEqual([
+    expect(seen).toEqual([
       { session: 'gtfa_seq_1', method: 'HEAD', path: '/trends/' },
       { session: 'gtfa_seq_2', method: 'GET', path: '/trends/api/explore' },
       { session: 'gtfa_seq_3', method: 'GET', path: '/trends/api/widgetdata/multiline' },
       { session: 'gtfa_seq_4', method: 'GET', path: '/trends/api/widgetdata/comparedgeo' },
     ]);
-    expect(seen.every(entry => typeof entry.sessionToken === 'object' && entry.sessionToken !== null)).toBe(true);
-    expect(new Set(seen.map(entry => entry.sessionToken)).size).toBe(4);
     expect(closedUrls).toHaveLength(3);
     expect(rotateEvents.map(e => [e.reason, e.path])).toEqual([
       ['per_request', '/trends/api/explore'],
@@ -636,136 +622,6 @@ describe('Actor proxy wiring', () => {
       { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_4', path: '/trends/api/explore', cookie: 'NID=nid_ip2' },
       { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_5', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_ip2' },
     ]);
-  });
-
-  it('adapts got-scraping with HTTP/2 Chrome TLS, safe headers, set-cookie join, timeout/abort mapping, and undici fallback', async () => {
-    const calls: Record<string, unknown>[] = [];
-    const cancel = vi.fn();
-    const gotMock: GotScrapingFn = vi.fn((options: Record<string, unknown>) => {
-      calls.push(options);
-      const p = Promise.resolve({
-        statusCode: 200,
-        headers: {
-          'Content-Type': 'application/json',
-          'Set-Cookie': ['NID=a; Path=/', 'AEC=b; Path=/'],
-        },
-        body: 'ok-body',
-      }) as ReturnType<GotScrapingFn>;
-      p.cancel = cancel;
-      return p;
-    });
-
-    const factory = await createGotScrapingTransportFactory(async () => gotMock);
-    expect(factory.engine).toBe('http2-chrome');
-    const transport = factory.createTransport('http://user:pass@proxy.example:8000');
-    const res = await transport({
-      url: 'https://trends.google.com/trends/api/explore',
-      method: 'GET',
-      timeoutMs: 12_000,
-      headers: {
-        'user-agent': 'ShouldBeStripped/1.0',
-        connection: 'keep-alive',
-        host: 'trends.google.com',
-        cookie: 'NID=abc',
-        referer: 'https://trends.google.com/trends/',
-        accept: 'application/json',
-        'accept-language': 'en-US,en;q=0.9',
-        'content-type': 'application/json',
-        'sec-fetch-mode': 'cors',
-        'sec-fetch-site': 'same-origin',
-      },
-    });
-    expect(res).toEqual({
-      status: 200,
-      headers: {
-        'content-type': 'application/json',
-        'set-cookie': 'NID=a; Path=/\nAEC=b; Path=/',
-      },
-      body: 'ok-body',
-    });
-    expect(calls[0]).toMatchObject({
-      url: 'https://trends.google.com/trends/api/explore',
-      method: 'GET',
-      proxyUrl: 'http://user:pass@proxy.example:8000',
-      http2: true,
-      followRedirect: false,
-      throwHttpErrors: false,
-      retry: { limit: 0 },
-      headerGeneratorOptions: { browsers: ['chrome'], operatingSystems: ['macos', 'windows'], devices: ['desktop'] },
-      timeout: { request: 12_000 },
-      headers: {
-        cookie: 'NID=abc',
-        referer: 'https://trends.google.com/trends/',
-        accept: 'application/json',
-        'accept-language': 'en-US,en;q=0.9',
-        'content-type': 'application/json',
-        'sec-fetch-mode': 'cors',
-        'sec-fetch-site': 'same-origin',
-      },
-    });
-    expect((calls[0]!.headers as Record<string, string>)['user-agent']).toBeUndefined();
-    expect((calls[0]!.headers as Record<string, string>).connection).toBeUndefined();
-    expect((calls[0]!.headers as Record<string, string>).host).toBeUndefined();
-    expect(calls[0]!.sessionToken).toEqual({});
-
-    // Reuses the exact same sessionToken reference across requests on one transport, and gets a distinct one after rotate().
-    await transport({ url: 'https://trends.google.com/trends/api/widgetdata/multiline', headers: {}, timeoutMs: 12_000 });
-    expect(calls[1]!.sessionToken).toBe(calls[0]!.sessionToken);
-
-    const provider = { newUrl: vi.fn(async (id?: string | number) => `http://proxy.example:8000?session=${id}`) };
-    const proxySession = new ApifyProxySession(provider, c => `gtfa_${c}`);
-    await proxySession.rotate();
-    const rotatingGot: GotScrapingFn = vi.fn((options: Record<string, unknown>) => {
-      calls.push(options);
-      return Promise.resolve({
-        statusCode: calls.length === 3 ? 429 : 200,
-        headers: {},
-        body: 'ok',
-      }) as ReturnType<GotScrapingFn>;
-    });
-    const rotating = createRotatingTransport(proxySession, {
-      createTransport: url => factory.createTransport(url),
-    });
-    const rotatingWithMock = createRotatingTransport(proxySession, {
-      createTransport: url => createGotScrapingTransport(rotatingGot, url),
-    });
-    expect(rotating).toBeTypeOf('function');
-    await rotatingWithMock({ url: 'https://trends.google.com/trends/', method: 'HEAD', headers: {}, timeoutMs: 5000 });
-    await rotatingWithMock({ url: 'https://trends.google.com/trends/', method: 'HEAD', headers: {}, timeoutMs: 5000 });
-    expect(calls[2]!.sessionToken).toBeDefined();
-    expect(calls[3]!.sessionToken).toBeDefined();
-    expect(calls[3]!.sessionToken).not.toBe(calls[2]!.sessionToken);
-
-    // Timeout mapping (ETIMEDOUT -> TimeoutError name for Session.send -> TRENDS_TIMEOUT)
-    const timeoutGot: GotScrapingFn = vi.fn(() => Promise.reject(Object.assign(new Error('socket timeout'), { code: 'ETIMEDOUT' })) as ReturnType<GotScrapingFn>);
-    await expect(createGotScrapingTransport(timeoutGot)({
-      url: 'https://trends.google.com/trends/',
-      headers: {},
-      timeoutMs: 5000,
-    })).rejects.toMatchObject({ name: 'TimeoutError' });
-
-    // AbortSignal calls cancel() and rejects with AbortError
-    const controller = new AbortController();
-    const abortCancel = vi.fn();
-    let rejectPending!: (err: Error) => void;
-    const abortGot: GotScrapingFn = vi.fn(() => {
-      const p = new Promise<never>((_resolve, reject) => { rejectPending = reject; }) as ReturnType<GotScrapingFn>;
-      p.cancel = () => { abortCancel(); rejectPending(new Error('canceled')); };
-      return p;
-    });
-    const pending = createGotScrapingTransport(abortGot)({
-      url: 'https://trends.google.com/trends/',
-      headers: {},
-      timeoutMs: 5000,
-      signal: controller.signal,
-    });
-    controller.abort();
-    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    expect(abortCancel).toHaveBeenCalledTimes(1);
-
-    // Fallback to undici when loader fails
-    const fallback = await createGotScrapingTransportFactory(async () => { throw new Error('missing module'); });
-    expect(fallback.engine).toBe('undici');
   });
 
   it('closes the underlying ProxyAgent when transport.close() is called', async () => {
