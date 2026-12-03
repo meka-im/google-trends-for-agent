@@ -12,7 +12,7 @@ export function trendsTimeoutMessage(timeoutMs: number, surface: TimeoutSurface 
 
 export interface TransportRequest { url: string; method?: string; body?: string; headers: Record<string, string>; timeoutMs: number; signal?: AbortSignal; timeoutSurface?: TimeoutSurface }
 export interface TransportResponse { status: number; headers: Record<string, string>; body: string; rotated?: boolean }
-export type Transport = (req: TransportRequest) => Promise<TransportResponse>;
+export type Transport = ((req: TransportRequest) => Promise<TransportResponse>) & { close?: () => Promise<void> };
 
 /** Safe error label for logs: a stable code or class name, never the raw message. */
 export function errorLabel(error: unknown): string {
@@ -109,7 +109,7 @@ export function createDefaultTransport(env: NodeJS.ProcessEnv = process.env): Tr
       throw new GTrendsError('NETWORK_ERROR', `Invalid ${proxy.source} "${redactProxyUrl(proxy.url)}": ${error instanceof Error ? error.message : 'invalid URL'}. Set it to http://host:port, or unset it for a direct connection.`);
     }
   }
-  return async req => {
+  const transport: Transport = async req => {
     const timeout = AbortSignal.timeout(req.timeoutMs);
     const signal = req.signal ? AbortSignal.any([timeout, req.signal]) : timeout;
     const init = { method: req.method ?? 'GET', body: req.body, headers: req.headers, redirect: 'manual' as const, signal };
@@ -119,12 +119,19 @@ export function createDefaultTransport(env: NodeJS.ProcessEnv = process.env): Tr
     if (cookies.length) headers['set-cookie'] = cookies.join('\n');
     return { status: res.status, headers, body: await res.text() };
   };
+  if (dispatcher) {
+    const agent = dispatcher;
+    transport.close = async () => {
+      await (agent as { close?: () => Promise<void> }).close?.();
+    };
+  }
+  return transport;
 }
 
 export const RETRYABLE_ERROR_CODES = ['RATE_LIMITED', 'TRENDS_TIMEOUT', 'TRENDS_TEMPORARILY_UNAVAILABLE', 'NETWORK_ERROR'] as const;
 export interface RetryOptions { maxRetries: number; sleep: (ms: number) => Promise<void>; maxRateLimitWaitMs?: number; signal?: AbortSignal }
 const DEFAULT_MAX_RATE_LIMIT_WAIT_MS = 10_000;
-const DEFAULT_ROTATED_RETRY_MAX_WAIT_MS = 2_000;
+const DEFAULT_ROTATED_RETRY_MAX_WAIT_MS = 1_500;
 const rotatedErrors = new WeakSet<GTrendsError>();
 
 function markRotatedError(error: GTrendsError): GTrendsError {
@@ -132,12 +139,16 @@ function markRotatedError(error: GTrendsError): GTrendsError {
   return error;
 }
 
+export function isRotatedError(error: unknown): boolean {
+  return error instanceof GTrendsError && rotatedErrors.has(error);
+}
+
 /** RATE_LIMITED honors Retry-After when it fits the bounded wait; rotated proxy IPs use a short bounded wait. */
 export function retryDelayMs(error: GTrendsError, attempt: number, maxWaitMs = DEFAULT_MAX_RATE_LIMIT_WAIT_MS): number | null {
   if (!(RETRYABLE_ERROR_CODES as readonly string[]).includes(error.code)) return null;
   if (error.code !== 'RATE_LIMITED') return 0;
   if (rotatedErrors.has(error)) {
-    return Math.min(maxWaitMs, DEFAULT_ROTATED_RETRY_MAX_WAIT_MS, 500 * (attempt + 1));
+    return Math.min(maxWaitMs, DEFAULT_ROTATED_RETRY_MAX_WAIT_MS, 300 * (attempt + 1));
   }
   const retryAfterMs = error.retryAfterSec !== undefined ? error.retryAfterSec * 1000 : 0;
   if (retryAfterMs > maxWaitMs) return null;
@@ -210,6 +221,11 @@ export class RateLimiter {
   recover(): void { this.backoffMs = Math.floor(this.backoffMs / 2); }
 }
 
+export interface SessionRequestOptions {
+  preserveSessionOnRotatedRateLimit?: boolean;
+  retryableStatusCodes?: readonly number[];
+}
+
 export class Session {
   private jar = new CookieJar();
   private bootstrapped = false;
@@ -225,6 +241,10 @@ export class Session {
     return !this.bootstrapped;
   }
 
+  reset(): void {
+    this.clearSession();
+  }
+
   private clearSession(): void {
     this.jar = new CookieJar();
     this.bootstrapped = false;
@@ -238,10 +258,15 @@ export class Session {
     return { delay: finiteDelay, retryAfterSec };
   }
 
-  private throwRateOrBlock(blocked: boolean, res: TransportResponse, headers: Record<string, string>): never {
-    // Clear tainted cookies so a retried request (especially over a rotated proxy IP)
-    // starts with a fresh Google session instead of re-sending a rate-limited NID cookie.
-    this.clearSession();
+  private throwRateOrBlock(
+    blocked: boolean,
+    res: TransportResponse,
+    headers: Record<string, string>,
+    preserveSession = false,
+  ): never {
+    // Clear tainted cookies unless the caller explicitly preserves the current session
+    // across a rotated IP retry (e.g. reusing existing NID + token on the first retry).
+    if (!preserveSession) this.clearSession();
     const { delay, retryAfterSec } = this.rateLimitDetails(headers);
     if (!blocked && res.rotated) this.limiter.resetBackoff();
     else this.limiter.penalize(delay);
@@ -315,10 +340,21 @@ export class Session {
     return { status: res.status, hasCookies };
   }
 
-  async request(req: TransportRequest): Promise<string> {
+  async request(req: TransportRequest, options?: SessionRequestOptions): Promise<string> {
     const { res, headers } = await this.send(req);
     const blocked = isChallengeResponse(res);
-    if (blocked || isRateLimitResponse(res)) this.throwRateOrBlock(blocked, res, headers);
+    if (blocked) this.throwRateOrBlock(true, res, headers);
+    if (isRateLimitResponse(res)) {
+      const preserveSession = Boolean(res.rotated && options?.preserveSessionOnRotatedRateLimit);
+      this.throwRateOrBlock(false, res, headers, preserveSession);
+    }
+    if (res.status === 401 && options?.retryableStatusCodes?.includes(401)) {
+      this.clearSession();
+      throw new GTrendsError(
+        'TRENDS_TEMPORARILY_UNAVAILABLE',
+        'Google Trends rejected the widget token (HTTP 401); retrying with a fresh session.',
+      );
+    }
     if (res.status < 200 || res.status >= 300) {
       throw new GTrendsError(res.status >= 500 ? 'TRENDS_TEMPORARILY_UNAVAILABLE' : 'TRENDS_PROTOCOL_CHANGED',
         res.status >= 500

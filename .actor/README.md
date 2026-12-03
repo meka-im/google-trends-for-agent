@@ -50,7 +50,7 @@ For self-deployment, keep Server / Standby disabled. This Actor runs queries on 
 - `window`: a supported Trends time window, default `now 7-d`.
 - `anchor`: automatic multi-tier MEKA calibration by query region and window when blank; built-in terms come from the MEKA Google Ads Keyword Planner catalog.
 - `timeoutMs`: optional 1000–60000 ms per upstream request.
-- `proxyConfiguration`: defaults to the on-platform US residential proxy.
+- `proxyConfiguration`: defaults to Apify automatic proxy with per-request IP rotation and automatic runtime failover across proxy tiers.
 
 Ordinary input executes one tool, writes Dataset v1 rows and an `OUTPUT` record, then exits. Now writes at most 25 rows. Later ask/snapshot terms are skipped after a block or rate limit. A failed or partial run still has real platform costs.
 
