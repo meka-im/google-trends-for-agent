@@ -9,7 +9,6 @@ import {
 /** Default proxy configuration exposed by the Actor input schema. */
 export const ACTOR_PROXY_DEFAULTS = {
   useApifyProxy: true,
-  apifyProxyGroups: ['RESIDENTIAL'],
 } as const;
 
 export const STABLE_PROXY_COUNTRIES = ['US', 'GB', 'CA', 'DE', 'FR', 'AU', 'JP', 'IN'] as const;
@@ -95,32 +94,45 @@ function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyT
   };
 
   let raw: ProxyTier[];
-  if (groups.includes('RESIDENTIAL')) {
+  if (!groups.length) {
     if (explicitCountry) {
+      const rest = remainingCleanResidentialTiers(explicitCountry);
       raw = [
-        { label: `residential-${explicitCountry.toLowerCase()}`, config: proxyInput },
-        ...remainingCleanResidentialTiers(explicitCountry),
-        residentialGlobalTier,
+        { label: `auto-${explicitCountry.toLowerCase()}`, config: proxyInput, isFallbackAuto: true },
+        residentialCountryTier(explicitCountry),
         autoGlobalTier,
+        ...rest.slice(0, 2),
+        residentialGlobalTier,
       ];
     } else {
+      const rest = remainingCleanResidentialTiers(country);
       raw = [
-        { label: `residential-${country.toLowerCase()}`, config: { ...proxyInput, apifyProxyCountry: country } },
-        ...remainingCleanResidentialTiers(country),
-        { label: 'residential-global', config: proxyInput },
         autoGlobalTier,
+        residentialCountryTier(country),
+        { label: `auto-${country.toLowerCase()}`, config: { useApifyProxy: true, apifyProxyCountry: country }, isFallbackAuto: true },
+        ...rest.slice(0, 2),
+        residentialGlobalTier,
       ];
     }
-  } else {
-    const requestedLabel = !groups.length
-      ? (explicitCountry ? `auto-${explicitCountry.toLowerCase()}` : 'auto-global')
-      : 'requested';
+  } else if (groups.includes('RESIDENTIAL')) {
+    const primary = explicitCountry
+      ? { label: `residential-${explicitCountry.toLowerCase()}`, config: proxyInput }
+      : { label: `residential-${country.toLowerCase()}`, config: { ...proxyInput, apifyProxyCountry: country } };
+    const rest = remainingCleanResidentialTiers(explicitCountry ?? country);
     raw = [
-      { label: requestedLabel, config: proxyInput, ...(!groups.length ? { isFallbackAuto: true } : {}) },
+      primary,
+      rest[0]!,
+      autoGlobalTier,
+      ...rest.slice(1),
+      explicitCountry ? residentialGlobalTier : { label: 'residential-global', config: proxyInput },
+    ];
+  } else {
+    raw = [
+      { label: 'requested', config: proxyInput },
+      autoGlobalTier,
       residentialCountryTier(country),
       residentialCountryTier('CA'),
       residentialGlobalTier,
-      autoGlobalTier,
     ];
   }
 
@@ -172,13 +184,9 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
     try {
       const provider = await deps.createProxyConfiguration(tier.config);
       if (!provider) continue;
-      const runtimeTiers = tier.isFallbackAuto
-        ? startupTiers
-        : startupTiers.filter(candidate => !candidate.isFallbackAuto);
-      const runtimeInitialIndex = Math.max(0, runtimeTiers.indexOf(tier));
       const session = new ApifyProxySession(provider, undefined, {
-        tiers: runtimeTiers,
-        initialTierIndex: runtimeInitialIndex,
+        tiers: startupTiers,
+        initialTierIndex: index,
         createProvider: deps.createProxyConfiguration,
         failoverThreshold: 1,
       });

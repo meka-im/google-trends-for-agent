@@ -19,14 +19,12 @@ afterEach(() => vi.clearAllMocks());
 const request = { url: 'https://trends.google.com/trends/api/explore', headers: {}, timeoutMs: 1000 };
 
 describe('Actor proxy wiring', () => {
-  it('defaults to Apify residential proxy and preserves an explicit proxy choice', () => {
+  it('defaults to Apify automatic proxy and preserves an explicit proxy choice', () => {
     expect(actorProxyInput(undefined)).toEqual({
       useApifyProxy: true,
-      apifyProxyGroups: ['RESIDENTIAL'],
     });
     expect(ACTOR_PROXY_DEFAULTS).toEqual({
       useApifyProxy: true,
-      apifyProxyGroups: ['RESIDENTIAL'],
     });
     const custom = { useApifyProxy: true, apifyProxyGroups: ['DATACENTER'], apifyProxyCountry: 'GB' };
     expect(actorProxyInput(custom)).toBe(custom);
@@ -152,7 +150,7 @@ describe('Actor proxy wiring', () => {
     });
     expect(requested.mode).toBe('requested');
     expect(requested.rotatePerRequest).toBe(true);
-    expect(requested.session?.currentTierLabel).toBe('residential-us');
+    expect(requested.session?.currentTierLabel).toBe('auto-global');
     expect(requested.session?.currentUrl).toContain('session=');
 
     const fallbackAuto = await resolveActorProxySession({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }, {
@@ -200,7 +198,7 @@ describe('Actor proxy wiring', () => {
     })).rejects.toThrow('bad custom proxy');
   });
 
-  it('prefers geo-matched residential with non-GDPR multi-country failover and preserves explicit country/groups', async () => {
+  it('prefers hybrid datacenter/residential failover by default and preserves explicit country/groups', async () => {
     for (const country of STABLE_PROXY_COUNTRIES) {
       expect(preferredProxyCountry(country)).toBe(country);
     }
@@ -217,8 +215,8 @@ describe('Actor proxy wiring', () => {
       createProxyConfiguration: vi.fn(async cfg => { configs.push(cfg); return provider; }),
     });
     expect(matched.mode).toBe('requested');
-    expect(matched.session?.currentTierLabel).toBe('residential-de');
-    expect(configs).toEqual([{ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'DE' }]);
+    expect(matched.session?.currentTierLabel).toBe('auto-global');
+    expect(configs).toEqual([{ useApifyProxy: true }]);
 
     // Explicit apifyProxyCountry is preserved untouched on Tier 1.
     const explicitConfigs: Record<string, unknown>[] = [];
@@ -229,51 +227,70 @@ describe('Actor proxy wiring', () => {
     });
     expect(explicitConfigs[0]).toEqual({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'JP' });
 
-    // Multi-country clean residential failover: US -> CA -> GB -> AU -> JP -> IN -> residential-global -> auto-global.
-    const resFallbackSteps: Record<string, unknown>[] = [];
+    // Default hybrid failover for geo=US: auto-global -> residential-us -> auto-us -> residential-ca -> residential-gb -> residential-global.
+    const defaultHybridSteps: Record<string, unknown>[] = [];
+    const defaultHybrid = await resolveActorProxySession(undefined, {
+      isAtHome: true,
+      geo: 'US',
+      createProxyConfiguration: vi.fn(async cfg => {
+        defaultHybridSteps.push(cfg);
+        if (Array.isArray(cfg.apifyProxyGroups) && !cfg.apifyProxyCountry) return provider;
+        throw new Error('tier unavailable');
+      }),
+    });
+    expect(defaultHybrid.session?.currentTierLabel).toBe('residential-global');
+    expect(defaultHybridSteps).toEqual([
+      { useApifyProxy: true },
+      { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
+      { useApifyProxy: true, apifyProxyCountry: 'US' },
+      { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'CA' },
+      { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'GB' },
+      { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] },
+    ]);
+
+    // Explicit RESIDENTIAL inserts auto-global immediately after the first two residential tiers (index 2).
+    const resSteps: Record<string, unknown>[] = [];
     const warnings: string[] = [];
-    const resFallback = await resolveActorProxySession(undefined, {
+    const resFallback = await resolveActorProxySession({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }, {
       isAtHome: true,
       geo: 'US',
       onFallback: msg => warnings.push(msg),
       createProxyConfiguration: vi.fn(async cfg => {
-        resFallbackSteps.push(cfg);
-        if (Array.isArray(cfg.apifyProxyGroups)) throw new Error('residential unavailable');
-        return provider;
+        resSteps.push(cfg);
+        if (Array.isArray(cfg.apifyProxyGroups) && !cfg.apifyProxyCountry) return provider;
+        throw new Error('tier unavailable');
       }),
     });
-    expect(resFallback.mode).toBe('fallback-auto-proxy');
-    expect(resFallback.session?.currentTierLabel).toBe('auto-global');
-    expect(resFallbackSteps).toEqual([
+    expect(resFallback.session?.currentTierLabel).toBe('residential-global');
+    expect(resSteps).toEqual([
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'CA' },
+      { useApifyProxy: true },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'GB' },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'AU' },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'JP' },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'IN' },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] },
-      { useApifyProxy: true },
     ]);
-    expect(warnings.at(-1)).toContain('auto-global');
 
-    // Explicit non-RESIDENTIAL config tries requested -> residential-<preferred> -> residential-ca -> residential-global -> auto-global.
+    // Explicit non-RESIDENTIAL config tries requested -> auto-global -> residential-<preferred> -> residential-ca -> residential-global.
     const customGroupSteps: Record<string, unknown>[] = [];
     const customResolved = await resolveActorProxySession({ useApifyProxy: true, apifyProxyGroups: ['DATACENTER'], apifyProxyCountry: 'GB' }, {
       isAtHome: true,
       geo: 'DE',
       createProxyConfiguration: vi.fn(async cfg => {
         customGroupSteps.push(cfg);
-        if (cfg.useApifyProxy && Array.isArray(cfg.apifyProxyGroups)) throw new Error('group unavailable');
-        return provider;
+        if (Array.isArray(cfg.apifyProxyGroups) && !cfg.apifyProxyCountry) return provider;
+        throw new Error('group unavailable');
       }),
     });
-    expect(customResolved.session?.currentTierLabel).toBe('auto-global');
+    expect(customResolved.session?.currentTierLabel).toBe('residential-global');
     expect(customGroupSteps).toEqual([
       { useApifyProxy: true, apifyProxyGroups: ['DATACENTER'], apifyProxyCountry: 'GB' },
+      { useApifyProxy: true },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'DE' },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'CA' },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] },
-      { useApifyProxy: true },
     ]);
   });
 
@@ -328,7 +345,7 @@ describe('Actor proxy wiring', () => {
     ]);
   });
 
-  it('does not reset consecutiveFailures on HEAD/explore 200 and fails over every 429 across US->CA->GB->AU->JP->IN->global without entering auto-global', async () => {
+  it('does not reset consecutiveFailures on HEAD/explore 200 and alternates hybrid datacenter/residential pools on every 429', async () => {
     const { readFileSync } = await import('node:fs');
     const { TrendsClient } = await import('../src/client.js');
     const { RateLimiter } = await import('../src/transport.js');
@@ -346,13 +363,12 @@ describe('Actor proxy wiring', () => {
         if (groups.includes('RESIDENTIAL')) {
           return makeProvider(typeof cfg.apifyProxyCountry === 'string' ? `residential-${cfg.apifyProxyCountry.toLowerCase()}` : 'residential-global');
         }
-        return makeProvider('auto-global');
+        return makeProvider(typeof cfg.apifyProxyCountry === 'string' ? `auto-${cfg.apifyProxyCountry.toLowerCase()}` : 'auto-global');
       },
     });
-    expect(resolved.session?.currentTierLabel).toBe('residential-us');
+    expect(resolved.session?.currentTierLabel).toBe('auto-global');
 
     const switches: Array<{ from: string; to: string; path: string; reason: string }> = [];
-    const seen: Array<{ tier: string; session: string; path: string }> = [];
     const transport = createRotatingTransport(resolved.session!, {
       rotatePerRequest: resolved.rotatePerRequest,
       onTierSwitch: info => switches.push(info),
@@ -361,7 +377,6 @@ describe('Actor proxy wiring', () => {
         const tier = parsed.searchParams.get('tier')!;
         const session = parsed.searchParams.get('session')!;
         const path = new URL(req.url).pathname;
-        seen.push({ tier, session, path });
         if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': `NID=nid_${session}; Path=/` }, body: '' };
         if (path.endsWith('/api/explore')) return { status: 200, headers: {}, body: fx('explore-single-world.txt') };
         if (path.endsWith('/multiline')) {
@@ -379,26 +394,36 @@ describe('Actor proxy wiring', () => {
     expect(result.status).toBe('ok');
     expect(resolved.session?.currentTierLabel).toBe('residential-global');
     expect(switches).toEqual([
-      { from: 'residential-us', to: 'residential-ca', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'auto-global', to: 'residential-us', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'residential-us', to: 'auto-us', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'auto-us', to: 'residential-ca', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
       { from: 'residential-ca', to: 'residential-gb', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
-      { from: 'residential-gb', to: 'residential-au', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
-      { from: 'residential-au', to: 'residential-jp', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
-      { from: 'residential-jp', to: 'residential-in', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
-      { from: 'residential-in', to: 'residential-global', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'residential-gb', to: 'residential-global', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
     ]);
-    expect(seen.some(s => s.tier === 'auto-global')).toBe(false);
 
-    // If residential-global also hits 429, runtime failover wraps around residential pools (never auto-global).
-    const wrapTransport = createRotatingTransport(resolved.session!, {
+    // Explicit RESIDENTIAL also includes auto-global as index 2 runtime rescue tier.
+    const explicitRes = await resolveActorProxySession({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }, {
+      isAtHome: true,
+      geo: 'US',
+      createProxyConfiguration: async cfg => {
+        const groups = Array.isArray(cfg.apifyProxyGroups) ? cfg.apifyProxyGroups : [];
+        return makeProvider(groups.includes('RESIDENTIAL') ? `residential-${String(cfg.apifyProxyCountry ?? 'global').toLowerCase()}` : 'auto-global');
+      },
+    });
+    const resSwitches: string[] = [];
+    const resTransport = createRotatingTransport(explicitRes.session!, {
       rotatePerRequest: true,
+      onTierSwitch: info => resSwitches.push(info.to),
       createTransport: url => async () => ({
-        status: new URL(url).searchParams.get('tier') === 'residential-global' ? 429 : 200,
+        status: new URL(url).searchParams.get('tier') === 'auto-global' ? 200 : 429,
         headers: {},
         body: 'ok',
       }),
     });
-    expect((await wrapTransport(request)).status).toBe(429);
-    expect(resolved.session?.currentTierLabel).toBe('residential-us');
+    expect((await resTransport(request)).status).toBe(429);
+    expect((await resTransport(request)).status).toBe(429);
+    expect((await resTransport(request)).status).toBe(200);
+    expect(resSwitches).toEqual(['residential-ca', 'auto-global']);
   });
 
   it('always resets session and re-explores on widget HTTP 429 without reusing stale NID or token', async () => {
