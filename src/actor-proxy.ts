@@ -6,7 +6,6 @@ import {
   isChallengeResponse,
   isRateLimitResponse,
   type Transport,
-  type TransportRequest,
 } from './transport.js';
 
 /** Default proxy configuration exposed by the Actor input schema. */
@@ -48,7 +47,7 @@ export interface ProxyTier {
 export interface ResolvedActorProxy {
   session: ApifyProxySession | null;
   mode: 'requested' | 'fallback-auto-proxy' | 'direct-fallback' | 'disabled' | 'local-direct';
-  rotateOnBootstrap: boolean;
+  rotatePerRequest: boolean;
   fallbackReason?: string;
 }
 
@@ -149,8 +148,8 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
     && (rawInput as Record<string, unknown>).useApifyProxy === false
     && !hasCustomProxy,
   );
-  if (explicitlyDisabled) return { session: null, mode: 'disabled', rotateOnBootstrap: false };
-  if (!deps.isAtHome && !hasCustomProxy) return { session: null, mode: 'local-direct', rotateOnBootstrap: false };
+  if (explicitlyDisabled) return { session: null, mode: 'disabled', rotatePerRequest: false };
+  if (!deps.isAtHome && !hasCustomProxy) return { session: null, mode: 'local-direct', rotatePerRequest: false };
 
   if (hasCustomProxy) {
     let lastError: unknown;
@@ -159,7 +158,7 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
       if (provider) {
         const session = new ApifyProxySession(provider);
         const url = await session.rotate();
-        if (url) return { session, mode: 'requested', rotateOnBootstrap: false };
+        if (url) return { session, mode: 'requested', rotatePerRequest: false };
       }
     } catch (error) {
       lastError = error;
@@ -188,7 +187,7 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
       const url = await session.rotate();
       if (!url) continue;
       if (index === 0) {
-        return { session, mode: 'requested', rotateOnBootstrap: true };
+        return { session, mode: 'requested', rotatePerRequest: true };
       }
       const mode = tier.isFallbackAuto ? 'fallback-auto-proxy' : 'requested';
       deps.onFallback?.(
@@ -196,7 +195,7 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
           ? `Requested Apify proxy failed (${firstFailureReason ?? 'unavailable'}); falling back to default Apify proxy (${tier.label}).`
           : `Primary Apify proxy tier failed (${firstFailureReason ?? 'unavailable'}); using ${tier.label}.`,
       );
-      return { session, mode, rotateOnBootstrap: true, fallbackReason: firstFailureReason };
+      return { session, mode, rotatePerRequest: true, fallbackReason: firstFailureReason };
     } catch (error) {
       lastError = error;
       firstFailureReason ??= errorLabel(error);
@@ -206,11 +205,11 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
   const reason = firstFailureReason ?? (lastError ? errorLabel(lastError) : 'empty-url');
   if (!deps.isAtHome) {
     deps.onFallback?.('Apify proxy is unavailable locally; continuing with direct egress.');
-    return { session: null, mode: 'direct-fallback', rotateOnBootstrap: false, fallbackReason: reason };
+    return { session: null, mode: 'direct-fallback', rotatePerRequest: false, fallbackReason: reason };
   }
 
   deps.onFallback?.('Apify proxy unavailable for this account; falling back to direct egress.');
-  return { session: null, mode: 'direct-fallback', rotateOnBootstrap: false, fallbackReason: reason };
+  return { session: null, mode: 'direct-fallback', rotatePerRequest: false, fallbackReason: reason };
 }
 
 export interface ApifyProxySessionOptions {
@@ -300,14 +299,12 @@ export class ApifyProxySession {
   }
 }
 
-export type RotateReason = 'per_session' | 'per_request' | 'rate_limited' | 'challenge' | 'network';
+export type RotateReason = 'per_request' | 'rate_limited' | 'challenge' | 'network';
 
 export interface RotatingTransportOptions {
   /** Build one proxy-aware transport from an explicit proxy URL. Defaults to createDefaultTransport. */
   createTransport?: (proxyUrl: string) => Transport;
-  /** Keep one consistent IP across HEAD + explore + widgets of a query, rotating before subsequent bootstraps. */
-  rotateOnBootstrap?: boolean;
-  /** Legacy option: rotate to a fresh proxy session before each subsequent request after the first. */
+  /** Rotate to a fresh proxy session before each subsequent request after the first. */
   rotatePerRequest?: boolean;
   /** Called after a successful proxy-session rotation (safe path + tier only; no credentials/queries). */
   onRotate?: (reason: RotateReason, info: { path: string; tier: string }) => void;
@@ -319,10 +316,6 @@ export interface RotatingTransportOptions {
 
 function safeEndpointPath(rawUrl: string): string {
   try { return new URL(rawUrl).pathname; } catch { return '<invalid-url>'; }
-}
-
-function isBootstrapRequest(req: TransportRequest, path: string): boolean {
-  return (req.method ?? 'GET').toUpperCase() === 'HEAD' || path === '/trends/' || path === '/trending';
 }
 
 function isDataEndpointPath(path: string): boolean {
@@ -476,9 +469,9 @@ export async function createGotScrapingTransportFactory(
 
 /**
  * Wraps the existing fetch transport and rotates the Apify proxy session either
- * per session (on bootstrap), per request, or when Google returns 429, a CAPTCHA
- * challenge, or a network failure. Gracefully closes replaced dispatchers and
- * reports data-endpoint outcomes for automatic runtime tier failover.
+ * per request or when Google returns 429, a CAPTCHA challenge, or a network failure.
+ * Gracefully closes replaced dispatchers and reports data-endpoint outcomes for
+ * automatic runtime tier failover.
  */
 export function createRotatingTransport(
   session: Pick<ApifyProxySession, 'currentUrl' | 'rotate'> & Partial<Pick<ApifyProxySession, 'recordOutcome' | 'currentTierLabel'>>,
@@ -488,7 +481,6 @@ export function createRotatingTransport(
   let current = makeTransport(session.currentUrl ?? '');
   let rotating: Promise<boolean> | null = null;
   let rotateBeforeNext = false;
-  let sessionHasServedRequests = false;
 
   const rotate = async (reason: RotateReason, path: string): Promise<boolean> => {
     rotating ??= (async () => {
@@ -498,10 +490,9 @@ export function createRotatingTransport(
         if (url) {
           const previous = current;
           current = makeTransport(url);
-          sessionHasServedRequests = false;
           void Promise.resolve().then(() => previous.close?.()).catch(() => {});
           const nextTier = session.currentTierLabel ?? 'default';
-          if (nextTier !== previousTier && reason !== 'per_request' && reason !== 'per_session') {
+          if (nextTier !== previousTier && reason !== 'per_request') {
             options.onTierSwitch?.({ from: previousTier, to: nextTier, path, reason });
           }
           options.onRotate?.(reason, { path, tier: nextTier });
@@ -520,10 +511,7 @@ export function createRotatingTransport(
     if (rotateBeforeNext) {
       rotateBeforeNext = false;
       await rotate('per_request', path);
-    } else if (options.rotateOnBootstrap && sessionHasServedRequests && isBootstrapRequest(request, path)) {
-      await rotate('per_session', path);
     }
-    sessionHasServedRequests = true;
     let response: Awaited<ReturnType<Transport>>;
     try {
       response = await current(request);

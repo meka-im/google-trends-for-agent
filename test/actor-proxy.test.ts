@@ -154,7 +154,7 @@ describe('Actor proxy wiring', () => {
       createProxyConfiguration: vi.fn(async () => autoProvider),
     });
     expect(requested.mode).toBe('requested');
-    expect(requested.rotateOnBootstrap).toBe(true);
+    expect(requested.rotatePerRequest).toBe(true);
     expect(requested.session?.currentTierLabel).toBe('residential-us');
     expect(requested.session?.currentUrl).toContain('session=');
 
@@ -167,7 +167,7 @@ describe('Actor proxy wiring', () => {
       }),
     });
     expect(fallbackAuto.mode).toBe('fallback-auto-proxy');
-    expect(fallbackAuto.rotateOnBootstrap).toBe(true);
+    expect(fallbackAuto.rotatePerRequest).toBe(true);
     expect(fallbackAuto.session?.currentTierLabel).toBe('auto-global');
     expect(fallbackAuto.session?.currentUrl).toContain('session=');
     expect(warnings.at(-1)).toContain('falling back to default Apify proxy');
@@ -178,7 +178,7 @@ describe('Actor proxy wiring', () => {
       createProxyConfiguration: vi.fn(async () => { throw new Error('no proxy quota'); }),
     });
     expect(fallbackDirect.mode).toBe('direct-fallback');
-    expect(fallbackDirect.rotateOnBootstrap).toBe(false);
+    expect(fallbackDirect.rotatePerRequest).toBe(false);
     expect(fallbackDirect.session).toBeNull();
     expect(warnings.at(-1)).toContain('falling back to direct egress');
 
@@ -187,7 +187,7 @@ describe('Actor proxy wiring', () => {
       createProxyConfiguration: vi.fn(),
     });
     expect(disabled.mode).toBe('disabled');
-    expect(disabled.rotateOnBootstrap).toBe(false);
+    expect(disabled.rotatePerRequest).toBe(false);
     expect(disabled.session).toBeNull();
 
     const customOk = await resolveActorProxySession({ proxyUrls: ['http://custom:8080'] }, {
@@ -195,7 +195,7 @@ describe('Actor proxy wiring', () => {
       createProxyConfiguration: vi.fn(async () => ({ newUrl: async () => 'http://custom:8080' })),
     });
     expect(customOk.mode).toBe('requested');
-    expect(customOk.rotateOnBootstrap).toBe(false);
+    expect(customOk.rotatePerRequest).toBe(false);
 
     await expect(resolveActorProxySession({ proxyUrls: ['http://custom:8080'] }, {
       isAtHome: true,
@@ -280,7 +280,7 @@ describe('Actor proxy wiring', () => {
     ]);
   });
 
-  it('keeps HEAD, explore, and widgets on one consistent IP per query and rotates on subsequent bootstrap', async () => {
+  it('rotates per request across HEAD, explore, multiline, and comparedgeo with a fresh sessionToken per request and closes replaced transports', async () => {
     const { readFileSync } = await import('node:fs');
     const { TrendsClient } = await import('../src/client.js');
     const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
@@ -292,46 +292,53 @@ describe('Actor proxy wiring', () => {
     await proxySession.rotate();
 
     const closedUrls: string[] = [];
-    const seen: Array<{ session: string; method: string; path: string }> = [];
+    const seen: Array<{ session: string; method: string; path: string; sessionToken: unknown }> = [];
     const rotateEvents: Array<{ reason: string; path: string; tier: string }> = [];
     const transport = createRotatingTransport(proxySession, {
-      rotateOnBootstrap: true,
+      rotatePerRequest: true,
       onRotate: (reason, info) => rotateEvents.push({ reason, ...info }),
       createTransport: proxyUrl => {
-        const fn = (async req => {
-          const path = new URL(req.url).pathname;
+        const inner = createGotScrapingTransport((options => {
+          const url = String(options.url);
+          const path = new URL(url).pathname;
+          const method = String(options.method ?? 'GET');
           const session = new URL(proxyUrl).searchParams.get('session') ?? '';
-          seen.push({ session, method: req.method ?? 'GET', path });
-          if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=nid_ok; Path=/' }, body: '' };
-          if (path.endsWith('/api/explore')) return { status: 200, headers: {}, body: fx('explore-single-world.txt') };
-          if (path.endsWith('/multiline')) return { status: 200, headers: {}, body: fx('multiline-single-custom.txt') };
-          if (path.endsWith('/comparedgeo')) return { status: 200, headers: {}, body: fx('comparedgeo-country-world.txt') };
-          throw new Error(`Unexpected ${req.url}`);
-        }) as ReturnType<typeof createDefaultTransport>;
-        fn.close = async () => { closedUrls.push(proxyUrl); };
-        return fn;
+          seen.push({ session, method, path, sessionToken: options.sessionToken });
+          if (method === 'HEAD') {
+            return Promise.resolve({ statusCode: 200, headers: { 'set-cookie': 'NID=nid_ok; Path=/' }, body: '' }) as ReturnType<GotScrapingFn>;
+          }
+          if (path.endsWith('/api/explore')) {
+            return Promise.resolve({ statusCode: 200, headers: {}, body: fx('explore-single-world.txt') }) as ReturnType<GotScrapingFn>;
+          }
+          if (path.endsWith('/multiline')) {
+            return Promise.resolve({ statusCode: 200, headers: {}, body: fx('multiline-single-custom.txt') }) as ReturnType<GotScrapingFn>;
+          }
+          if (path.endsWith('/comparedgeo')) {
+            return Promise.resolve({ statusCode: 200, headers: {}, body: fx('comparedgeo-country-world.txt') }) as ReturnType<GotScrapingFn>;
+          }
+          throw new Error(`Unexpected ${url}`);
+        }) as GotScrapingFn, proxyUrl);
+        inner.close = async () => { closedUrls.push(proxyUrl); };
+        return inner;
       },
     });
 
     const client = new TrendsClient({ transport, minIntervalMs: 0, sleep: async () => {} });
     const first = await client.query({ queries: ['bitcoin'], dataTypes: ['interestOverTime', 'interestBySubregion'] });
     expect(first.status).toBe('ok');
-    expect(closedUrls).toHaveLength(0);
-
-    const second = await client.query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
-    expect(second.status).toBe('ok');
-    expect(seen).toEqual([
+    expect(seen.map(({ session, method, path }) => ({ session, method, path }))).toEqual([
       { session: 'gtfa_seq_1', method: 'HEAD', path: '/trends/' },
-      { session: 'gtfa_seq_1', method: 'GET', path: '/trends/api/explore' },
-      { session: 'gtfa_seq_1', method: 'GET', path: '/trends/api/widgetdata/multiline' },
-      { session: 'gtfa_seq_1', method: 'GET', path: '/trends/api/widgetdata/comparedgeo' },
-      { session: 'gtfa_seq_2', method: 'HEAD', path: '/trends/' },
       { session: 'gtfa_seq_2', method: 'GET', path: '/trends/api/explore' },
-      { session: 'gtfa_seq_2', method: 'GET', path: '/trends/api/widgetdata/multiline' },
+      { session: 'gtfa_seq_3', method: 'GET', path: '/trends/api/widgetdata/multiline' },
+      { session: 'gtfa_seq_4', method: 'GET', path: '/trends/api/widgetdata/comparedgeo' },
     ]);
-    expect(closedUrls).toHaveLength(1);
+    expect(seen.every(entry => typeof entry.sessionToken === 'object' && entry.sessionToken !== null)).toBe(true);
+    expect(new Set(seen.map(entry => entry.sessionToken)).size).toBe(4);
+    expect(closedUrls).toHaveLength(3);
     expect(rotateEvents.map(e => [e.reason, e.path])).toEqual([
-      ['per_session', '/trends/'],
+      ['per_request', '/trends/api/explore'],
+      ['per_request', '/trends/api/widgetdata/multiline'],
+      ['per_request', '/trends/api/widgetdata/comparedgeo'],
     ]);
   });
 
@@ -361,7 +368,7 @@ describe('Actor proxy wiring', () => {
     const switches: Array<{ from: string; to: string; path: string; reason: string }> = [];
     const seen: Array<{ tier: string; session: string; path: string }> = [];
     const transport = createRotatingTransport(resolved.session!, {
-      rotateOnBootstrap: resolved.rotateOnBootstrap,
+      rotatePerRequest: resolved.rotatePerRequest,
       onTierSwitch: info => switches.push(info),
       createTransport: url => async req => {
         const parsed = new URL(url);
@@ -397,7 +404,7 @@ describe('Actor proxy wiring', () => {
 
     // If residential-global also hits 429, runtime failover wraps around residential pools (never auto-global).
     const wrapTransport = createRotatingTransport(resolved.session!, {
-      rotateOnBootstrap: true,
+      rotatePerRequest: true,
       createTransport: url => async () => ({
         status: new URL(url).searchParams.get('tier') === 'residential-global' ? 429 : 200,
         headers: {},
@@ -424,7 +431,7 @@ describe('Actor proxy wiring', () => {
     let exploreCalls = 0;
     const seen: Array<{ session: string; path: string; cookie: string | undefined; token: string | null }> = [];
     const transport = createRotatingTransport(proxySession, {
-      rotateOnBootstrap: true,
+      rotatePerRequest: true,
       createTransport: proxyUrl => async req => {
         const url = new URL(req.url);
         const session = new URL(proxyUrl).searchParams.get('session') ?? '';
@@ -461,11 +468,11 @@ describe('Actor proxy wiring', () => {
     expect(sleeps).toEqual([200]);
     expect(seen).toEqual([
       { session: 'gtfa_1', path: '/trends/', cookie: undefined, token: null },
-      { session: 'gtfa_1', path: '/trends/api/explore', cookie: 'NID=nid_1', token: null },
-      { session: 'gtfa_1', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
-      { session: 'gtfa_2', path: '/trends/', cookie: undefined, token: null },
-      { session: 'gtfa_2', path: '/trends/api/explore', cookie: 'NID=nid_2', token: null },
-      { session: 'gtfa_2', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_2', token: 'TIMESERIES_TOK_2' },
+      { session: 'gtfa_2', path: '/trends/api/explore', cookie: 'NID=nid_1', token: null },
+      { session: 'gtfa_3', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
+      { session: 'gtfa_4', path: '/trends/', cookie: undefined, token: null },
+      { session: 'gtfa_5', path: '/trends/api/explore', cookie: 'NID=nid_2', token: null },
+      { session: 'gtfa_6', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_2', token: 'TIMESERIES_TOK_2' },
     ]);
   });
 
@@ -484,7 +491,7 @@ describe('Actor proxy wiring', () => {
     let exploreCalls = 0;
     const seen: Array<{ path: string; cookie: string | undefined; token: string | null }> = [];
     const transport = createRotatingTransport(proxySession, {
-      rotateOnBootstrap: true,
+      rotatePerRequest: true,
       createTransport: () => async req => {
         const url = new URL(req.url);
         seen.push({ path: url.pathname, cookie: req.headers.cookie, token: url.searchParams.get('token') });
@@ -537,7 +544,7 @@ describe('Actor proxy wiring', () => {
     let exploreCalls = 0;
     const seen: Array<{ path: string; cookie: string | undefined; token: string | null }> = [];
     const transport = createRotatingTransport(proxySession, {
-      rotateOnBootstrap: true,
+      rotatePerRequest: true,
       createTransport: () => async req => {
         const url = new URL(req.url);
         seen.push({ path: url.pathname, cookie: req.headers.cookie, token: url.searchParams.get('token') });
@@ -593,15 +600,16 @@ describe('Actor proxy wiring', () => {
 
     const seen: Array<{ proxy: string; path: string; cookie: string | undefined }> = [];
     const transport = createRotatingTransport(proxySession, {
-      rotateOnBootstrap: true,
+      rotatePerRequest: true,
       createTransport: proxyUrl => async req => {
         const path = new URL(req.url).pathname;
         seen.push({ proxy: proxyUrl, path, cookie: req.headers.cookie });
-        if (proxyUrl.includes('session=gtfa_1')) {
-          if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=nid_ip1; Path=/' }, body: '' };
+        if (proxyUrl.includes('session=gtfa_2')) {
           return { status: 429, headers: { 'retry-after': '120' }, body: 'rate limited' };
         }
-        if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=nid_ip2; Path=/' }, body: '' };
+        if (req.method === 'HEAD') {
+          return { status: 200, headers: { 'set-cookie': proxyUrl.includes('gtfa_1') ? 'NID=nid_ip1; Path=/' : 'NID=nid_ip2; Path=/' }, body: '' };
+        }
         if (path.endsWith('/api/explore')) return { status: 200, headers: {}, body: fx('explore-single-world.txt') };
         if (path.endsWith('/multiline')) return { status: 200, headers: {}, body: fx('multiline-single-custom.txt') };
         throw new Error(`Unexpected ${req.url}`);
@@ -623,10 +631,10 @@ describe('Actor proxy wiring', () => {
     expect(sleeps.reduce((a, b) => a + b, 0)).toBeLessThan(5000);
     expect(seen).toEqual([
       { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_1', path: '/trends/', cookie: undefined },
-      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_1', path: '/trends/api/explore', cookie: 'NID=nid_ip1' },
-      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_2', path: '/trends/', cookie: undefined },
-      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_2', path: '/trends/api/explore', cookie: 'NID=nid_ip2' },
-      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_2', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_ip2' },
+      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_2', path: '/trends/api/explore', cookie: 'NID=nid_ip1' },
+      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_3', path: '/trends/', cookie: undefined },
+      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_4', path: '/trends/api/explore', cookie: 'NID=nid_ip2' },
+      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_5', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_ip2' },
     ]);
   });
 
