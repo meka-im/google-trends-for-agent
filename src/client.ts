@@ -120,21 +120,25 @@ export class TrendsClient {
       ): Promise<T> => {
         let attempt = 0;
         let lastError: unknown;
+        let lastFailureFromWidget = false;
         return withRetry(
           async () => {
             try {
               if (attempt > 0) {
-                const reuseSameToken = isRotatedError(lastError)
+                const reuseSameToken = lastFailureFromWidget
+                  && isRotatedError(lastError)
                   && lastError instanceof core.GTrendsError
                   && lastError.code === 'RATE_LIMITED'
                   && attempt % 2 === 1;
                 if (!reuseSameToken) {
+                  lastFailureFromWidget = false;
                   session.reset();
                   widgets = await reExplore();
                 }
               }
               attempt++;
               const { w, req = w.request } = resolveWidget(widgets);
+              lastFailureFromWidget = true;
               const body = await rawApiRequest(core.widgetUrl(path, req, w.token, i), i, {
                 preserveSessionOnRotatedRateLimit: true,
                 retryableStatusCodes: [401],

@@ -491,6 +491,63 @@ describe('Actor proxy wiring', () => {
     ]);
   });
 
+  it('re-explores instead of reusing a stale token when reExplore fails with rotated 429 after widget 401', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { TrendsClient } = await import('../src/client.js');
+    const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+
+    const provider = {
+      newUrl: vi.fn(async (id?: string | number) => `http://user:secret@proxy.example:8000?session=${id}`),
+    };
+    const proxySession = new ApifyProxySession(provider, counter => `gtfa_${counter}`);
+    await proxySession.rotate();
+
+    let headCalls = 0;
+    let exploreCalls = 0;
+    const seen: Array<{ path: string; cookie: string | undefined; token: string | null }> = [];
+    const transport = createRotatingTransport(proxySession, {
+      rotatePerRequest: true,
+      createTransport: () => async req => {
+        const url = new URL(req.url);
+        seen.push({ path: url.pathname, cookie: req.headers.cookie, token: url.searchParams.get('token') });
+        if (req.method === 'HEAD') {
+          headCalls += 1;
+          return { status: 200, headers: { 'set-cookie': `NID=nid_r${headCalls}; Path=/` }, body: '' };
+        }
+        if (url.pathname.endsWith('/api/explore')) {
+          exploreCalls += 1;
+          // Retry #1's reExplore fails on /api/explore with a rotated 429.
+          if (exploreCalls === 2) return { status: 429, headers: {}, body: 'rate limited' };
+          const doc = JSON.parse(fx('explore-single-world.txt').replace(/^\)\]\}'[,]?\s*/, ''));
+          for (const w of doc.widgets) w.token = `${w.id}_FRESH_${exploreCalls}`;
+          return { status: 200, headers: {}, body: ")]}'\n" + JSON.stringify(doc) };
+        }
+        if (url.pathname.endsWith('/multiline')) {
+          if (url.searchParams.get('token') === 'TIMESERIES_FRESH_1') return { status: 401, headers: {}, body: 'unauthorized' };
+          return { status: 200, headers: {}, body: fx('multiline-single-custom.txt') };
+        }
+        throw new Error(`Unexpected ${req.url}`);
+      },
+    });
+
+    const result = await new TrendsClient({ transport, minIntervalMs: 0, sleep: async () => {}, defaultMaxRetries: 4 })
+      .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
+
+    expect(result.status).toBe('ok');
+    expect(seen).toEqual([
+      { path: '/trends/', cookie: undefined, token: null },
+      { path: '/trends/api/explore', cookie: 'NID=nid_r1', token: null },
+      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_r1', token: 'TIMESERIES_FRESH_1' },
+      // Retry #1 reExplore: re-bootstraps nid_r2, /api/explore gets rotated 429 (clears cookies)
+      { path: '/trends/', cookie: undefined, token: null },
+      { path: '/trends/api/explore', cookie: 'NID=nid_r2', token: null },
+      // Retry #2 must NOT reuse nid_r1/TIMESERIES_FRESH_1; it re-bootstraps nid_r3 & re-explores TIMESERIES_FRESH_3
+      { path: '/trends/', cookie: undefined, token: null },
+      { path: '/trends/api/explore', cookie: 'NID=nid_r3', token: null },
+      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_r3', token: 'TIMESERIES_FRESH_3' },
+    ]);
+  });
+
   it('does not penalize a brand-new rotated IP with a 60s wait and preserves Retry #1 widget optimization', async () => {
     const { readFileSync } = await import('node:fs');
     const { TrendsClient } = await import('../src/client.js');
