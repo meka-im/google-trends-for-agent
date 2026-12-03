@@ -2,6 +2,7 @@ import * as core from './core.js';
 import { abortError, createDefaultTransport, isAbortError, RateLimiter, Session, throwIfAborted, withRetry, type RateLimitOptions, type TimeoutSurface, type Transport } from './transport.js';
 /** Default timeout for each Explore request made by a TrendsClient. */
 export const DEFAULT_EXPLORE_TIMEOUT_MS = 30_000;
+export const CHROME_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 export interface TrendsResult {
   status: 'ok' | 'partial' | 'error';
   input?: Record<string, unknown>;
@@ -37,25 +38,123 @@ export class TrendsClient {
         : raw;
       input = core.parseGTrendsInput(effectiveRaw);
       const i = input;
-      const request = (url: string, method = 'GET'): Promise<string> => withRetry(
-        () => session.request({ url, method, timeoutMs: i.timeoutMs ?? DEFAULT_EXPLORE_TIMEOUT_MS, signal: this.signal, timeoutSurface: this.timeoutSurface, headers: {
-          accept: 'application/json, text/plain, */*', 'accept-language': core.acceptLanguage(i.locale),
-          'user-agent': 'Mozilla/5.0', referer: core.refererUrl(i),
-        } }),
+      const bootstrapHeaders = (v: core.GTrendsInput): Record<string, string> => ({
+        accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'accept-language': core.acceptLanguage(v.locale),
+        'user-agent': CHROME_USER_AGENT,
+        'sec-fetch-dest': 'document',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-site': 'none',
+        'sec-fetch-user': '?1',
+        'upgrade-insecure-requests': '1',
+      });
+      const apiHeaders = (v: core.GTrendsInput): Record<string, string> => ({
+        accept: 'application/json, text/plain, */*',
+        'accept-language': core.acceptLanguage(v.locale),
+        'user-agent': CHROME_USER_AGENT,
+        referer: core.refererUrl(v),
+        'sec-fetch-dest': 'empty',
+        'sec-fetch-mode': 'cors',
+        'sec-fetch-site': 'same-origin',
+      });
+      let sawRateLimit = false;
+      const ensureBootstrapped = async (v: core.GTrendsInput): Promise<void> => {
+        if (!(await session.needsBootstrap(core.ORIGIN))) return;
+        const timeoutMs = v.timeoutMs ?? DEFAULT_EXPLORE_TIMEOUT_MS;
+        const headers = bootstrapHeaders(v);
+        const head = await session.bootstrap({
+          url: core.bootstrapUrl(v.geo),
+          method: 'HEAD',
+          timeoutMs,
+          signal: this.signal,
+          timeoutSurface: this.timeoutSurface,
+          headers,
+        });
+        const headOk = head.status >= 200 && head.status < 300;
+        if (head.hasCookies || (headOk && !sawRateLimit)) return;
+        const explorePage = await session.bootstrap({
+          url: core.bootstrapExploreUrl(v),
+          method: 'GET',
+          timeoutMs,
+          signal: this.signal,
+          timeoutSurface: this.timeoutSurface,
+          headers,
+        });
+        const exploreOk = explorePage.status >= 200 && explorePage.status < 300;
+        if (!explorePage.hasCookies && !exploreOk) {
+          throw new core.GTrendsError(
+            'TRENDS_PROTOCOL_CHANGED',
+            `Google Trends returned unexpected HTTP ${explorePage.status}; the public endpoint may have changed. Retry later and update gtfa if it persists.`,
+          );
+        }
+      };
+      const rawApiRequest = (url: string, v: core.GTrendsInput): Promise<string> => session.request({
+        url,
+        method: 'GET',
+        timeoutMs: v.timeoutMs ?? DEFAULT_EXPLORE_TIMEOUT_MS,
+        signal: this.signal,
+        timeoutSurface: this.timeoutSurface,
+        headers: apiHeaders(v),
+      });
+      const exploreOnce = async (v: core.GTrendsInput): Promise<core.SelectedWidgets> => {
+        await ensureBootstrapped(v);
+        return core.selectWidgets(core.stripXssi(await rawApiRequest(core.exploreUrl(v), v)), v);
+      };
+      const explore = (v: core.GTrendsInput): Promise<core.SelectedWidgets> => withRetry(
+        async () => {
+          try {
+            return await exploreOnce(v);
+          } catch (error) {
+            if (error instanceof core.GTrendsError && error.code === 'RATE_LIMITED') sawRateLimit = true;
+            throw error;
+          }
+        },
         { maxRetries: i.maxRetries, sleep: this.limiter.sleep, signal: this.signal },
       );
-      const explore = async (v: core.GTrendsInput) => core.selectWidgets(core.stripXssi(await request(core.exploreUrl(v))), v);
-      await request(core.BOOTSTRAP_URL, 'HEAD');
-      const widgets = await explore(i);
-      const widget = async (w: core.Widget, path: core.WidgetPath, parse: (j: unknown) => unknown, req = w.request) => parse(core.stripXssi(await request(core.widgetUrl(path, req, w.token, i))));
+      let widgets = await explore(i);
+      const widget = async <T>(
+        resolveWidget: (current: core.SelectedWidgets) => { w: core.Widget; req?: Record<string, any> },
+        reExplore: () => Promise<core.SelectedWidgets>,
+        path: core.WidgetPath,
+        parse: (j: unknown, w: core.Widget, req: Record<string, any>) => T,
+      ): Promise<T> => {
+        let attempt = 0;
+        return withRetry(
+          async () => {
+            try {
+              if (attempt > 0) widgets = await reExplore();
+              attempt++;
+              const { w, req = w.request } = resolveWidget(widgets);
+              return parse(core.stripXssi(await rawApiRequest(core.widgetUrl(path, req, w.token, i), i)), w, req);
+            } catch (error) {
+              if (error instanceof core.GTrendsError && error.code === 'RATE_LIMITED') sawRateLimit = true;
+              throw error;
+            }
+          },
+          { maxRetries: i.maxRetries, sleep: this.limiter.sleep, signal: this.signal },
+        );
+      };
       let firstFailure: unknown;
       for (const type of i.dataTypes) {
         try {
-          if (type === 'interestOverTime') data[type] = await widget(widgets.timeseries!, 'multiline', j => core.parseTimeline(j, i.queries.length));
-          else if (type.startsWith('interestBy')) {
-            const w = widgets.geoMap!;
-            const req = type === 'interestByCity' ? core.cityRequest(w) : type === 'interestByMetro' ? { ...w.request, resolution: 'DMA', includeLowSearchVolumeGeos: true } : w.request;
-            const value = await widget(w, 'comparedgeo', j => core.parseGeo(j, i.queries.length, req), req) as core.GeoResult<core.GeoRow | core.CityRow>;
+          if (type === 'interestOverTime') {
+            data[type] = await widget(
+              cur => ({ w: cur.timeseries! }),
+              () => exploreOnce(i),
+              'multiline',
+              j => core.parseTimeline(j, i.queries.length),
+            );
+          } else if (type.startsWith('interestBy')) {
+            const value = await widget(
+              cur => {
+                const w = cur.geoMap!;
+                const req = type === 'interestByCity' ? core.cityRequest(w) : type === 'interestByMetro' ? { ...w.request, resolution: 'DMA', includeLowSearchVolumeGeos: true } : w.request;
+                return { w, req };
+              },
+              () => exploreOnce(i),
+              'comparedgeo',
+              (j, _w, req) => core.parseGeo(j, i.queries.length, req) as core.GeoResult<core.GeoRow | core.CityRow>,
+            );
             data[type] = value;
             if (type === 'interestByCity' && !value.rows.length && value.omittedNoDataRows) { data[type] = null; warnings.push(`${type}: no_city_data`); }
           } else {
@@ -65,10 +164,27 @@ export class TrendsClient {
             if (i.queries.length > 1) data[key] = entries;
             for (const [index, query] of i.queries.entries()) {
               try {
-                let w: core.Widget;
-                if (topics) w = i.queries.length > 1 ? (await explore({ ...i, queries: [query], dataTypes: ['relatedTopics'] })).relatedTopics! : widgets.relatedTopics!;
-                else w = widgets.relatedQueries ?? widgets.relatedQueriesByQuery![index];
-                const value = await widget(w, 'relatedsearches', j => topics ? core.parseRelatedTopics(j, w.request.metric) : core.parseRelated(j, w.request.metric));
+                let value: unknown;
+                if (topics && i.queries.length > 1) {
+                  const singleTopicInput: core.GTrendsInput = { ...i, queries: [query], dataTypes: ['relatedTopics'] };
+                  let topicWidget = (await explore(singleTopicInput)).relatedTopics!;
+                  value = await widget(
+                    () => ({ w: topicWidget }),
+                    async () => {
+                      topicWidget = (await exploreOnce(singleTopicInput)).relatedTopics!;
+                      return widgets;
+                    },
+                    'relatedsearches',
+                    (j, w) => core.parseRelatedTopics(j, w.request.metric),
+                  );
+                } else {
+                  value = await widget(
+                    cur => ({ w: topics ? cur.relatedTopics! : (cur.relatedQueries ?? cur.relatedQueriesByQuery![index]) }),
+                    () => exploreOnce(i),
+                    'relatedsearches',
+                    (j, w) => topics ? core.parseRelatedTopics(j, w.request.metric) : core.parseRelated(j, w.request.metric),
+                  );
+                }
                 entries.push({ query, ...(value as object) });
                 if (i.queries.length === 1) data[key] = value;
               } catch (e) {

@@ -173,7 +173,7 @@ describe('dsh query history and dashboard', () => {
     const response = await post(check);
     expect(response.status).toBe(200);
     const { saved } = await response.json();
-    expect(keywords).toEqual(['Beta', 'Alpha', 'kph to mph']);
+    expect(keywords).toEqual(['Beta', 'Alpha', 'word search']);
     expect(saved.result.batchVolume.complete).toBe(true);
     expect(saved.result.batchVolume.series).toHaveLength(2);
     expect(saved.result.batchVolume.series[0].traffic.average).toBeGreaterThan(0);

@@ -21,7 +21,7 @@ describe('on-demand batch calibration', () => {
     const state = await estimateBatch(saved, { geo: 'US' }, 'request', compare, async () => {}, async () => null);
     expect(compare).toHaveBeenCalledTimes(1);
     expect(compare.mock.calls[0]![0]).toHaveLength(5);
-    expect(state.series.every(row => row.traffic.average === 1600)).toBe(true);
+    expect(state.series.every(row => row.traffic.average === 15000)).toBe(true);
     expect(state.series.filter(row => row.via)).toHaveLength(1);
   });
 
@@ -37,10 +37,10 @@ describe('on-demand batch calibration', () => {
       ok: true, series: keywords.map(keyword => scores.find(s => s.keyword === keyword) ?? { keyword, points: points(25) }),
     }), async () => {}, async () => null);
     const weak = dense.series.find(s => s.keyword === 'Two')!;
-    expect(weak.traffic.average).toBe(160);
+    expect(weak.traffic.average).toBe(1500);
     weak.traffic.average = null; weak.points = []; weak.reason = 'samples'; delete weak.anchor;
     recoverComparisonCurves({ ...input, result: { ...input.result, batchVolume: dense } });
-    expect(dense.series.find(s => s.keyword === 'Two')).toMatchObject({ via: 'One', traffic: { average: 160 } });
+    expect(dense.series.find(s => s.keyword === 'Two')).toMatchObject({ via: 'One', traffic: { average: 1500 } });
   });
 
   it('never invents sample evidence on upstream errors and allows manual retry', async () => {
@@ -52,11 +52,11 @@ describe('on-demand batch calibration', () => {
       expect(failed).toMatchObject({ complete: false, error: code, series: [] });
     }
     const recovered = await estimateBatch(one, { geo: 'US' }, 'manual-retry', compare, async () => {}, async () => null);
-    expect(recovered.series[0]?.traffic.average).toBe(1600);
+    expect(recovered.series[0]?.traffic.average).toBe(15000);
     expect(recovered.complete).toBe(true);
   });
 
-  it('uses a hint-guided third round to calibrate million-scale head terms after low anchors are crushed', async () => {
+  it('calibrates million-scale head terms in 2 rounds instead of 3 and small terms in 1 round', async () => {
     const head = {
       record: { terms: ['ChatGPT', 'Claude', 'Gemini'], geo: 'US', time: 'now 7-d' },
       result: {
@@ -69,7 +69,7 @@ describe('on-demand batch calibration', () => {
     } as SavedQuery;
     const volumes: Record<string, number> = {
       ChatGPT: 2_100_000, Claude: 720_000, Gemini: 1_000_000,
-      'kph to mph': 1_600, sudoku: 88_000, instagram: 990_000, gmail: 2_500_000,
+      'kph to mph': 1_600, 'word search': 15_000, sudoku: 88_000, instagram: 990_000, gmail: 2_500_000,
     };
     const compare = vi.fn(async (keywords: string[]) => {
       const peak = Math.max(...keywords.map(k => volumes[k] ?? 1000));
@@ -83,10 +83,25 @@ describe('on-demand batch calibration', () => {
     });
     const state = await estimateBatch(head, { geo: 'US' }, 'head-terms', compare, async () => {}, async () => null);
     expect(state.complete).toBe(true);
-    expect(state.rounds.map(r => r.anchor)).toEqual(['kph to mph', 'sudoku', 'instagram']);
+    expect(state.rounds.map(r => r.anchor)).toEqual(['word search', 'instagram']);
     expect(state.series.find(s => s.keyword === 'ChatGPT')?.traffic.average).toBeGreaterThan(1_500_000);
     expect(state.series.find(s => s.keyword === 'Gemini')?.traffic.average).toBeGreaterThan(700_000);
     expect(state.series.find(s => s.keyword === 'Claude')?.traffic.average).toBeGreaterThan(500_000);
+
+    // Small/mid terms (e.g. 1,500–25,000/day) calibrate in a single round via word search (15,000).
+    const small = {
+      record: { terms: ['Alpha', 'Beta'], geo: 'US', time: 'now 7-d' },
+      result: { series: [{ keyword: 'Alpha', points: points(6) }, { keyword: 'Beta', points: points(100) }] },
+    } as SavedQuery;
+    const smallVolumes: Record<string, number> = { Alpha: 1_500, Beta: 25_000, 'word search': 15_000 };
+    const smallCompare = vi.fn(async (keywords: string[]) => {
+      const peak = Math.max(...keywords.map(k => smallVolumes[k] ?? 1000));
+      return { ok: true, series: keywords.map(keyword => ({ keyword, points: points(Math.round(100 * (smallVolumes[keyword] ?? 1000) / peak)) })) };
+    });
+    const smallState = await estimateBatch(small, { geo: 'US' }, 'small-terms', smallCompare, async () => {}, async () => null);
+    expect(smallState.rounds.map(r => r.anchor)).toEqual(['word search']);
+    expect(smallState.series.find(s => s.keyword === 'Alpha')?.traffic.average).toBe(1500);
+    expect(smallState.series.find(s => s.keyword === 'Beta')?.traffic.average).toBe(25000);
   });
 
   it('re-projects legacy cached batch volumes onto the current display curve including trailing breakout days', async () => {

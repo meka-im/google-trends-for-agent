@@ -349,4 +349,29 @@ describe('dsh plugin execution', () => {
     await expect(register(ctx, config({ egress: 'apify' as never, chartDir: null }))).resolves.toBeUndefined();
     await expect(register(ctx, config({ egress: 'mcp' as never, chartDir: null }))).resolves.toBeUndefined();
   });
+
+  it('uses defaultMaxRetries=2 for dsh local egress so queries recover from transient 429s', async () => {
+    let headCalls = 0;
+    let exploreCalls = 0;
+    const transport: Transport = async req => {
+      const path = new URL(req.url).pathname;
+      if (req.method === 'HEAD') {
+        headCalls += 1;
+        return { status: 200, headers: { 'set-cookie': `NID=dsh_${headCalls}; Path=/` }, body: '' };
+      }
+      if (path.endsWith('/api/explore')) {
+        exploreCalls += 1;
+        if (exploreCalls <= 2) return { status: 429, headers: {}, body: '' };
+        return { status: 200, headers: {}, body: fixture('explore-multi.txt') };
+      }
+      if (path.endsWith('/multiline')) return { status: 200, headers: {}, body: fixture('multiline-multi.txt') };
+      throw new Error(`unexpected ${path}`);
+    };
+    const { ctx, tools } = fakeCtx();
+    await register(ctx, config(), { transport, minIntervalMs: 0 });
+    const result = await tools.get('trends_compare')!.execute({ keywords: ['chatgpt', 'claude'] }, {});
+    expect(result).toMatchObject({ ok: true, status: 'ok' });
+    expect(exploreCalls).toBe(3);
+    expect(headCalls).toBe(3);
+  });
 });

@@ -131,7 +131,7 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
   const nearest = (value: number, pool = candidates) => pool.reduce<typeof candidates[number] | undefined>((best,a) =>
     !best || Math.abs(Math.log(anchorDailySearches(a)!/value)) < Math.abs(Math.log(anchorDailySearches(best)!/value)) ? a : best, undefined);
   const tried = new Set<string>();
-  let anchor = refs.pinned ? pinned : nearest(1600);
+  let anchor = refs.pinned ? pinned : nearest(15_000);
   for (let round = 1; supportsVolumeWindow(filter.time) && batch.length && anchor && round <= 3; round++) {
     tried.add(normalizeTerm(anchor.term));
     const info: BatchRound = { round, anchor: anchor.term, daily: anchorDailySearches(anchor)!, targets: batch.map(t => t.keyword), completed: [...latest.values()].filter(done).length };
@@ -210,8 +210,8 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
     const hints = batch.map(t => latest.get(normalizeTerm(t.keyword))?.anchorTargetDaily).filter((v): v is number => Boolean(v));
     const targetDaily = hints.length ? Math.exp(hints.reduce((sum, v) => sum + Math.log(v), 0) / hints.length) : undefined;
     const untried = candidates.filter(a => !tried.has(normalizeTerm(a.term)));
-    const next = targetDaily ? nearest(targetDaily, untried) : mean(settledBase) < 3 ? nearest(info.daily * 30, untried) : untried[0];
-    if (refs.pinned || !next || (round === 2 && !targetDaily)) break;
+    const next = targetDaily ? nearest(targetDaily, untried) : mean(settledBase) < 3 ? nearest(info.daily * 30, untried) : (nearest(info.daily / 30, untried) ?? untried[0]);
+    if (refs.pinned || !next || (round === 2 && !targetDaily && mean(settledBase) >= 3)) break;
     anchor = next;
   }
   for (const term of terms) if (!state.error && !latest.has(normalizeTerm(term.keyword))) {

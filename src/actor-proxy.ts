@@ -12,6 +12,17 @@ export const ACTOR_PROXY_DEFAULTS = {
   apifyProxyGroups: ['RESIDENTIAL'],
 } as const;
 
+export const STABLE_PROXY_COUNTRIES = ['US', 'GB', 'CA', 'DE', 'FR', 'AU', 'JP', 'IN'] as const;
+const STABLE_PROXY_COUNTRY_SET = new Set<string>(STABLE_PROXY_COUNTRIES);
+
+/** Pick a stable residential proxy country matching `geo` when supported, defaulting to `US`. */
+export function preferredProxyCountry(geo?: string): string {
+  const normalized = (geo ?? '').trim().toUpperCase();
+  if (!normalized || normalized === 'WORLDWIDE') return 'US';
+  const country = normalized.split('-')[0] ?? '';
+  return STABLE_PROXY_COUNTRY_SET.has(country) ? country : 'US';
+}
+
 export type ActorProxyInput = Record<string, unknown>;
 
 /** Use the user's proxy choice when present; otherwise default to global residential rotation. */
@@ -34,12 +45,14 @@ export interface ResolveActorProxyDeps {
   isAtHome: boolean;
   createProxyConfiguration: (input: ActorProxyInput) => Promise<ProxyUrlProvider | undefined>;
   onFallback?: (message: string) => void;
+  geo?: string;
 }
 
 /**
  * Initialize an Apify proxy session with bounded fallback so callers or automated
- * test accounts lacking RESIDENTIAL proxy permissions fall back cleanly instead of
- * failing before querying Google Trends. Explicit custom `proxyUrls` still fail fast.
+ * test accounts lacking country-constrained or RESIDENTIAL proxy permissions fall
+ * back cleanly instead of failing before querying Google Trends. Explicit custom
+ * `proxyUrls` still fail fast.
  */
 export async function resolveActorProxySession(rawInput: unknown, deps: ResolveActorProxyDeps): Promise<ResolvedActorProxy> {
   const proxyInput = actorProxyInput(rawInput);
@@ -60,15 +73,23 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
     return url ? session : null;
   };
 
+  const hasExplicitCountry = typeof proxyInput.apifyProxyCountry === 'string' && proxyInput.apifyProxyCountry.trim().length > 0;
+  const groups = Array.isArray(proxyInput.apifyProxyGroups) ? proxyInput.apifyProxyGroups : undefined;
+  const usesResidentialOrDefault = !groups || groups.length === 0 || groups.includes('RESIDENTIAL');
+  const preferCountry = !hasCustomProxy && !hasExplicitCountry && proxyInput.useApifyProxy !== false && usesResidentialOrDefault;
+  const primaryConfig: ActorProxyInput = preferCountry
+    ? { ...proxyInput, apifyProxyCountry: preferredProxyCountry(deps.geo) }
+    : proxyInput;
+
   let lastError: unknown;
   try {
-    const session = await tryInit(proxyInput);
+    const session = await tryInit(primaryConfig);
     if (session) return { session, mode: 'requested' };
   } catch (error) {
     lastError = error;
   }
 
-  const reason = lastError ? errorLabel(lastError) : 'empty-url';
+  let reason = lastError ? errorLabel(lastError) : 'empty-url';
   if (hasCustomProxy) {
     throw lastError instanceof Error ? lastError : new Error('Custom proxy returned no URL.');
   }
@@ -77,8 +98,22 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
     return { session: null, mode: 'direct-fallback', fallbackReason: reason };
   }
 
+  if (preferCountry) {
+    try {
+      const unconstrained = await tryInit(proxyInput);
+      if (unconstrained) {
+        deps.onFallback?.(`Country-constrained Apify proxy failed (${reason}); falling back to global RESIDENTIAL proxy.`);
+        return { session: unconstrained, mode: 'requested', fallbackReason: reason };
+      }
+    } catch (error) {
+      lastError = error;
+      reason = errorLabel(error);
+    }
+  }
+
   const constrained = (Array.isArray(proxyInput.apifyProxyGroups) && proxyInput.apifyProxyGroups.length > 0)
-    || Boolean(proxyInput.apifyProxyCountry);
+    || Boolean(proxyInput.apifyProxyCountry)
+    || preferCountry;
   if (constrained) {
     try {
       const autoSession = await tryInit({ useApifyProxy: true });
@@ -143,21 +178,23 @@ export function createRotatingTransport(
 ): Transport {
   const makeTransport = options.createTransport ?? (url => createDefaultTransport({ HTTPS_PROXY: url }));
   let current = makeTransport(session.currentUrl ?? '');
-  let rotating: Promise<void> | null = null;
+  let rotating: Promise<boolean> | null = null;
 
-  const rotate = async (reason: 'rate_limited' | 'challenge' | 'network') => {
+  const rotate = async (reason: 'rate_limited' | 'challenge' | 'network'): Promise<boolean> => {
     rotating ??= (async () => {
       try {
         const url = await session.rotate();
         if (url) {
           current = makeTransport(url);
           options.onRotate?.(reason);
+          return true;
         }
       } catch (error) {
         options.onError?.(error);
       }
+      return false;
     })().finally(() => { rotating = null; });
-    await rotating;
+    return rotating;
   };
 
   return async request => {
@@ -171,7 +208,10 @@ export function createRotatingTransport(
       throw error;
     }
     const reason = isRateLimitResponse(response) ? 'rate_limited' : isChallengeResponse(response) ? 'challenge' : null;
-    if (reason) await rotate(reason);
+    if (reason) {
+      const rotated = await rotate(reason);
+      if (rotated) return { ...response, rotated: true };
+    }
     return response;
   };
 }
