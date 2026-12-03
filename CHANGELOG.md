@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.58 — 2026-12-03
+
+### Hybrid Apify Proxy failover, per-request undici rotation, retry budget & partial degradation
+- Switch Apify Actor default proxy back to `{ useApifyProxy: true }` with hybrid datacenter/residential alternating failover (`auto-global -> residential-<preferred> -> auto-<preferred> -> residential-ca -> residential-gb -> residential-global`, inserting `auto-global` rescue for explicit `RESIDENTIAL` callers), immediate `failoverThreshold: 1` tier advancement, per-request IP rotation (`rotatePerRequest: true`), and `isDataEndpointPath` outcome gating so `HEAD`/`explore` 200s never reset consecutive failure counts (`PR #37`, `PR #38`, `PR #39`, `PR #40`, `PR #41`, `src/actor-proxy.ts`, `src/actor.ts`, `.actor/input_schema.json`, `.actor/README.md`).
+- Keep clean `undici` transport (`createDefaultTransport`) with graceful `ProxyAgent.close()` cleanup, set Actor `minIntervalMs: 500` and `rotatedMaxRetries: 12` (preserving `defaultMaxRetries: 0` for `Test connection` and `0..4` public input validation), tighten rotated `RATE_LIMITED` backoff to `min(maxWaitMs, 800, 200 * (attempt + 1))`, and always reset session + re-explore on widget `429`/`401` retries (`PR #37`, `PR #38`, `PR #40`, `src/actor.ts`, `src/client.ts`, `src/transport.ts`).
+- Query `interestOverTime` first in `TrendsClient` and degrade gracefully to `status: 'partial'` when secondary widgets (`interestBy*`, `relatedQueries`, `relatedTopics`, capped at 2 retries) hit HTTP 429 after timeline data succeeds (`PR #37`, `PR #38`, `src/client.ts`).
+
 ## 0.2.57 — 2026-12-03
 
 ### Apify automatic proxy default, hardened cookie/retry transport & docs/security updates
