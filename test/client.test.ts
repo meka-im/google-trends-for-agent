@@ -390,6 +390,74 @@ describe('safe error labels and bounded retries', () => {
     expect(always429).toHaveBeenCalledTimes(1);
   });
 
+  it('uses rotatedMaxRetries for core requests, honors defaultMaxRetries: 0 and explicit maxRetries: 0, and caps optional widgets at 2 retries', async () => {
+    // Core explore/timeline retries > 4 times on rotated 429s when rotatedMaxRetries is set.
+    let attempt = 0;
+    const ok = fixtureTransport();
+    const rotatedThenOk: Transport = async req => {
+      if (++attempt <= 7) return { status: 429, headers: {}, body: '429', rotated: true };
+      return ok.transport(req);
+    };
+    const recovered = await new TrendsClient({
+      transport: rotatedThenOk,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      defaultMaxRetries: 4,
+      rotatedMaxRetries: 12,
+    }).query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
+    expect(recovered.status).toBe('ok');
+    expect(recovered.input?.maxRetries).toBe(4);
+    expect(attempt).toBe(10); // 7 rotated 429s + HEAD + explore + multiline
+
+    // Test connection (defaultMaxRetries: 0) must stay 0 retries even when rotatedMaxRetries is set.
+    const probeTransport = vi.fn<Transport>().mockResolvedValue({ status: 429, headers: {}, body: '429', rotated: true });
+    const probe = await new TrendsClient({
+      transport: probeTransport,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      defaultMaxRetries: 0,
+      rotatedMaxRetries: 12,
+    }).query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
+    expect(probe.error?.code).toBe('RATE_LIMITED');
+    expect(probeTransport).toHaveBeenCalledTimes(1);
+
+    // Explicit raw.maxRetries: 0 overrides rotatedMaxRetries.
+    const explicitZeroTransport = vi.fn<Transport>().mockResolvedValue({ status: 429, headers: {}, body: '429', rotated: true });
+    const explicitZero = await new TrendsClient({
+      transport: explicitZeroTransport,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      defaultMaxRetries: 4,
+      rotatedMaxRetries: 12,
+    }).query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'], maxRetries: 0 });
+    expect(explicitZero.error?.code).toBe('RATE_LIMITED');
+    expect(explicitZeroTransport).toHaveBeenCalledTimes(1);
+
+    // Optional secondary widgets (after interestOverTime succeeds) cap retries at 2 (3 attempts) before degrading to partial.
+    let geoCalls = 0;
+    const partialTransport: Transport = async req => {
+      if (new URL(req.url).pathname.endsWith('/comparedgeo')) {
+        geoCalls += 1;
+        return { status: 429, headers: {}, body: '429', rotated: true };
+      }
+      return ok.transport(req);
+    };
+    const partial = await new TrendsClient({
+      transport: partialTransport,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      defaultMaxRetries: 4,
+      rotatedMaxRetries: 12,
+    }).query({ queries: ['bitcoin'], dataTypes: ['interestOverTime', 'interestBySubregion', 'relatedQueries'] });
+    expect(partial.status).toBe('partial');
+    expect(partial.data.interestOverTime).toBeTruthy();
+    expect(partial.data.interestBySubregion).toBeNull();
+    expect(partial.data.relatedQueries).toBeNull();
+    expect(geoCalls).toBe(3); // initial + 2 retries
+
+    expect(() => new TrendsClient({ rotatedMaxRetries: 16 })).toThrow(RangeError);
+  });
+
   it('re-bootstraps for a fresh NID when explore returns 429 and clears cookies', async () => {
     let headCount = 0;
     let exploreCount = 0;

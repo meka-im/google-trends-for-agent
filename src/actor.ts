@@ -89,8 +89,8 @@ try {
   const snapshotDir = process.env.GTFA_SNAPSHOT_DIR || '/tmp/gtfa/snapshots';
   const chartDir = process.env.GTFA_CHART_DIR || '/tmp/gtfa/charts';
   const relayTransport = proxyTransport ?? scrapingFactory.createTransport('');
-  const minIntervalMs = resolvedProxy.rotateOnBootstrap ? 800 : 1500;
-  const retryOptions = proxyTransport ? { defaultMaxRetries: 4 as const } : {};
+  const minIntervalMs = resolvedProxy.rotateOnBootstrap ? 500 : 1500;
+  const retryOptions = proxyTransport ? { defaultMaxRetries: 4 as const, rotatedMaxRetries: 12 } : {};
   const tools: GtfaTool[] = createTools({
     transport: relayTransport,
     defaultGeo: geo,
