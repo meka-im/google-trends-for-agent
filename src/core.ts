@@ -242,6 +242,18 @@ export function cacheTtlSec(input: GTrendsInput, hasLegitEmpty: boolean, now: Da
 export const ORIGIN = 'https://trends.google.com';
 export const BOOTSTRAP_URL = `${ORIGIN}/trends/?geo=US`;
 
+export function bootstrapUrl(geo?: string): string {
+  const region = geo?.trim().toUpperCase() || 'US';
+  return `${ORIGIN}/trends/?geo=${encodeURIComponent(region)}`;
+}
+
+export function bootstrapExploreUrl(input: Pick<GTrendsInput, 'geo' | 'locale'>): string {
+  const p = new URLSearchParams();
+  p.set('geo', input.geo.trim().toUpperCase() || 'US');
+  p.set('hl', input.locale);
+  return `${ORIGIN}/trends/explore?${p.toString()}`;
+}
+
 export const googleTz = (input: GTrendsInput) => String(-input.timezoneOffsetMinutes || 0);
 export const timeParam = (input: GTrendsInput) => input.timeRange ?? `${input.startDate} ${input.endDate}`;
 

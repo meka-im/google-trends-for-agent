@@ -11,7 +11,7 @@ export function trendsTimeoutMessage(timeoutMs: number, surface: TimeoutSurface 
 }
 
 export interface TransportRequest { url: string; method?: string; body?: string; headers: Record<string, string>; timeoutMs: number; signal?: AbortSignal; timeoutSurface?: TimeoutSurface }
-export interface TransportResponse { status: number; headers: Record<string, string>; body: string }
+export interface TransportResponse { status: number; headers: Record<string, string>; body: string; rotated?: boolean }
 export type Transport = (req: TransportRequest) => Promise<TransportResponse>;
 
 /** Safe error label for logs: a stable code or class name, never the raw message. */
@@ -124,11 +124,21 @@ export function createDefaultTransport(env: NodeJS.ProcessEnv = process.env): Tr
 export const RETRYABLE_ERROR_CODES = ['RATE_LIMITED', 'TRENDS_TIMEOUT', 'TRENDS_TEMPORARILY_UNAVAILABLE', 'NETWORK_ERROR'] as const;
 export interface RetryOptions { maxRetries: number; sleep: (ms: number) => Promise<void>; maxRateLimitWaitMs?: number; signal?: AbortSignal }
 const DEFAULT_MAX_RATE_LIMIT_WAIT_MS = 10_000;
+const DEFAULT_ROTATED_RETRY_MAX_WAIT_MS = 2_000;
+const rotatedErrors = new WeakSet<GTrendsError>();
 
-/** RATE_LIMITED honors Retry-After when it fits the bounded wait; other transient failures retry immediately. */
+function markRotatedError(error: GTrendsError): GTrendsError {
+  rotatedErrors.add(error);
+  return error;
+}
+
+/** RATE_LIMITED honors Retry-After when it fits the bounded wait; rotated proxy IPs use a short bounded wait. */
 export function retryDelayMs(error: GTrendsError, attempt: number, maxWaitMs = DEFAULT_MAX_RATE_LIMIT_WAIT_MS): number | null {
   if (!(RETRYABLE_ERROR_CODES as readonly string[]).includes(error.code)) return null;
   if (error.code !== 'RATE_LIMITED') return 0;
+  if (rotatedErrors.has(error)) {
+    return Math.min(maxWaitMs, DEFAULT_ROTATED_RETRY_MAX_WAIT_MS, 500 * (attempt + 1));
+  }
   const retryAfterMs = error.retryAfterSec !== undefined ? error.retryAfterSec * 1000 : 0;
   if (retryAfterMs > maxWaitMs) return null;
   return Math.min(maxWaitMs, Math.max(1000, retryAfterMs, 1000 * 2 ** attempt));
@@ -193,14 +203,57 @@ export class RateLimiter {
     this.backoffMs = Math.min(60_000, Math.max(1000, this.interval * 2, this.backoffMs * 2, retryAfterMs));
     this.nextAt = Math.max(this.nextAt, this.now() + this.backoffMs);
   }
+  resetBackoff(): void {
+    this.backoffMs = 0;
+    this.nextAt = Math.min(this.nextAt, this.now() + this.interval);
+  }
   recover(): void { this.backoffMs = Math.floor(this.backoffMs / 2); }
 }
 
 export class Session {
   private jar = new CookieJar();
+  private bootstrapped = false;
   upstreamRequests = 0;
   constructor(private transport: Transport, private limiter: RateLimiter) {}
-  async request(req: TransportRequest): Promise<string> {
+
+  async hasCookies(url: string): Promise<boolean> {
+    return (await this.jar.getCookies(url)).length > 0;
+  }
+
+  async needsBootstrap(url: string): Promise<boolean> {
+    if (await this.hasCookies(url)) return false;
+    return !this.bootstrapped;
+  }
+
+  private clearSession(): void {
+    this.jar = new CookieJar();
+    this.bootstrapped = false;
+  }
+
+  private rateLimitDetails(headers: Record<string, string>) {
+    const retry = headers['retry-after'];
+    const delay = retry ? (/^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - this.limiter.now()) : 0;
+    const finiteDelay = Number.isFinite(delay) ? delay : 0;
+    const retryAfterSec = finiteDelay > 0 ? Math.ceil(finiteDelay / 1000) : undefined;
+    return { delay: finiteDelay, retryAfterSec };
+  }
+
+  private throwRateOrBlock(blocked: boolean, res: TransportResponse, headers: Record<string, string>): never {
+    // Clear tainted cookies so a retried request (especially over a rotated proxy IP)
+    // starts with a fresh Google session instead of re-sending a rate-limited NID cookie.
+    this.clearSession();
+    const { delay, retryAfterSec } = this.rateLimitDetails(headers);
+    if (!blocked && res.rotated) this.limiter.resetBackoff();
+    else this.limiter.penalize(delay);
+    const message = blocked
+      ? 'Google Trends returned a challenge (CAPTCHA/unusual traffic) for this IP. Stop and report; retry later, reduce request rate, or set HTTPS_PROXY/HTTP_PROXY to use a different egress.'
+      : `Google Trends rate limit (HTTP 429). ${retryAfterSec !== undefined ? `Wait ${retryAfterSec}s` : 'Wait a few seconds'} before retrying; lower request rate or set HTTPS_PROXY/HTTP_PROXY.`;
+    const error = new GTrendsError(blocked ? 'BLOCKED' : 'RATE_LIMITED', message, retryAfterSec);
+    if (!blocked && res.rotated) markRotatedError(error);
+    throw error;
+  }
+
+  private send(req: TransportRequest): Promise<{ res: TransportResponse; headers: Record<string, string> }> {
     throwIfAborted(req.signal);
     return this.limiter.run(async () => {
       throwIfAborted(req.signal);
@@ -212,6 +265,7 @@ export class Session {
       catch (error) {
         if (req.signal?.aborted) throw abortError(req.signal);
         if (error instanceof GTrendsError) throw error;
+        this.clearSession();
         const timeout = error instanceof Error && /timeout|abort/i.test(error.name);
         const message = timeout
           ? trendsTimeoutMessage(req.timeoutMs, req.timeoutSurface ?? 'cli')
@@ -219,33 +273,59 @@ export class Session {
         throw new GTrendsError(timeout ? 'TRENDS_TIMEOUT' : 'NETWORK_ERROR', message);
       }
       throwIfAborted(req.signal);
-      const headers = Object.fromEntries(Object.entries(res.headers).map(([k,v]) => [k.toLowerCase(),v]));
+      const headers = Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k.toLowerCase(), v]));
       // Split combined headers without splitting an Expires date's comma.
-      for (const cookie of (headers['set-cookie'] ?? '').split(/\n|,(?=\s*[^;,=\s]+\s*=)/)) {
-        if (cookie.trim()) await this.jar.setCookie(cookie.trim(), req.url, { ignoreError: true });
+      for (const setCookie of (headers['set-cookie'] ?? '').split(/\n|,(?=\s*[^;,=\s]+\s*=)/)) {
+        if (setCookie.trim()) await this.jar.setCookie(setCookie.trim(), req.url, { ignoreError: true });
       }
-      const blocked = isChallengeResponse(res);
-      if (blocked || isRateLimitResponse(res)) {
-        // Clear tainted cookies so a retried request (especially over a rotated proxy IP)
-        // starts with a fresh Google session instead of re-sending a rate-limited NID cookie.
-        this.jar = new CookieJar();
-        const retry = headers['retry-after'];
-        const delay = retry ? (/^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - this.limiter.now()) : 0;
-        this.limiter.penalize(Number.isFinite(delay) ? delay : 0);
-        const retryAfterSec = delay > 0 && Number.isFinite(delay) ? Math.ceil(delay / 1000) : undefined;
-        const message = blocked
-          ? 'Google Trends returned a challenge (CAPTCHA/unusual traffic) for this IP. Stop and report; retry later, reduce request rate, or set HTTPS_PROXY/HTTP_PROXY to use a different egress.'
-          : `Google Trends rate limit (HTTP 429). ${retryAfterSec !== undefined ? `Wait ${retryAfterSec}s` : 'Wait a few seconds'} before retrying; lower request rate or set HTTPS_PROXY/HTTP_PROXY.`;
-        throw new GTrendsError(blocked ? 'BLOCKED' : 'RATE_LIMITED', message, retryAfterSec);
-      }
-      if (res.status < 200 || res.status >= 300) {
-        throw new GTrendsError(res.status >= 500 ? 'TRENDS_TEMPORARILY_UNAVAILABLE' : 'TRENDS_PROTOCOL_CHANGED',
-          res.status >= 500
-            ? `Google Trends is temporarily unavailable (HTTP ${res.status}). Retry in a moment; if it persists, check connectivity or set HTTPS_PROXY/HTTP_PROXY.`
-            : `Google Trends returned unexpected HTTP ${res.status}; the public endpoint may have changed. Retry later and update gtfa if it persists.`);
-      }
-      this.limiter.recover();
-      return res.body;
+      return { res, headers };
     }, req.signal);
+  }
+
+  /**
+   * Warm session cookies (e.g. NID) from a Google Trends entry page. Retains any
+   * Set-Cookie minted alongside HTTP 429 so subsequent API calls can proceed, while
+   * still stopping immediately on CAPTCHA challenges or rate limits with no cookies.
+   */
+  async bootstrap(req: TransportRequest): Promise<{ status: number; hasCookies: boolean }> {
+    const { res, headers } = await this.send(req);
+    const blocked = isChallengeResponse(res);
+    if (blocked) this.throwRateOrBlock(true, res, headers);
+    const hasCookies = await this.hasCookies(req.url);
+    if (isRateLimitResponse(res)) {
+      if (hasCookies) {
+        this.bootstrapped = true;
+        return { status: res.status, hasCookies: true };
+      }
+      this.throwRateOrBlock(false, res, headers);
+    }
+    if (res.status < 200 || res.status >= 300) {
+      if (hasCookies) {
+        this.bootstrapped = true;
+        return { status: res.status, hasCookies: true };
+      }
+      if (res.status >= 500) {
+        throw new GTrendsError('TRENDS_TEMPORARILY_UNAVAILABLE',
+          `Google Trends is temporarily unavailable (HTTP ${res.status}). Retry in a moment; if it persists, check connectivity or set HTTPS_PROXY/HTTP_PROXY.`);
+      }
+      return { status: res.status, hasCookies: false };
+    }
+    this.bootstrapped = true;
+    this.limiter.recover();
+    return { status: res.status, hasCookies };
+  }
+
+  async request(req: TransportRequest): Promise<string> {
+    const { res, headers } = await this.send(req);
+    const blocked = isChallengeResponse(res);
+    if (blocked || isRateLimitResponse(res)) this.throwRateOrBlock(blocked, res, headers);
+    if (res.status < 200 || res.status >= 300) {
+      throw new GTrendsError(res.status >= 500 ? 'TRENDS_TEMPORARILY_UNAVAILABLE' : 'TRENDS_PROTOCOL_CHANGED',
+        res.status >= 500
+          ? `Google Trends is temporarily unavailable (HTTP ${res.status}). Retry in a moment; if it persists, check connectivity or set HTTPS_PROXY/HTTP_PROXY.`
+          : `Google Trends returned unexpected HTTP ${res.status}; the public endpoint may have changed. Retry later and update gtfa if it persists.`);
+    }
+    this.limiter.recover();
+    return res.body;
   }
 }

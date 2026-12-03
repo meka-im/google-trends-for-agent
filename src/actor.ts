@@ -38,6 +38,15 @@ try {
   }
   const geoInput = text(input.geo, 'US');
   const geo = geoInput.toUpperCase() === 'WORLDWIDE' ? '' : geoInput;
+  const toolReq = input.toolRequest && typeof input.toolRequest === 'object' && !Array.isArray(input.toolRequest)
+    ? input.toolRequest as { input?: Record<string, unknown>; settings?: Record<string, unknown> }
+    : undefined;
+  const toolReqGeo = toolReq?.input && typeof toolReq.input.geo === 'string'
+    ? toolReq.input.geo
+    : toolReq?.settings && typeof toolReq.settings.defaultGeo === 'string'
+      ? toolReq.settings.defaultGeo
+      : undefined;
+  const proxyGeo = toolReqGeo !== undefined ? toolReqGeo : geo;
   const anchor = text(input.anchor, '');
   const baselines = await loadBaselinesFromEnv();
   let proxyTransport: Transport | undefined;
@@ -45,6 +54,7 @@ try {
     isAtHome: Actor.isAtHome(),
     createProxyConfiguration: cfg => Actor.createProxyConfiguration(cfg as never),
     onFallback: message => console.warn(message),
+    geo: proxyGeo,
   });
   if (resolvedProxy.session) {
     proxyTransport = createRotatingTransport(resolvedProxy.session, {

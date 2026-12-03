@@ -7,8 +7,10 @@ import { createDefaultTransport } from '../src/transport.js';
 import {
   ACTOR_PROXY_DEFAULTS,
   ApifyProxySession,
+  STABLE_PROXY_COUNTRIES,
   actorProxyInput,
   createRotatingTransport,
+  preferredProxyCountry,
   resolveActorProxySession,
 } from '../src/actor-proxy.js';
 
@@ -180,5 +182,104 @@ describe('Actor proxy wiring', () => {
       isAtHome: true,
       createProxyConfiguration: vi.fn(async () => { throw new Error('bad custom proxy'); }),
     })).rejects.toThrow('bad custom proxy');
+  });
+
+  it('prefers a stable residential country matching geo and falls back cleanly before auto proxy', async () => {
+    for (const country of STABLE_PROXY_COUNTRIES) {
+      expect(preferredProxyCountry(country)).toBe(country);
+    }
+    expect(preferredProxyCountry('WORLDWIDE')).toBe('US');
+    expect(preferredProxyCountry('')).toBe('US');
+    expect(preferredProxyCountry('SG')).toBe('US');
+    expect(preferredProxyCountry('gb-eng')).toBe('GB');
+
+    const configs: Record<string, unknown>[] = [];
+    const provider = { newUrl: vi.fn(async (id?: string | number) => `http://proxy.example:8000?session=${id}`) };
+    const matched = await resolveActorProxySession(undefined, {
+      isAtHome: true,
+      geo: 'DE',
+      createProxyConfiguration: vi.fn(async cfg => { configs.push(cfg); return provider; }),
+    });
+    expect(matched.mode).toBe('requested');
+    expect(configs[0]).toEqual({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'DE' });
+
+    // Explicit apifyProxyCountry is preserved untouched.
+    const explicitConfigs: Record<string, unknown>[] = [];
+    await resolveActorProxySession({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'JP' }, {
+      isAtHome: true,
+      geo: 'US',
+      createProxyConfiguration: vi.fn(async cfg => { explicitConfigs.push(cfg); return provider; }),
+    });
+    expect(explicitConfigs[0]).toEqual({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'JP' });
+
+    // Country-constrained RESIDENTIAL failure falls back to unconstrained RESIDENTIAL, then auto proxy.
+    const fallbackSteps: Record<string, unknown>[] = [];
+    const warnings: string[] = [];
+    const resFallback = await resolveActorProxySession({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }, {
+      isAtHome: true,
+      geo: 'IN',
+      onFallback: msg => warnings.push(msg),
+      createProxyConfiguration: vi.fn(async cfg => {
+        fallbackSteps.push(cfg);
+        if (cfg.apifyProxyCountry) throw new Error('country proxy unavailable');
+        return provider;
+      }),
+    });
+    expect(resFallback.mode).toBe('requested');
+    expect(fallbackSteps).toEqual([
+      { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'IN' },
+      { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] },
+    ]);
+    expect(warnings.at(-1)).toContain('global RESIDENTIAL');
+  });
+
+  it('does not penalize a brand-new rotated IP with a 60s wait and resets cookies on 429', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { TrendsClient } = await import('../src/client.js');
+    const { RateLimiter } = await import('../src/transport.js');
+    const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+
+    const provider = {
+      newUrl: vi.fn(async (id?: string | number) => `http://user:secret@proxy.example:8000?session=${id}`),
+    };
+    const proxySession = new ApifyProxySession(provider, counter => `gtfa_${counter}`);
+    await proxySession.rotate();
+
+    const seen: Array<{ proxy: string; path: string; cookie: string | undefined }> = [];
+    const transport = createRotatingTransport(proxySession, {
+      createTransport: proxyUrl => async req => {
+        const path = new URL(req.url).pathname;
+        seen.push({ proxy: proxyUrl, path, cookie: req.headers.cookie });
+        if (proxyUrl.includes('session=gtfa_1')) {
+          if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=nid_ip1; Path=/' }, body: '' };
+          return { status: 429, headers: { 'retry-after': '120' }, body: 'rate limited' };
+        }
+        if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=nid_ip2; Path=/' }, body: '' };
+        if (path.endsWith('/api/explore')) return { status: 200, headers: {}, body: fx('explore-single-world.txt') };
+        if (path.endsWith('/multiline')) return { status: 200, headers: {}, body: fx('multiline-single-custom.txt') };
+        throw new Error(`Unexpected ${req.url}`);
+      },
+    });
+
+    let now = 0;
+    const sleeps: number[] = [];
+    const limiter = new RateLimiter({
+      minIntervalMs: 1000,
+      now: () => now,
+      sleep: async ms => { sleeps.push(ms); now += ms; },
+    });
+    const result = await new TrendsClient({ transport, limiter, defaultMaxRetries: 2 })
+      .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
+
+    expect(result.status).toBe('ok');
+    expect(sleeps.every(ms => ms <= 1500)).toBe(true);
+    expect(sleeps.reduce((a, b) => a + b, 0)).toBeLessThan(5000);
+    expect(seen).toEqual([
+      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_1', path: '/trends/', cookie: undefined },
+      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_1', path: '/trends/api/explore', cookie: 'NID=nid_ip1' },
+      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_2', path: '/trends/', cookie: undefined },
+      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_2', path: '/trends/api/explore', cookie: 'NID=nid_ip2' },
+      { proxy: 'http://user:secret@proxy.example:8000?session=gtfa_2', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_ip2' },
+    ]);
   });
 });

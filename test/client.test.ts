@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi } from 'vitest';
-import { TrendsClient } from '../src/client.js';
+import { CHROME_USER_AGENT, TrendsClient } from '../src/client.js';
 import { GTrendsError } from '../src/core.js';
 import { RateLimiter, Session, createDefaultTransport, errorLabel, type Transport, type TransportRequest } from '../src/transport.js';
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
@@ -32,7 +32,17 @@ describe('offline client sessions', () => {
     expect(result.meta.upstreamRequests).toBe(3);
     expect((result.data.interestOverTime as any).timeline.length).toBeGreaterThan(0);
     expect(f.calls[0].method).toBe('HEAD');
-    expect(f.calls.every(c => c.headers['user-agent'] === 'Mozilla/5.0')).toBe(true);
+    expect(f.calls.every(c => c.headers['user-agent'] === CHROME_USER_AGENT)).toBe(true);
+    expect(f.calls[0].headers).toMatchObject({
+      'sec-fetch-dest': 'document',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-site': 'none',
+    });
+    expect(f.calls[1].headers).toMatchObject({
+      'sec-fetch-dest': 'empty',
+      'sec-fetch-mode': 'cors',
+      'sec-fetch-site': 'same-origin',
+    });
     expect(f.calls[1].headers.cookie).toBe('NID=session');
     expect(f.calls[2].headers.cookie).toBe('NID=session');
     expect(f.calls.every(c => c.timeoutMs === 30000)).toBe(true);
@@ -322,5 +332,137 @@ describe('safe error labels and bounded retries', () => {
     const noRetry = await clientNoOverride.query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'], maxRetries: 0 });
     expect(noRetry.error?.code).toBe('RATE_LIMITED');
     expect(always429).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-bootstraps for a fresh NID when explore returns 429 and clears cookies', async () => {
+    let headCount = 0;
+    let exploreCount = 0;
+    const calls: TransportRequest[] = [];
+    const transport: Transport = async req => {
+      calls.push(req);
+      const path = new URL(req.url).pathname;
+      if (req.method === 'HEAD') {
+        headCount += 1;
+        return response('', 200, { 'set-cookie': `NID=nid_${headCount}; Path=/` });
+      }
+      if (path.endsWith('/api/explore')) {
+        exploreCount += 1;
+        if (exploreCount === 1) return response('', 429);
+        return response(fx('explore-single-world.txt'));
+      }
+      if (path.endsWith('/multiline')) return response(fx('multiline-single-custom.txt'));
+      throw new Error(`Unexpected ${req.url}`);
+    };
+    const r = await new TrendsClient({ transport, minIntervalMs: 0, sleep: async () => {} })
+      .query({ queries: ['bitcoin'], geo: 'GB', dataTypes: ['interestOverTime'] });
+    expect(r.status).toBe('ok');
+    expect(headCount).toBe(2);
+    expect(calls[0].url).toBe('https://trends.google.com/trends/?geo=GB');
+    expect(calls[1].headers.cookie).toBe('NID=nid_1');
+    expect(calls[3].headers.cookie).toBe('NID=nid_2');
+    expect(calls[4].headers.cookie).toBe('NID=nid_2');
+  });
+
+  it('keeps NID set alongside HTTP 429 on bootstrap and falls back to GET /trends/explore when HEAD omits cookies', async () => {
+    const calls: TransportRequest[] = [];
+    const transport: Transport = async req => {
+      calls.push(req);
+      const url = new URL(req.url);
+      if (req.method === 'HEAD') return response('', 429, { 'set-cookie': 'NID=nid_from_429; Path=/' });
+      if (url.pathname.endsWith('/api/explore')) {
+        expect(req.headers.cookie).toBe('NID=nid_from_429');
+        return response(fx('explore-single-world.txt'));
+      }
+      if (url.pathname.endsWith('/multiline')) return response(fx('multiline-single-custom.txt'));
+      throw new Error(`Unexpected ${req.url}`);
+    };
+    const from429 = await new TrendsClient({ transport, minIntervalMs: 0, sleep: async () => { throw new Error('should not sleep'); } })
+      .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'], maxRetries: 0 });
+    expect(from429.status).toBe('ok');
+    expect(calls.map(c => c.method)).toEqual(['HEAD', 'GET', 'GET']);
+
+    // If HEAD returns non-2xx (e.g. 405) without cookies, fall back to GET /trends/explore?geo=...&hl=...
+    const fallbackCalls: TransportRequest[] = [];
+    const fallbackTransport: Transport = async req => {
+      fallbackCalls.push(req);
+      const url = new URL(req.url);
+      if (req.method === 'HEAD') return response('', 405);
+      if (url.pathname === '/trends/explore') {
+        expect(url.searchParams.get('geo')).toBe('DE');
+        expect(url.searchParams.get('hl')).toBe('de');
+        return response('<html></html>', 200, { 'set-cookie': 'NID=nid_fallback; Path=/' });
+      }
+      if (url.pathname.endsWith('/api/explore')) {
+        expect(req.headers.cookie).toBe('NID=nid_fallback');
+        return response(fx('explore-single-world.txt'));
+      }
+      if (url.pathname.endsWith('/multiline')) return response(fx('multiline-single-custom.txt'));
+      throw new Error(`Unexpected ${req.url}`);
+    };
+    const viaFallback = await new TrendsClient({ transport: fallbackTransport, minIntervalMs: 0 })
+      .query({ queries: ['bitcoin'], geo: 'DE', locale: 'de', dataTypes: ['interestOverTime'], maxRetries: 0 });
+    expect(viaFallback.status).toBe('ok');
+    expect(fallbackCalls.map(c => new URL(c.url).pathname)).toEqual([
+      '/trends/',
+      '/trends/explore',
+      '/trends/api/explore',
+      '/trends/api/widgetdata/multiline',
+    ]);
+
+    // Challenge /sorry on bootstrap must still stop with BLOCKED even if Set-Cookie is present.
+    const blocked = await new TrendsClient({
+      transport: async () => response('', 302, { location: 'https://trends.google.com/sorry/index', 'set-cookie': 'NID=tainted; Path=/' }),
+      minIntervalMs: 0,
+    }).query({ queries: ['bitcoin'] });
+    expect(blocked.error?.code).toBe('BLOCKED');
+  });
+
+  it('re-bootstraps and re-explores for a fresh token when widgetdata returns 429, bounded by maxRetries', async () => {
+    let round = 0;
+    const seenTokens: Array<{ path: string; token: string | null; cookie: string | undefined }> = [];
+    const transport: Transport = async req => {
+      const url = new URL(req.url);
+      if (req.method === 'HEAD') {
+        round += 1;
+        return response('', 200, { 'set-cookie': `NID=nid_r${round}; Path=/` });
+      }
+      if (url.pathname.endsWith('/api/explore')) {
+        const doc = JSON.parse(fx('explore-single-world.txt').replace(/^\)\]\}'[,]?\s*/, ''));
+        for (const w of doc.widgets) w.token = `${w.id}_TOKEN_R${round}`;
+        return response(json(doc));
+      }
+      if (url.pathname.includes('/widgetdata/')) {
+        const token = url.searchParams.get('token');
+        seenTokens.push({ path: url.pathname, token, cookie: req.headers.cookie });
+        if (url.pathname.endsWith('/multiline') && token === 'TIMESERIES_TOKEN_R1') {
+          return response('', 429);
+        }
+        if (url.pathname.endsWith('/multiline')) return response(fx('multiline-single-custom.txt'));
+        if (url.pathname.endsWith('/relatedsearches')) return response(fx('relatedsearches-single.txt'));
+      }
+      throw new Error(`Unexpected ${req.url}`);
+    };
+    const r = await new TrendsClient({ transport, minIntervalMs: 0, sleep: async () => {} })
+      .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime', 'relatedQueries'], maxRetries: 1 });
+    expect(r.status).toBe('ok');
+    expect(seenTokens).toEqual([
+      { path: '/trends/api/widgetdata/multiline', token: 'TIMESERIES_TOKEN_R1', cookie: 'NID=nid_r1' },
+      { path: '/trends/api/widgetdata/multiline', token: 'TIMESERIES_TOKEN_R2', cookie: 'NID=nid_r2' },
+      { path: '/trends/api/widgetdata/relatedsearches', token: 'RELATED_QUERIES_TOKEN_R2', cookie: 'NID=nid_r2' },
+    ]);
+
+    // Strictly bounded by maxRetries when widgetdata keeps returning 429.
+    let widgetAttempts = 0;
+    const alwaysWidget429: Transport = async req => {
+      const path = new URL(req.url).pathname;
+      if (req.method === 'HEAD') return response('', 200, { 'set-cookie': 'NID=nid; Path=/' });
+      if (path.endsWith('/api/explore')) return response(fx('explore-single-world.txt'));
+      if (path.endsWith('/multiline')) { widgetAttempts += 1; return response('', 429); }
+      throw new Error(`Unexpected ${req.url}`);
+    };
+    const exhausted = await new TrendsClient({ transport: alwaysWidget429, minIntervalMs: 0, sleep: async () => {} })
+      .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'], maxRetries: 2 });
+    expect(exhausted.error?.code).toBe('RATE_LIMITED');
+    expect(widgetAttempts).toBe(3);
   });
 });

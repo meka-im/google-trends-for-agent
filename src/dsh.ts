@@ -340,6 +340,7 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
   const tools = createTools({
     transport,
     minIntervalMs: overrides.minIntervalMs ?? 1500,
+    defaultMaxRetries: 2,
     settings: () => {
       const s = settings();
       return { defaultGeo: s.geo, anchor: s.anchor, baselines: s.baselines, cache: s.cache, snapshotDir: s.snapshotDir, chartDir: s.chartDir };
