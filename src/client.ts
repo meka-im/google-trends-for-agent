@@ -10,19 +10,31 @@ export interface TrendsResult {
   error?: { code: string; message: string; retryAfterSec?: number };
   meta: { upstreamRequests: number; durationMs: number; warnings: string[] };
 }
-export interface ClientOptions extends RateLimitOptions { transport?: Transport; limiter?: RateLimiter; signal?: AbortSignal; timeoutSurface?: TimeoutSurface; defaultMaxRetries?: 0 | 1 | 2 | 3 | 4 }
+export interface ClientOptions extends RateLimitOptions {
+  transport?: Transport;
+  limiter?: RateLimiter;
+  signal?: AbortSignal;
+  timeoutSurface?: TimeoutSurface;
+  defaultMaxRetries?: 0 | 1 | 2 | 3 | 4;
+  rotatedMaxRetries?: number;
+}
 export class TrendsClient {
   private readonly transport: Transport;
   private readonly limiter: RateLimiter;
   private readonly signal: AbortSignal | undefined;
   private readonly timeoutSurface: TimeoutSurface | undefined;
   private readonly defaultMaxRetries: 0 | 1 | 2 | 3 | 4 | undefined;
+  private readonly rotatedMaxRetries: number | undefined;
   constructor(options: ClientOptions = {}) {
+    if (options.rotatedMaxRetries !== undefined && (!Number.isSafeInteger(options.rotatedMaxRetries) || options.rotatedMaxRetries < 0 || options.rotatedMaxRetries > 15)) {
+      throw new RangeError('rotatedMaxRetries must be an integer between 0 and 15');
+    }
     this.transport = options.transport ?? createDefaultTransport();
     this.limiter = options.limiter ?? new RateLimiter(options);
     this.signal = options.signal;
     this.timeoutSurface = options.timeoutSurface;
     this.defaultMaxRetries = options.defaultMaxRetries;
+    this.rotatedMaxRetries = options.rotatedMaxRetries;
   }
   async query(raw: unknown): Promise<TrendsResult> {
     throwIfAborted(this.signal);
@@ -33,11 +45,18 @@ export class TrendsClient {
     let input: core.GTrendsInput | undefined;
     const meta = () => ({ upstreamRequests: session.upstreamRequests, durationMs: this.limiter.now() - started, warnings });
     try {
-      const effectiveRaw = this.defaultMaxRetries !== undefined && raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).maxRetries === undefined
+      const explicitRawMaxRetries = raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).maxRetries !== undefined;
+      const effectiveRaw = this.defaultMaxRetries !== undefined && raw && typeof raw === 'object' && !Array.isArray(raw) && !explicitRawMaxRetries
         ? { ...(raw as Record<string, unknown>), maxRetries: this.defaultMaxRetries }
         : raw;
       input = core.parseGTrendsInput(effectiveRaw);
       const i = input;
+      const coreMaxRetries = explicitRawMaxRetries
+        ? i.maxRetries
+        : this.defaultMaxRetries === 0
+          ? 0
+          : (this.rotatedMaxRetries ?? i.maxRetries);
+      const optionalMaxRetries = Math.min(coreMaxRetries, 2);
       const bootstrapHeaders = (v: core.GTrendsInput): Record<string, string> => ({
         accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'accept-language': core.acceptLanguage(v.locale),
@@ -100,7 +119,7 @@ export class TrendsClient {
         await ensureBootstrapped(v);
         return core.selectWidgets(core.stripXssi(await rawApiRequest(core.exploreUrl(v), v)), v);
       };
-      const explore = (v: core.GTrendsInput): Promise<core.SelectedWidgets> => withRetry(
+      const explore = (v: core.GTrendsInput, maxRetries = coreMaxRetries): Promise<core.SelectedWidgets> => withRetry(
         async () => {
           try {
             return await exploreOnce(v);
@@ -109,14 +128,15 @@ export class TrendsClient {
             throw error;
           }
         },
-        { maxRetries: i.maxRetries, sleep: this.limiter.sleep, signal: this.signal },
+        { maxRetries, sleep: this.limiter.sleep, signal: this.signal },
       );
-      let widgets = await explore(i);
+      let widgets = await explore(i, coreMaxRetries);
       const widget = async <T>(
         resolveWidget: (current: core.SelectedWidgets) => { w: core.Widget; req?: Record<string, any> },
         reExplore: () => Promise<core.SelectedWidgets>,
         path: core.WidgetPath,
         parse: (j: unknown, w: core.Widget, req: Record<string, any>) => T,
+        maxRetries = coreMaxRetries,
       ): Promise<T> => {
         let attempt = 0;
         return withRetry(
@@ -137,16 +157,20 @@ export class TrendsClient {
               throw error;
             }
           },
-          { maxRetries: i.maxRetries, sleep: this.limiter.sleep, signal: this.signal },
+          { maxRetries, sleep: this.limiter.sleep, signal: this.signal },
         );
       };
       let firstFailure: unknown;
       let rateLimitedOptional = false;
       // Fetch interestOverTime first so primary timeline data is preserved if optional widgets hit 429.
-      const orderedTypes = i.dataTypes.includes('interestOverTime')
+      const hasTimeline = i.dataTypes.includes('interestOverTime');
+      const orderedTypes = hasTimeline
         ? (['interestOverTime', ...i.dataTypes.filter(t => t !== 'interestOverTime')] as core.GTrendsDataType[])
         : i.dataTypes;
-      for (const type of orderedTypes) {
+      for (const [typeIndex, type] of orderedTypes.entries()) {
+        const typeMaxRetries = (type === 'interestOverTime' || (!hasTimeline && typeIndex === 0))
+          ? coreMaxRetries
+          : optionalMaxRetries;
         if (rateLimitedOptional && type !== 'interestOverTime') {
           const key = (type === 'relatedTopics' || type === 'relatedQueries') && i.queries.length > 1 ? `${type}ByQuery` : type;
           data[key] = key === type ? null : i.queries.map(query => ({ query, top: null, rising: null }));
@@ -160,6 +184,7 @@ export class TrendsClient {
               () => exploreOnce(i),
               'multiline',
               j => core.parseTimeline(j, i.queries.length),
+              typeMaxRetries,
             );
           } else if (type.startsWith('interestBy')) {
             const value = await widget(
@@ -171,6 +196,7 @@ export class TrendsClient {
               () => exploreOnce(i),
               'comparedgeo',
               (j, _w, req) => core.parseGeo(j, i.queries.length, req) as core.GeoResult<core.GeoRow | core.CityRow>,
+              typeMaxRetries,
             );
             data[type] = value;
             if (type === 'interestByCity' && !value.rows.length && value.omittedNoDataRows) { data[type] = null; warnings.push(`${type}: no_city_data`); }
@@ -184,7 +210,7 @@ export class TrendsClient {
                 let value: unknown;
                 if (topics && i.queries.length > 1) {
                   const singleTopicInput: core.GTrendsInput = { ...i, queries: [query], dataTypes: ['relatedTopics'] };
-                  let topicWidget = (await explore(singleTopicInput)).relatedTopics!;
+                  let topicWidget = (await explore(singleTopicInput, typeMaxRetries)).relatedTopics!;
                   value = await widget(
                     () => ({ w: topicWidget }),
                     async () => {
@@ -193,6 +219,7 @@ export class TrendsClient {
                     },
                     'relatedsearches',
                     (j, w) => core.parseRelatedTopics(j, w.request.metric),
+                    typeMaxRetries,
                   );
                 } else {
                   value = await widget(
@@ -200,6 +227,7 @@ export class TrendsClient {
                     () => exploreOnce(i),
                     'relatedsearches',
                     (j, w) => topics ? core.parseRelatedTopics(j, w.request.metric) : core.parseRelated(j, w.request.metric),
+                    typeMaxRetries,
                   );
                 }
                 entries.push({ query, ...(value as object) });

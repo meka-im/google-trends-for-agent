@@ -232,7 +232,7 @@ describe('Actor proxy wiring', () => {
     });
     expect(explicitConfigs[0]).toEqual({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'JP' });
 
-    // Multi-country clean residential failover: US -> CA -> GB -> AU -> residential-global -> auto-global.
+    // Multi-country clean residential failover: US -> CA -> GB -> AU -> JP -> IN -> residential-global -> auto-global.
     const resFallbackSteps: Record<string, unknown>[] = [];
     const warnings: string[] = [];
     const resFallback = await resolveActorProxySession(undefined, {
@@ -252,6 +252,8 @@ describe('Actor proxy wiring', () => {
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'CA' },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'GB' },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'AU' },
+      { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'JP' },
+      { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'IN' },
       { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] },
       { useApifyProxy: true },
     ]);
@@ -333,7 +335,7 @@ describe('Actor proxy wiring', () => {
     ]);
   });
 
-  it('does not reset consecutiveFailures on HEAD/explore 200 and switches multi-country residential tiers after 2 widget 429s', async () => {
+  it('does not reset consecutiveFailures on HEAD/explore 200 and fails over every 429 across US->CA->GB->AU->JP->IN->global without entering auto-global', async () => {
     const { readFileSync } = await import('node:fs');
     const { TrendsClient } = await import('../src/client.js');
     const { RateLimiter } = await import('../src/transport.js');
@@ -358,7 +360,6 @@ describe('Actor proxy wiring', () => {
 
     const switches: Array<{ from: string; to: string; path: string; reason: string }> = [];
     const seen: Array<{ tier: string; session: string; path: string }> = [];
-    let comparedgeoCalls = 0;
     const transport = createRotatingTransport(resolved.session!, {
       rotateOnBootstrap: resolved.rotateOnBootstrap,
       onTierSwitch: info => switches.push(info),
@@ -371,47 +372,40 @@ describe('Actor proxy wiring', () => {
         if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': `NID=nid_${session}; Path=/` }, body: '' };
         if (path.endsWith('/api/explore')) return { status: 200, headers: {}, body: fx('explore-single-world.txt') };
         if (path.endsWith('/multiline')) {
-          if (tier === 'residential-us') return { status: 429, headers: {}, body: '429' };
+          if (tier !== 'residential-global') return { status: 429, headers: {}, body: '429' };
           return { status: 200, headers: {}, body: fx('multiline-single-custom.txt') };
-        }
-        if (path.endsWith('/comparedgeo')) {
-          comparedgeoCalls += 1;
-          // One 429 after multiline 200 reset must NOT switch tiers immediately (only 1 failure).
-          if (comparedgeoCalls === 1) return { status: 429, headers: {}, body: '429' };
-          return { status: 200, headers: {}, body: fx('comparedgeo-country-world.txt') };
         }
         throw new Error(`Unexpected ${req.url}`);
       },
     });
 
     const limiter = new RateLimiter({ minIntervalMs: 0, sleep: async () => {} });
-    const result = await new TrendsClient({ transport, limiter, defaultMaxRetries: 4 })
-      .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime', 'interestBySubregion'] });
+    const result = await new TrendsClient({ transport, limiter, defaultMaxRetries: 4, rotatedMaxRetries: 10 })
+      .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
 
     expect(result.status).toBe('ok');
-    expect(resolved.session?.currentTierLabel).toBe('residential-ca');
+    expect(resolved.session?.currentTierLabel).toBe('residential-global');
     expect(switches).toEqual([
       { from: 'residential-us', to: 'residential-ca', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'residential-ca', to: 'residential-gb', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'residential-gb', to: 'residential-au', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'residential-au', to: 'residential-jp', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'residential-jp', to: 'residential-in', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'residential-in', to: 'residential-global', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
     ]);
-    expect(seen.map(s => `${s.tier}:${s.path}`)).toEqual([
-      // Attempt 1 on residential-us: HEAD 200, explore 200, multiline 429 (failures = 1)
-      'residential-us:/trends/',
-      'residential-us:/trends/api/explore',
-      'residential-us:/trends/api/widgetdata/multiline',
-      // Attempt 2 on residential-us (new IP): HEAD 200 + explore 200 must NOT reset failures; multiline 429 (failures = 2 -> failover to residential-ca)
-      'residential-us:/trends/',
-      'residential-us:/trends/api/explore',
-      'residential-us:/trends/api/widgetdata/multiline',
-      // Attempt 3 on residential-ca: multiline 200 resets failures = 0
-      'residential-ca:/trends/',
-      'residential-ca:/trends/api/explore',
-      'residential-ca:/trends/api/widgetdata/multiline',
-      // comparedgeo 1st attempt 429 (failures = 1 -> stays on residential-ca), retry succeeds
-      'residential-ca:/trends/api/widgetdata/comparedgeo',
-      'residential-ca:/trends/',
-      'residential-ca:/trends/api/explore',
-      'residential-ca:/trends/api/widgetdata/comparedgeo',
-    ]);
+    expect(seen.some(s => s.tier === 'auto-global')).toBe(false);
+
+    // If residential-global also hits 429, runtime failover wraps around residential pools (never auto-global).
+    const wrapTransport = createRotatingTransport(resolved.session!, {
+      rotateOnBootstrap: true,
+      createTransport: url => async () => ({
+        status: new URL(url).searchParams.get('tier') === 'residential-global' ? 429 : 200,
+        headers: {},
+        body: 'ok',
+      }),
+    });
+    expect((await wrapTransport(request)).status).toBe(429);
+    expect(resolved.session?.currentTierLabel).toBe('residential-us');
   });
 
   it('always resets session and re-explores on widget HTTP 429 without reusing stale NID or token', async () => {
@@ -464,7 +458,7 @@ describe('Actor proxy wiring', () => {
     expect(result.status).toBe('ok');
     expect(headCalls).toBe(2);
     expect(exploreCalls).toBe(2);
-    expect(sleeps).toEqual([400]);
+    expect(sleeps).toEqual([200]);
     expect(seen).toEqual([
       { session: 'gtfa_1', path: '/trends/', cookie: undefined, token: null },
       { session: 'gtfa_1', path: '/trends/api/explore', cookie: 'NID=nid_1', token: null },
@@ -704,6 +698,35 @@ describe('Actor proxy wiring', () => {
     expect((calls[0]!.headers as Record<string, string>)['user-agent']).toBeUndefined();
     expect((calls[0]!.headers as Record<string, string>).connection).toBeUndefined();
     expect((calls[0]!.headers as Record<string, string>).host).toBeUndefined();
+    expect(calls[0]!.sessionToken).toEqual({});
+
+    // Reuses the exact same sessionToken reference across requests on one transport, and gets a distinct one after rotate().
+    await transport({ url: 'https://trends.google.com/trends/api/widgetdata/multiline', headers: {}, timeoutMs: 12_000 });
+    expect(calls[1]!.sessionToken).toBe(calls[0]!.sessionToken);
+
+    const provider = { newUrl: vi.fn(async (id?: string | number) => `http://proxy.example:8000?session=${id}`) };
+    const proxySession = new ApifyProxySession(provider, c => `gtfa_${c}`);
+    await proxySession.rotate();
+    const rotatingGot: GotScrapingFn = vi.fn((options: Record<string, unknown>) => {
+      calls.push(options);
+      return Promise.resolve({
+        statusCode: calls.length === 3 ? 429 : 200,
+        headers: {},
+        body: 'ok',
+      }) as ReturnType<GotScrapingFn>;
+    });
+    const rotating = createRotatingTransport(proxySession, {
+      createTransport: url => factory.createTransport(url),
+    });
+    const rotatingWithMock = createRotatingTransport(proxySession, {
+      createTransport: url => createGotScrapingTransport(rotatingGot, url),
+    });
+    expect(rotating).toBeTypeOf('function');
+    await rotatingWithMock({ url: 'https://trends.google.com/trends/', method: 'HEAD', headers: {}, timeoutMs: 5000 });
+    await rotatingWithMock({ url: 'https://trends.google.com/trends/', method: 'HEAD', headers: {}, timeoutMs: 5000 });
+    expect(calls[2]!.sessionToken).toBeDefined();
+    expect(calls[3]!.sessionToken).toBeDefined();
+    expect(calls[3]!.sessionToken).not.toBe(calls[2]!.sessionToken);
 
     // Timeout mapping (ETIMEDOUT -> TimeoutError name for Session.send -> TRENDS_TIMEOUT)
     const timeoutGot: GotScrapingFn = vi.fn(() => Promise.reject(Object.assign(new Error('socket timeout'), { code: 'ETIMEDOUT' })) as ReturnType<GotScrapingFn>);

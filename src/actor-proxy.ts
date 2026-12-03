@@ -17,7 +17,7 @@ export const ACTOR_PROXY_DEFAULTS = {
 
 export const STABLE_PROXY_COUNTRIES = ['US', 'GB', 'CA', 'DE', 'FR', 'AU', 'JP', 'IN'] as const;
 const STABLE_PROXY_COUNTRY_SET = new Set<string>(STABLE_PROXY_COUNTRIES);
-const CLEAN_RESIDENTIAL_FALLBACK_COUNTRIES = ['US', 'CA', 'GB', 'AU'] as const;
+const CLEAN_RESIDENTIAL_FALLBACK_COUNTRIES = ['US', 'CA', 'GB', 'AU', 'JP', 'IN'] as const;
 
 /** Pick a stable proxy country matching `geo` when supported, defaulting to `US`. */
 export function preferredProxyCountry(geo?: string): string {
@@ -167,19 +167,23 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
     throw lastError instanceof Error ? lastError : new Error('Custom proxy returned no URL.');
   }
 
-  const tiers = buildApifyProxyTiers(proxyInput, deps.geo);
+  const startupTiers = buildApifyProxyTiers(proxyInput, deps.geo);
   let lastError: unknown;
   let firstFailureReason: string | undefined;
 
-  for (const [index, tier] of tiers.entries()) {
+  for (const [index, tier] of startupTiers.entries()) {
     try {
       const provider = await deps.createProxyConfiguration(tier.config);
       if (!provider) continue;
+      const runtimeTiers = tier.isFallbackAuto
+        ? startupTiers
+        : startupTiers.filter(candidate => !candidate.isFallbackAuto);
+      const runtimeInitialIndex = Math.max(0, runtimeTiers.indexOf(tier));
       const session = new ApifyProxySession(provider, undefined, {
-        tiers,
-        initialTierIndex: index,
+        tiers: runtimeTiers,
+        initialTierIndex: runtimeInitialIndex,
         createProvider: deps.createProxyConfiguration,
-        failoverThreshold: 2,
+        failoverThreshold: 1,
       });
       const url = await session.rotate();
       if (!url) continue;
@@ -387,6 +391,8 @@ function normalizeGotResponseHeaders(headers: Record<string, string | string[] |
  */
 export function createGotScrapingTransport(gotScraping: GotScrapingFn, proxyUrl = ''): Transport {
   const cleanProxy = proxyUrl.trim();
+  // One sessionToken object per transport keeps TLS/HTTP2/header profile consistent across HEAD -> explore -> widgets.
+  const sessionToken = {};
   return async req => {
     if (req.signal?.aborted) throw abortError(req.signal);
     const promise = gotScraping({
@@ -394,6 +400,7 @@ export function createGotScrapingTransport(gotScraping: GotScrapingFn, proxyUrl 
       method: req.method ?? 'GET',
       ...(req.body !== undefined ? { body: req.body } : {}),
       ...(cleanProxy ? { proxyUrl: cleanProxy } : {}),
+      sessionToken,
       http2: true,
       followRedirect: false,
       throwHttpErrors: false,
