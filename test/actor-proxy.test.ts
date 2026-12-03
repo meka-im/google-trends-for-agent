@@ -440,7 +440,7 @@ describe('Actor proxy wiring', () => {
     expect(resSwitches).toEqual(['residential-ca', 'auto-global']);
   });
 
-  it('reuses NID + token on first 3 rotated widget 429 retries, then resets and re-explores on Retry #4', async () => {
+  it('reuses NID + token once on rotated widget 429, refreshes every 2 retries (attempt = 2, 4, ...), and caps rotated backoff at 1500ms', async () => {
     const { readFileSync } = await import('node:fs');
     const { TrendsClient } = await import('../src/client.js');
     const { RateLimiter } = await import('../src/transport.js');
@@ -472,8 +472,8 @@ describe('Actor proxy wiring', () => {
           return { status: 200, headers: {}, body: ")]}'\n" + JSON.stringify(doc) };
         }
         if (url.pathname.endsWith('/multiline')) {
-          // Initial + 3 fast retries return 429; Retry #4 (after re-explore) succeeds.
-          if (seen.filter(s => s.path.endsWith('/multiline')).length <= 4) {
+          // Initial + 6 retries fail 429; Retry #6 (attempt = 6, after 3rd re-explore) succeeds.
+          if (seen.filter(s => s.path.endsWith('/multiline')).length <= 6) {
             return { status: 429, headers: { 'retry-after': '120' }, body: 'rate limited' };
           }
           return { status: 200, headers: {}, body: fx('multiline-single-custom.txt') };
@@ -489,21 +489,31 @@ describe('Actor proxy wiring', () => {
       .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
 
     expect(result.status).toBe('ok');
-    expect(headCalls).toBe(2);
-    expect(exploreCalls).toBe(2);
-    expect(sleeps).toEqual([200, 400, 600, 800]);
+    expect(headCalls).toBe(4);
+    expect(exploreCalls).toBe(4);
+    expect(sleeps).toEqual([300, 600, 900, 1200, 1500, 1500]);
     expect(seen).toEqual([
       { session: 'gtfa_1', path: '/trends/', cookie: undefined, token: null },
       { session: 'gtfa_2', path: '/trends/api/explore', cookie: 'NID=nid_1', token: null },
       { session: 'gtfa_3', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
-      // Retries #1..#3 reuse NID=nid_1 + TIMESERIES_TOK_1 directly on fresh IPs (1 request each)
+      // Retry #1 (attempt = 1): reuses NID=nid_1 + TIMESERIES_TOK_1 directly
       { session: 'gtfa_4', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
-      { session: 'gtfa_5', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
-      { session: 'gtfa_6', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
-      // Retry #4 resets session, re-bootstraps NID=nid_2 + TIMESERIES_TOK_2, and succeeds
-      { session: 'gtfa_7', path: '/trends/', cookie: undefined, token: null },
-      { session: 'gtfa_8', path: '/trends/api/explore', cookie: 'NID=nid_2', token: null },
-      { session: 'gtfa_9', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_2', token: 'TIMESERIES_TOK_2' },
+      // Retry #2 (attempt = 2): refreshes NID=nid_2 + TIMESERIES_TOK_2
+      { session: 'gtfa_5', path: '/trends/', cookie: undefined, token: null },
+      { session: 'gtfa_6', path: '/trends/api/explore', cookie: 'NID=nid_2', token: null },
+      { session: 'gtfa_7', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_2', token: 'TIMESERIES_TOK_2' },
+      // Retry #3 (attempt = 3): reuses NID=nid_2 + TIMESERIES_TOK_2 directly
+      { session: 'gtfa_8', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_2', token: 'TIMESERIES_TOK_2' },
+      // Retry #4 (attempt = 4): refreshes NID=nid_3 + TIMESERIES_TOK_3
+      { session: 'gtfa_9', path: '/trends/', cookie: undefined, token: null },
+      { session: 'gtfa_10', path: '/trends/api/explore', cookie: 'NID=nid_3', token: null },
+      { session: 'gtfa_11', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_3', token: 'TIMESERIES_TOK_3' },
+      // Retry #5 (attempt = 5): reuses NID=nid_3 + TIMESERIES_TOK_3 directly
+      { session: 'gtfa_12', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_3', token: 'TIMESERIES_TOK_3' },
+      // Retry #6 (attempt = 6): refreshes NID=nid_4 + TIMESERIES_TOK_4 and succeeds
+      { session: 'gtfa_13', path: '/trends/', cookie: undefined, token: null },
+      { session: 'gtfa_14', path: '/trends/api/explore', cookie: 'NID=nid_4', token: null },
+      { session: 'gtfa_15', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_4', token: 'TIMESERIES_TOK_4' },
     ]);
   });
 
