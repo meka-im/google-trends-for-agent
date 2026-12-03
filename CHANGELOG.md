@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.57 — 2026-12-03
+
+### Apify automatic proxy default, hardened cookie/retry transport & docs/security updates
+- Switch Apify Actor default proxy to automatic (`{ useApifyProxy: true }`), rotate IP per request (`rotatePerRequest`), close previous `ProxyAgent` sessions cleanly (`ProxyAgent.close()`), and add 2-failure runtime multi-tier proxy failover including fallback to `auto-global` for legacy `RESIDENTIAL` callers (`PR #35`, `src/actor-proxy.ts`, `src/actor.ts`, `.actor/input_schema.json`).
+- Harden cookie bootstrap to retain `NID` minted alongside HTTP 429 (while still stopping immediately on `/sorry` CAPTCHA), send Chrome 131 `User-Agent` and `sec-fetch-*` headers, reuse valid `NID + token` on rotated widget 429 Retry #1/#3, recover from retryable widget HTTP `401`, fix `word search` batch calibration starting anchor, and set `dsh` `defaultMaxRetries: 2` while keeping `Test connection` at `0` (`PR #34`, `PR #35`, `src/transport.ts`, `src/client.ts`, `src/dashboard-batch.ts`, `src/dsh.ts`).
+- Add Japanese translation of the README (`README.ja.md`), link it in language switchers and package `files`, and update `ws` in `package-lock.json` for advisory `GHSA-37g9-w4hg-h9qr` (`PR #31`, `PR #32`, `PR #33`).
+
 ## 0.2.56 — 2026-12-01
 
 ### Re-project cached batch volume curves & honor Reuse saved result on estimation
