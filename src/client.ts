@@ -149,7 +149,7 @@ export class TrendsClient {
                   || !isRotatedError(lastError)
                   || !(lastError instanceof core.GTrendsError)
                   || lastError.code !== 'RATE_LIMITED'
-                  || attempt % 4 === 0;
+                  || attempt % 2 === 0;
                 if (shouldReExplore) {
                   lastFailureFromWidget = false;
                   session.reset();

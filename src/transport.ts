@@ -131,7 +131,7 @@ export function createDefaultTransport(env: NodeJS.ProcessEnv = process.env): Tr
 export const RETRYABLE_ERROR_CODES = ['RATE_LIMITED', 'TRENDS_TIMEOUT', 'TRENDS_TEMPORARILY_UNAVAILABLE', 'NETWORK_ERROR'] as const;
 export interface RetryOptions { maxRetries: number; sleep: (ms: number) => Promise<void>; maxRateLimitWaitMs?: number; signal?: AbortSignal }
 const DEFAULT_MAX_RATE_LIMIT_WAIT_MS = 10_000;
-const DEFAULT_ROTATED_RETRY_MAX_WAIT_MS = 800;
+const DEFAULT_ROTATED_RETRY_MAX_WAIT_MS = 1_500;
 const rotatedErrors = new WeakSet<GTrendsError>();
 
 function markRotatedError(error: GTrendsError): GTrendsError {
@@ -148,7 +148,7 @@ export function retryDelayMs(error: GTrendsError, attempt: number, maxWaitMs = D
   if (!(RETRYABLE_ERROR_CODES as readonly string[]).includes(error.code)) return null;
   if (error.code !== 'RATE_LIMITED') return 0;
   if (rotatedErrors.has(error)) {
-    return Math.min(maxWaitMs, DEFAULT_ROTATED_RETRY_MAX_WAIT_MS, 200 * (attempt + 1));
+    return Math.min(maxWaitMs, DEFAULT_ROTATED_RETRY_MAX_WAIT_MS, 300 * (attempt + 1));
   }
   const retryAfterMs = error.retryAfterSec !== undefined ? error.retryAfterSec * 1000 : 0;
   if (retryAfterMs > maxWaitMs) return null;

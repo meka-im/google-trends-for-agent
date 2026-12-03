@@ -589,7 +589,7 @@ describe('safe error labels and bounded retries', () => {
     expect(exhausted.error?.code).toBe('RATE_LIMITED');
     expect(widgetAttempts).toBe(3);
 
-    // Rotated widget 429 reuses NID + token on retries 1..3, re-explores on retry 4, and immediately re-explores on 401.
+    // Rotated widget 429 reuses NID + token once (attempt = 1, 3), refreshes every 2 retries (attempt = 2, 4), and immediately re-explores on 401.
     let rotatedRound = 0;
     const rotatedTrace: Array<{ path: string; cookie: string | undefined; token: string | null }> = [];
     const rotatedWidgetTransport: Transport = async req => {
@@ -613,28 +613,37 @@ describe('safe error labels and bounded retries', () => {
       }
       throw new Error(`Unexpected ${req.url}`);
     };
+    let rotNow = 0;
+    const rotSleeps: number[] = [];
     const fastReuse = await new TrendsClient({
       transport: rotatedWidgetTransport,
       minIntervalMs: 0,
-      sleep: async () => {},
+      now: () => rotNow,
+      sleep: async ms => { rotSleeps.push(ms); rotNow += ms; },
       defaultMaxRetries: 4,
       rotatedMaxRetries: 15,
     }).query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
     expect(fastReuse.status).toBe('ok');
+    expect(rotSleeps).toEqual([300, 600, 900, 1200]);
     expect(rotatedTrace).toEqual([
       { path: '/trends/', cookie: undefined, token: null },
       { path: '/trends/api/explore', cookie: 'NID=nid_rot_1', token: null },
       { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_1', token: 'TIMESERIES_R1' },
+      // Retry #1 (attempt = 1): reuses NID=nid_rot_1 + TIMESERIES_R1
       { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_1', token: 'TIMESERIES_R1' },
-      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_1', token: 'TIMESERIES_R1' },
-      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_1', token: 'TIMESERIES_R1' },
-      // Retry #4 re-explores -> gets 401 -> Retry #5 immediately re-explores again -> succeeds
+      // Retry #2 (attempt = 2): refreshes NID=nid_rot_2 + TIMESERIES_R2
       { path: '/trends/', cookie: undefined, token: null },
       { path: '/trends/api/explore', cookie: 'NID=nid_rot_2', token: null },
       { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_2', token: 'TIMESERIES_R2' },
+      // Retry #3 (attempt = 3): reuses NID=nid_rot_2 + TIMESERIES_R2
+      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_2', token: 'TIMESERIES_R2' },
+      // Retry #4 (attempt = 4): refreshes NID=nid_rot_3 + TIMESERIES_R3 -> gets 401 -> Retry #5 immediately re-explores -> succeeds
       { path: '/trends/', cookie: undefined, token: null },
       { path: '/trends/api/explore', cookie: 'NID=nid_rot_3', token: null },
       { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_3', token: 'TIMESERIES_R3' },
+      { path: '/trends/', cookie: undefined, token: null },
+      { path: '/trends/api/explore', cookie: 'NID=nid_rot_4', token: null },
+      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_4', token: 'TIMESERIES_R4' },
     ]);
   });
 });
