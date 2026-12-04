@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { parseGTrendsInput, publicInput, canonicalJson, cacheKey, cacheTtlSec, EMPTY_TTL_CAP_SEC, exploreUrl, widgetUrl, refererUrl, acceptLanguage, googleTz, BOOTSTRAP_URL, stripXssi, selectWidgets, cityRequest, parseTimeline, parseGeo, parseRelated, parseRelatedTopics, safeRelatedLink, ProtocolMismatch, GTrendsError, TIME_RANGES } from '../src/core.js';
+import { parseGTrendsInput, publicInput, canonicalJson, cacheKey, cacheTtlSec, EMPTY_TTL_CAP_SEC, ORIGIN, TRENDS_ORIGINS, resolveTrendsOrigin, bootstrapUrl, bootstrapExploreUrl, exploreUrl, widgetUrl, refererUrl, acceptLanguage, googleTz, BOOTSTRAP_URL, stripXssi, selectWidgets, cityRequest, parseTimeline, parseGeo, parseRelated, parseRelatedTopics, safeRelatedLink, ProtocolMismatch, GTrendsError, TIME_RANGES } from '../src/core.js';
 const FIX = new URL('./fixtures/', import.meta.url);
 const fx = (name: string) => readFileSync(new URL(name, FIX), 'utf8');
 const NOW = new Date('2026-09-19T12:00:00Z');
@@ -382,6 +382,42 @@ describe('parseRelated', () => {
     expect(parseRelated(stripXssi(fx('relatedsearches-empty.txt')), ['TOP', 'RISING'])).toEqual({ top: [], rising: [] });
     expect(() => parseRelated({ default: { rankedList: [{ rankedKeyword: [] }] } }, ['TOP', 'RISING'])).toThrow(ProtocolMismatch);
     expect(() => parseRelated({ default: { rankedList: [{ rankedKeyword: [{ query: 1 }] }, { rankedKeyword: [] }] } }, ['TOP', 'RISING'])).toThrow(ProtocolMismatch);
+  });
+});
+
+describe('TRENDS_ORIGINS and safeRelatedLink', () => {
+  it('resolves whitelisted origins and rejects untrusted origins', () => {
+    expect(TRENDS_ORIGINS).toHaveLength(13);
+    expect(TRENDS_ORIGINS[0]).toBe(ORIGIN);
+    expect(resolveTrendsOrigin()).toBe(ORIGIN);
+    expect(resolveTrendsOrigin('https://trends.google.co.uk')).toBe('https://trends.google.co.uk');
+    for (const bad of ['', 'http://trends.google.com', 'https://trends.google.com/', 'https://evil.example', 'https://trends.google.com.evil.example']) {
+      expect(() => resolveTrendsOrigin(bad)).toThrow(RangeError);
+    }
+    const i = input({ queries: ['coffee'], geo: 'GB', locale: 'en-GB' });
+    const uk = 'https://trends.google.co.uk';
+    expect(bootstrapUrl('GB', uk)).toBe('https://trends.google.co.uk/trends/?geo=GB');
+    expect(bootstrapExploreUrl(i, uk)).toBe('https://trends.google.co.uk/trends/explore?geo=GB&hl=en-GB');
+    expect(exploreUrl(i, uk)).toMatch(/^https:\/\/trends\.google\.co\.uk\/trends\/api\/explore\?/);
+    expect(widgetUrl('multiline', { x: 1 }, 'tok', i, uk)).toMatch(/^https:\/\/trends\.google\.co\.uk\/trends\/api\/widgetdata\/multiline\?/);
+    expect(refererUrl(i, uk)).toMatch(/^https:\/\/trends\.google\.co\.uk\/trends\/explore\?/);
+    expect(() => exploreUrl(i, 'https://evil.example')).toThrow(RangeError);
+  });
+
+  it('normalizes whitelisted regional related links to trends.google.com and rejects untrusted ones', () => {
+    expect(safeRelatedLink('/trends/explore?q=%2Fm%2F01&geo=US')).toBe('https://trends.google.com/trends/explore?q=%2Fm%2F01&geo=US');
+    expect(safeRelatedLink('https://trends.google.co.uk/trends/explore?q=%2Fm%2F01&geo=GB')).toBe('https://trends.google.com/trends/explore?q=%2Fm%2F01&geo=GB');
+    expect(safeRelatedLink('https://trends.google.com.au/trends/explore?q=coffee')).toBe('https://trends.google.com/trends/explore?q=coffee');
+    for (const bad of [
+      'https://evil.example/trends/explore?q=coffee',
+      'http://trends.google.co.uk/trends/explore?q=coffee',
+      'https://user:pass@trends.google.co.uk/trends/explore?q=coffee',
+      'https://trends.google.co.uk/other?q=coffee',
+      '//evil.example/trends/explore?q=coffee',
+      123,
+    ]) {
+      expect(() => safeRelatedLink(bad)).toThrow(ProtocolMismatch);
+    }
   });
 });
 

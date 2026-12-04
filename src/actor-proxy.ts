@@ -1,3 +1,4 @@
+import { TRENDS_ORIGINS } from './core.js';
 import {
   createDefaultTransport,
   errorLabel,
@@ -5,6 +6,14 @@ import {
   isRateLimitResponse,
   type Transport,
 } from './transport.js';
+
+/** Build an Actor origin rotation order starting from a random regional domain and putting `trends.google.com` last. */
+export function buildActorOrigins(random: () => number = Math.random): string[] {
+  const regional = TRENDS_ORIGINS.slice(1);
+  const raw = Math.floor(random() * regional.length);
+  const start = Number.isFinite(raw) ? ((raw % regional.length) + regional.length) % regional.length : 0;
+  return [...regional.slice(start), ...regional.slice(0, start), TRENDS_ORIGINS[0]];
+}
 
 /** Default proxy configuration exposed by the Actor input schema. */
 export const ACTOR_PROXY_DEFAULTS = {

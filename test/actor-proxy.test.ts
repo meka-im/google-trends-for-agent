@@ -3,12 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), agent: vi.fn(function(this: object) {}) }));
 vi.mock('undici', () => ({ ProxyAgent: mocks.agent, fetch: mocks.fetch }));
 
+import { TRENDS_ORIGINS } from '../src/core.js';
 import { createDefaultTransport } from '../src/transport.js';
 import {
   ACTOR_PROXY_DEFAULTS,
   ApifyProxySession,
   STABLE_PROXY_COUNTRIES,
   actorProxyInput,
+  buildActorOrigins,
   createRotatingTransport,
   preferredProxyCountry,
   resolveActorProxySession,
@@ -687,5 +689,25 @@ describe('Actor proxy wiring', () => {
     const transport = createDefaultTransport({ HTTPS_PROXY: 'http://proxy.example:8000' });
     await transport.close?.();
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('builds actor origin rotation starting from a regional domain and placing trends.google.com last', () => {
+    const zero = buildActorOrigins(() => 0);
+    expect(zero).toHaveLength(TRENDS_ORIGINS.length);
+    expect(new Set(zero)).toEqual(new Set(TRENDS_ORIGINS));
+    expect(zero[0]).toBe('https://trends.google.co.uk');
+    expect(zero.at(-1)).toBe('https://trends.google.com');
+
+    const mid = buildActorOrigins(() => 0.5);
+    expect(mid).toHaveLength(TRENDS_ORIGINS.length);
+    expect(new Set(mid)).toEqual(new Set(TRENDS_ORIGINS));
+    expect(mid[0]).toBe(TRENDS_ORIGINS[7]);
+    expect(mid.at(-1)).toBe('https://trends.google.com');
+
+    const lastRegional = buildActorOrigins(() => 0.99);
+    expect(lastRegional).toHaveLength(TRENDS_ORIGINS.length);
+    expect(new Set(lastRegional)).toEqual(new Set(TRENDS_ORIGINS));
+    expect(lastRegional[0]).toBe(TRENDS_ORIGINS.at(-1));
+    expect(lastRegional.at(-1)).toBe('https://trends.google.com');
   });
 });

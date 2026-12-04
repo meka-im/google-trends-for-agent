@@ -17,6 +17,7 @@ export interface ClientOptions extends RateLimitOptions {
   timeoutSurface?: TimeoutSurface;
   defaultMaxRetries?: 0 | 1 | 2 | 3 | 4;
   rotatedMaxRetries?: number;
+  origins?: readonly string[];
 }
 export class TrendsClient {
   private readonly transport: Transport;
@@ -25,9 +26,19 @@ export class TrendsClient {
   private readonly timeoutSurface: TimeoutSurface | undefined;
   private readonly defaultMaxRetries: 0 | 1 | 2 | 3 | 4 | undefined;
   private readonly rotatedMaxRetries: number | undefined;
+  private readonly origins: readonly string[];
+  private originCursor = 0;
   constructor(options: ClientOptions = {}) {
     if (options.rotatedMaxRetries !== undefined && (!Number.isSafeInteger(options.rotatedMaxRetries) || options.rotatedMaxRetries < 0 || options.rotatedMaxRetries > 15)) {
       throw new RangeError('rotatedMaxRetries must be an integer between 0 and 15');
+    }
+    if (options.origins !== undefined) {
+      if (!Array.isArray(options.origins) || options.origins.length === 0) {
+        throw new RangeError('origins must be a non-empty array of supported Google Trends origins');
+      }
+      this.origins = options.origins.map(origin => core.resolveTrendsOrigin(origin));
+    } else {
+      this.origins = core.TRENDS_ORIGINS;
     }
     this.transport = options.transport ?? createDefaultTransport();
     this.limiter = options.limiter ?? new RateLimiter(options);
@@ -57,6 +68,12 @@ export class TrendsClient {
           ? 0
           : (this.rotatedMaxRetries ?? i.maxRetries);
       const optionalMaxRetries = Math.min(coreMaxRetries, 2);
+      let originIndex = this.originCursor % this.origins.length;
+      const currentOrigin = () => this.origins[originIndex]!;
+      const rotateOrigin = () => {
+        originIndex = (originIndex + 1) % this.origins.length;
+        this.originCursor = originIndex;
+      };
       const bootstrapHeaders = (v: core.GTrendsInput): Record<string, string> => ({
         accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'accept-language': core.acceptLanguage(v.locale),
@@ -71,18 +88,19 @@ export class TrendsClient {
         accept: 'application/json, text/plain, */*',
         'accept-language': core.acceptLanguage(v.locale),
         'user-agent': CHROME_USER_AGENT,
-        referer: core.refererUrl(v),
+        referer: core.refererUrl(v, currentOrigin()),
         'sec-fetch-dest': 'empty',
         'sec-fetch-mode': 'cors',
         'sec-fetch-site': 'same-origin',
       });
       let sawRateLimit = false;
       const ensureBootstrapped = async (v: core.GTrendsInput): Promise<void> => {
-        if (!(await session.needsBootstrap(core.ORIGIN))) return;
+        const origin = currentOrigin();
+        if (!(await session.needsBootstrap(origin))) return;
         const timeoutMs = v.timeoutMs ?? DEFAULT_EXPLORE_TIMEOUT_MS;
         const headers = bootstrapHeaders(v);
         const head = await session.bootstrap({
-          url: core.bootstrapUrl(v.geo),
+          url: core.bootstrapUrl(v.geo, origin),
           method: 'HEAD',
           timeoutMs,
           signal: this.signal,
@@ -92,7 +110,7 @@ export class TrendsClient {
         const headOk = head.status >= 200 && head.status < 300;
         if (head.hasCookies || (headOk && !sawRateLimit)) return;
         const explorePage = await session.bootstrap({
-          url: core.bootstrapExploreUrl(v),
+          url: core.bootstrapExploreUrl(v, origin),
           method: 'GET',
           timeoutMs,
           signal: this.signal,
@@ -117,19 +135,29 @@ export class TrendsClient {
       }, options);
       const exploreOnce = async (v: core.GTrendsInput): Promise<core.SelectedWidgets> => {
         await ensureBootstrapped(v);
-        return core.selectWidgets(core.stripXssi(await rawApiRequest(core.exploreUrl(v), v)), v);
+        return core.selectWidgets(core.stripXssi(await rawApiRequest(core.exploreUrl(v, currentOrigin()), v)), v);
       };
-      const explore = (v: core.GTrendsInput, maxRetries = coreMaxRetries): Promise<core.SelectedWidgets> => withRetry(
-        async () => {
-          try {
-            return await exploreOnce(v);
-          } catch (error) {
-            if (error instanceof core.GTrendsError && error.code === 'RATE_LIMITED') sawRateLimit = true;
-            throw error;
-          }
-        },
-        { maxRetries, sleep: this.limiter.sleep, signal: this.signal },
-      );
+      const explore = (v: core.GTrendsInput, maxRetries = coreMaxRetries): Promise<core.SelectedWidgets> => {
+        let exploreAttempt = 0;
+        let lastExploreError: unknown;
+        return withRetry(
+          async () => {
+            try {
+              if (exploreAttempt > 0 && lastExploreError instanceof core.GTrendsError && lastExploreError.code === 'RATE_LIMITED') {
+                rotateOrigin();
+                session.reset();
+              }
+              exploreAttempt++;
+              return await exploreOnce(v);
+            } catch (error) {
+              lastExploreError = error;
+              if (error instanceof core.GTrendsError && error.code === 'RATE_LIMITED') sawRateLimit = true;
+              throw error;
+            }
+          },
+          { maxRetries, sleep: this.limiter.sleep, signal: this.signal },
+        );
+      };
       let widgets = await explore(i, coreMaxRetries);
       const widget = async <T>(
         resolveWidget: (current: core.SelectedWidgets) => { w: core.Widget; req?: Record<string, any> },
@@ -152,6 +180,9 @@ export class TrendsClient {
                   || attempt % 2 === 0;
                 if (shouldReExplore) {
                   lastFailureFromWidget = false;
+                  if (lastError instanceof core.GTrendsError && lastError.code === 'RATE_LIMITED') {
+                    rotateOrigin();
+                  }
                   session.reset();
                   widgets = await reExplore();
                 }
@@ -159,7 +190,7 @@ export class TrendsClient {
               attempt++;
               const { w, req = w.request } = resolveWidget(widgets);
               lastFailureFromWidget = true;
-              const body = await rawApiRequest(core.widgetUrl(path, req, w.token, i), i, {
+              const body = await rawApiRequest(core.widgetUrl(path, req, w.token, i, currentOrigin()), i, {
                 preserveSessionOnRotatedRateLimit: true,
                 retryableStatusCodes: [401],
               });
