@@ -11,6 +11,7 @@ import {
   STABLE_PROXY_COUNTRIES,
   actorProxyInput,
   buildActorOrigins,
+  buildApifyProxyTiers,
   createRotatingTransport,
   preferredProxyCountry,
   resolveActorProxySession,
@@ -151,7 +152,7 @@ describe('Actor proxy wiring', () => {
       createProxyConfiguration: vi.fn(async () => autoProvider),
     });
     expect(requested.mode).toBe('requested');
-    expect(requested.rotatePerRequest).toBe(true);
+    expect(requested.rotatePerRequest).toBe(false);
     expect(requested.session?.currentTierLabel).toBe('auto-global');
     expect(requested.session?.currentUrl).toContain('session=');
 
@@ -164,7 +165,7 @@ describe('Actor proxy wiring', () => {
       }),
     });
     expect(fallbackAuto.mode).toBe('fallback-auto-proxy');
-    expect(fallbackAuto.rotatePerRequest).toBe(true);
+    expect(fallbackAuto.rotatePerRequest).toBe(false);
     expect(fallbackAuto.session?.currentTierLabel).toBe('auto-global');
     expect(fallbackAuto.session?.currentUrl).toContain('session=');
     expect(warnings.at(-1)).toContain('falling back to default Apify proxy');
@@ -347,7 +348,69 @@ describe('Actor proxy wiring', () => {
     ]);
   });
 
-  it('applies tiered failover thresholds (auto-global: 6, residential: 1, auto-country: 2) across clean country pools and skips HEAD/explore 200 resets', async () => {
+  it('keeps one sticky proxy session across HEAD, explore, multiline, and comparedgeo when rotatePerRequest is false and rotates only on error', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { TrendsClient } = await import('../src/client.js');
+    const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+
+    const provider = {
+      newUrl: vi.fn(async (id?: string | number) => `http://user:secret@proxy.example:8000?session=${id}`),
+    };
+    const resolved = await resolveActorProxySession(undefined, {
+      isAtHome: true,
+      createProxyConfiguration: async () => provider,
+    });
+    expect(resolved.rotatePerRequest).toBe(false);
+
+    const stickySession = new ApifyProxySession(provider, counter => `gtfa_sticky_${counter}`);
+    await stickySession.rotate();
+    provider.newUrl.mockClear();
+
+    const seen: Array<{ session: string; method: string; path: string }> = [];
+    const rotateEvents: Array<{ reason: string; host?: string; path: string; tier: string }> = [];
+    let failFirstMultiline = true;
+    const transport = createRotatingTransport(stickySession, {
+      rotatePerRequest: resolved.rotatePerRequest,
+      onRotate: (reason, info) => rotateEvents.push({ reason, ...info }),
+      createTransport: proxyUrl => async req => {
+        const path = new URL(req.url).pathname;
+        const method = req.method ?? 'GET';
+        const session = new URL(proxyUrl).searchParams.get('session') ?? '';
+        seen.push({ session, method, path });
+        if (method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=nid_sticky; Path=/' }, body: '' };
+        if (path.endsWith('/api/explore')) return { status: 200, headers: {}, body: fx('explore-single-world.txt') };
+        if (path.endsWith('/multiline')) {
+          if (failFirstMultiline) {
+            failFirstMultiline = false;
+            return { status: 429, headers: {}, body: 'rate limited' };
+          }
+          return { status: 200, headers: {}, body: fx('multiline-single-custom.txt') };
+        }
+        if (path.endsWith('/comparedgeo')) return { status: 200, headers: {}, body: fx('comparedgeo-country-world.txt') };
+        throw new Error(`Unexpected ${req.url}`);
+      },
+    });
+
+    const client = new TrendsClient({ transport, minIntervalMs: 0, sleep: async () => {}, defaultMaxRetries: 2 });
+    const result = await client.query({ queries: ['bitcoin'], dataTypes: ['interestOverTime', 'interestBySubregion'] });
+    expect(result.status).toBe('ok');
+    expect(seen).toEqual([
+      { session: 'gtfa_sticky_1', method: 'HEAD', path: '/trends/' },
+      { session: 'gtfa_sticky_1', method: 'GET', path: '/trends/api/explore' },
+      { session: 'gtfa_sticky_1', method: 'GET', path: '/trends/api/widgetdata/multiline' },
+      // Error rotated to gtfa_sticky_2, which then stayed sticky for re-bootstrap + re-explore + multiline + comparedgeo.
+      { session: 'gtfa_sticky_2', method: 'HEAD', path: '/trends/' },
+      { session: 'gtfa_sticky_2', method: 'GET', path: '/trends/api/explore' },
+      { session: 'gtfa_sticky_2', method: 'GET', path: '/trends/api/widgetdata/multiline' },
+      { session: 'gtfa_sticky_2', method: 'GET', path: '/trends/api/widgetdata/comparedgeo' },
+    ]);
+    expect(provider.newUrl).toHaveBeenCalledTimes(1);
+    expect(rotateEvents).toEqual([
+      { reason: 'rate_limited', host: 'trends.google.com', path: '/trends/api/widgetdata/multiline', tier: 'default' },
+    ]);
+  });
+
+  it('applies tiered failover thresholds (auto-global: 4, residential: 2, auto-country: 2) across clean country pools and skips HEAD/explore 200 resets', async () => {
     const { readFileSync } = await import('node:fs');
     const { TrendsClient } = await import('../src/client.js');
     const { RateLimiter } = await import('../src/transport.js');
@@ -369,8 +432,9 @@ describe('Actor proxy wiring', () => {
       },
     });
     expect(resolved.session?.currentTierLabel).toBe('auto-global');
+    expect(resolved.rotatePerRequest).toBe(false);
 
-    const switches: Array<{ from: string; to: string; path: string; reason: string }> = [];
+    const switches: Array<{ from: string; to: string; host?: string; path: string; reason: string }> = [];
     const seen: Array<{ tier: string; session: string; path: string }> = [];
     const transport = createRotatingTransport(resolved.session!, {
       rotatePerRequest: resolved.rotatePerRequest,
@@ -398,26 +462,26 @@ describe('Actor proxy wiring', () => {
     expect(result.status).toBe('ok');
     expect(resolved.session?.currentTierLabel).toBe('residential-au');
     expect(switches).toEqual([
-      { from: 'auto-global', to: 'residential-us', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
-      { from: 'residential-us', to: 'auto-us', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
-      { from: 'auto-us', to: 'residential-ca', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
-      { from: 'residential-ca', to: 'residential-gb', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
-      { from: 'residential-gb', to: 'residential-au', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'auto-global', to: 'residential-us', host: 'trends.google.de', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'residential-us', to: 'auto-us', host: 'trends.google.com.au', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'auto-us', to: 'residential-ca', host: 'trends.google.es', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'residential-ca', to: 'residential-gb', host: 'trends.google.nl', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+      { from: 'residential-gb', to: 'residential-au', host: 'trends.google.co.in', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
     ]);
     const multilineSeen = seen.filter(s => s.path.endsWith('/multiline'));
     expect(multilineSeen.map(s => s.tier)).toEqual([
-      'auto-global', 'auto-global', 'auto-global', 'auto-global', 'auto-global', 'auto-global', // threshold 6
-      'residential-us',                                                                         // threshold 1
-      'auto-us', 'auto-us',                                                                     // threshold 2
-      'residential-ca',                                                                         // threshold 1
-      'residential-gb',                                                                         // threshold 1
-      'residential-au',                                                                         // succeeds
+      'auto-global', 'auto-global', 'auto-global', 'auto-global', // threshold 4
+      'residential-us', 'residential-us',                         // threshold 2
+      'auto-us', 'auto-us',                                       // threshold 2
+      'residential-ca', 'residential-ca',                         // threshold 2
+      'residential-gb', 'residential-gb',                         // threshold 2
+      'residential-au',                                           // succeeds
     ]);
     expect(seen.some(s => s.tier === 'residential-global')).toBe(false);
-    // Every rotation must use a distinct proxy session ID.
-    expect(new Set(seen.map(s => s.session)).size).toBe(seen.length);
+    // Every widget failure rotated to a distinct proxy session ID, while HEAD/explore/multiline within each attempt shared one sticky session.
+    expect(new Set(multilineSeen.map(s => s.session)).size).toBe(multilineSeen.length);
 
-    // Explicit RESIDENTIAL still fails over after 1 failure per residential tier (auto-global threshold 4 if reached).
+    // Explicit RESIDENTIAL fails over after 2 failures per clean residential country tier (auto-global threshold 4 if reached).
     const explicitRes = await resolveActorProxySession({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }, {
       isAtHome: true,
       geo: 'US',
@@ -428,7 +492,7 @@ describe('Actor proxy wiring', () => {
     });
     const resSwitches: string[] = [];
     const resTransport = createRotatingTransport(explicitRes.session!, {
-      rotatePerRequest: true,
+      rotatePerRequest: explicitRes.rotatePerRequest,
       onTierSwitch: info => resSwitches.push(info.to),
       createTransport: url => async () => ({
         status: new URL(url).searchParams.get('tier') === 'auto-global' ? 200 : 429,
@@ -438,11 +502,13 @@ describe('Actor proxy wiring', () => {
     });
     expect((await resTransport(request)).status).toBe(429);
     expect((await resTransport(request)).status).toBe(429);
+    expect((await resTransport(request)).status).toBe(429);
+    expect((await resTransport(request)).status).toBe(429);
     expect((await resTransport(request)).status).toBe(200);
     expect(resSwitches).toEqual(['residential-ca', 'auto-global']);
   });
 
-  it('reuses NID + token once on rotated widget 429, refreshes every 2 retries (attempt = 2, 4, ...), and caps rotated backoff at 1500ms', async () => {
+  it('always resets session, re-bootstraps, and re-explores on every rotated widget 429 retry and caps rotated backoff at 1500ms', async () => {
     const { readFileSync } = await import('node:fs');
     const { TrendsClient } = await import('../src/client.js');
     const { RateLimiter } = await import('../src/transport.js');
@@ -458,7 +524,7 @@ describe('Actor proxy wiring', () => {
     let exploreCalls = 0;
     const seen: Array<{ session: string; path: string; cookie: string | undefined; token: string | null }> = [];
     const transport = createRotatingTransport(proxySession, {
-      rotatePerRequest: true,
+      rotatePerRequest: false,
       createTransport: proxyUrl => async req => {
         const url = new URL(req.url);
         const session = new URL(proxyUrl).searchParams.get('session') ?? '';
@@ -474,7 +540,7 @@ describe('Actor proxy wiring', () => {
           return { status: 200, headers: {}, body: ")]}'\n" + JSON.stringify(doc) };
         }
         if (url.pathname.endsWith('/multiline')) {
-          // Initial + 6 retries fail 429; Retry #6 (attempt = 6, after 3rd re-explore) succeeds.
+          // Initial + 6 retries fail 429; Retry #6 succeeds.
           if (seen.filter(s => s.path.endsWith('/multiline')).length <= 6) {
             return { status: 429, headers: { 'retry-after': '120' }, body: 'rate limited' };
           }
@@ -491,31 +557,32 @@ describe('Actor proxy wiring', () => {
       .query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'] });
 
     expect(result.status).toBe('ok');
-    expect(headCalls).toBe(4);
-    expect(exploreCalls).toBe(4);
+    expect(headCalls).toBe(7);
+    expect(exploreCalls).toBe(7);
     expect(sleeps).toEqual([300, 600, 900, 1200, 1500, 1500]);
     expect(seen).toEqual([
       { session: 'gtfa_1', path: '/trends/', cookie: undefined, token: null },
-      { session: 'gtfa_2', path: '/trends/api/explore', cookie: 'NID=nid_1', token: null },
-      { session: 'gtfa_3', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
-      // Retry #1 (attempt = 1): reuses NID=nid_1 + TIMESERIES_TOK_1 directly
-      { session: 'gtfa_4', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
-      // Retry #2 (attempt = 2): refreshes NID=nid_2 + TIMESERIES_TOK_2
+      { session: 'gtfa_1', path: '/trends/api/explore', cookie: 'NID=nid_1', token: null },
+      { session: 'gtfa_1', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_1', token: 'TIMESERIES_TOK_1' },
+      // Retry #1..#6: every retry refreshes session, NID, and token on its rotated sticky IP
+      { session: 'gtfa_2', path: '/trends/', cookie: undefined, token: null },
+      { session: 'gtfa_2', path: '/trends/api/explore', cookie: 'NID=nid_2', token: null },
+      { session: 'gtfa_2', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_2', token: 'TIMESERIES_TOK_2' },
+      { session: 'gtfa_3', path: '/trends/', cookie: undefined, token: null },
+      { session: 'gtfa_3', path: '/trends/api/explore', cookie: 'NID=nid_3', token: null },
+      { session: 'gtfa_3', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_3', token: 'TIMESERIES_TOK_3' },
+      { session: 'gtfa_4', path: '/trends/', cookie: undefined, token: null },
+      { session: 'gtfa_4', path: '/trends/api/explore', cookie: 'NID=nid_4', token: null },
+      { session: 'gtfa_4', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_4', token: 'TIMESERIES_TOK_4' },
       { session: 'gtfa_5', path: '/trends/', cookie: undefined, token: null },
-      { session: 'gtfa_6', path: '/trends/api/explore', cookie: 'NID=nid_2', token: null },
-      { session: 'gtfa_7', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_2', token: 'TIMESERIES_TOK_2' },
-      // Retry #3 (attempt = 3): reuses NID=nid_2 + TIMESERIES_TOK_2 directly
-      { session: 'gtfa_8', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_2', token: 'TIMESERIES_TOK_2' },
-      // Retry #4 (attempt = 4): refreshes NID=nid_3 + TIMESERIES_TOK_3
-      { session: 'gtfa_9', path: '/trends/', cookie: undefined, token: null },
-      { session: 'gtfa_10', path: '/trends/api/explore', cookie: 'NID=nid_3', token: null },
-      { session: 'gtfa_11', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_3', token: 'TIMESERIES_TOK_3' },
-      // Retry #5 (attempt = 5): reuses NID=nid_3 + TIMESERIES_TOK_3 directly
-      { session: 'gtfa_12', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_3', token: 'TIMESERIES_TOK_3' },
-      // Retry #6 (attempt = 6): refreshes NID=nid_4 + TIMESERIES_TOK_4 and succeeds
-      { session: 'gtfa_13', path: '/trends/', cookie: undefined, token: null },
-      { session: 'gtfa_14', path: '/trends/api/explore', cookie: 'NID=nid_4', token: null },
-      { session: 'gtfa_15', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_4', token: 'TIMESERIES_TOK_4' },
+      { session: 'gtfa_5', path: '/trends/api/explore', cookie: 'NID=nid_5', token: null },
+      { session: 'gtfa_5', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_5', token: 'TIMESERIES_TOK_5' },
+      { session: 'gtfa_6', path: '/trends/', cookie: undefined, token: null },
+      { session: 'gtfa_6', path: '/trends/api/explore', cookie: 'NID=nid_6', token: null },
+      { session: 'gtfa_6', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_6', token: 'TIMESERIES_TOK_6' },
+      { session: 'gtfa_7', path: '/trends/', cookie: undefined, token: null },
+      { session: 'gtfa_7', path: '/trends/api/explore', cookie: 'NID=nid_7', token: null },
+      { session: 'gtfa_7', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_7', token: 'TIMESERIES_TOK_7' },
     ]);
   });
 
@@ -691,23 +758,110 @@ describe('Actor proxy wiring', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it('builds actor origin rotation starting from a regional domain and placing trends.google.com last', () => {
-    const zero = buildActorOrigins(() => 0);
-    expect(zero).toHaveLength(TRENDS_ORIGINS.length);
-    expect(new Set(zero)).toEqual(new Set(TRENDS_ORIGINS));
-    expect(zero[0]).toBe('https://trends.google.co.uk');
-    expect(zero.at(-1)).toBe('https://trends.google.com');
+  it('groups actor origins with randomized non-Anglophone regional first, Anglophone regional second, and trends.google.com last', () => {
+    const nonAnglophone = new Set([
+      'https://trends.google.de',
+      'https://trends.google.fr',
+      'https://trends.google.co.jp',
+      'https://trends.google.es',
+      'https://trends.google.it',
+      'https://trends.google.nl',
+      'https://trends.google.com.br',
+      'https://trends.google.co.in',
+      'https://trends.google.com.sg',
+    ]);
+    const anglophone = new Set([
+      'https://trends.google.co.uk',
+      'https://trends.google.ca',
+      'https://trends.google.com.au',
+    ]);
 
-    const mid = buildActorOrigins(() => 0.5);
-    expect(mid).toHaveLength(TRENDS_ORIGINS.length);
-    expect(new Set(mid)).toEqual(new Set(TRENDS_ORIGINS));
-    expect(mid[0]).toBe(TRENDS_ORIGINS[7]);
-    expect(mid.at(-1)).toBe('https://trends.google.com');
+    for (const random of [() => 0, () => 0.5, () => 0.99, () => Number.NaN]) {
+      const ordered = buildActorOrigins(random);
+      expect(ordered).toHaveLength(TRENDS_ORIGINS.length);
+      expect(new Set(ordered)).toEqual(new Set(TRENDS_ORIGINS));
+      expect(new Set(ordered.slice(0, 9))).toEqual(nonAnglophone);
+      expect(new Set(ordered.slice(9, 12))).toEqual(anglophone);
+      expect(ordered.at(-1)).toBe('https://trends.google.com');
+    }
+    expect(buildActorOrigins(() => 0)).not.toEqual(buildActorOrigins(() => 0.75));
+  });
 
-    const lastRegional = buildActorOrigins(() => 0.99);
-    expect(lastRegional).toHaveLength(TRENDS_ORIGINS.length);
-    expect(new Set(lastRegional)).toEqual(new Set(TRENDS_ORIGINS));
-    expect(lastRegional[0]).toBe(TRENDS_ORIGINS.at(-1));
-    expect(lastRegional.at(-1)).toBe('https://trends.google.com');
+  it('caps per-request timeoutMs at 15000ms and includes parsed host in onRotate and onTierSwitch', async () => {
+    const tiers = [
+      { label: 'tier-a', config: { useApifyProxy: true }, failoverThreshold: 1 },
+      { label: 'tier-b', config: { useApifyProxy: true, apifyProxyCountry: 'CA' }, failoverThreshold: 2 },
+    ];
+    const providerA = { newUrl: vi.fn(async (id?: string | number) => `http://proxy.example:8000?tier=a&s=${id}`) };
+    const providerB = { newUrl: vi.fn(async (id?: string | number) => `http://proxy.example:8000?tier=b&s=${id}`) };
+    const session = new ApifyProxySession(providerA, c => `s_${c}`, {
+      tiers,
+      createProvider: async cfg => (cfg.apifyProxyCountry === 'CA' ? providerB : providerA),
+    });
+    await session.rotate();
+
+    const seenTimeouts: number[] = [];
+    const rotateInfos: Array<{ reason: string; host?: string; path: string; tier: string }> = [];
+    const tierSwitches: Array<{ from: string; to: string; host?: string; path: string; reason: string }> = [];
+    let callCount = 0;
+    const transport = createRotatingTransport(session, {
+      onRotate: (reason, info) => rotateInfos.push({ reason, ...info }),
+      onTierSwitch: info => tierSwitches.push(info),
+      createTransport: () => async req => {
+        seenTimeouts.push(req.timeoutMs);
+        callCount += 1;
+        if (callCount === 1) return { status: 429, headers: {}, body: '429' };
+        return { status: 200, headers: {}, body: 'ok' };
+      },
+    });
+
+    await transport({ url: 'https://trends.google.de/trends/api/widgetdata/multiline', headers: {}, timeoutMs: 30_000 });
+    await transport({ url: 'https://trends.google.de/trends/api/widgetdata/multiline', headers: {}, timeoutMs: 5_000 });
+    // Invalid URL falls back to host: undefined and path: '<invalid-url>' without throwing.
+    callCount = 0;
+    await transport({ url: 'not-a-valid-url', headers: {}, timeoutMs: undefined as unknown as number });
+
+    expect(seenTimeouts).toEqual([15_000, 5_000, 15_000]);
+    expect(tierSwitches).toEqual([
+      { from: 'tier-a', to: 'tier-b', host: 'trends.google.de', path: '/trends/api/widgetdata/multiline', reason: 'rate_limited' },
+    ]);
+    expect(rotateInfos).toEqual([
+      { reason: 'rate_limited', host: 'trends.google.de', path: '/trends/api/widgetdata/multiline', tier: 'tier-b' },
+      { reason: 'rate_limited', path: '<invalid-url>', tier: 'tier-b' },
+    ]);
+  });
+
+  it('builds Apify proxy tiers with failoverThreshold 4 for auto-global and 2 for auto-country and clean residential country tiers', () => {
+    const defaultTiers = buildApifyProxyTiers({ useApifyProxy: true }, 'US');
+    expect(defaultTiers.map(t => [t.label, t.failoverThreshold])).toEqual([
+      ['auto-global', 4],
+      ['residential-us', 2],
+      ['auto-us', 2],
+      ['residential-ca', 2],
+      ['residential-gb', 2],
+      ['residential-au', 2],
+    ]);
+
+    const explicitAutoTiers = buildApifyProxyTiers({ useApifyProxy: true, apifyProxyCountry: 'DE' }, 'US');
+    expect(explicitAutoTiers.map(t => [t.label, t.failoverThreshold])).toEqual([
+      ['auto-de', 2],
+      ['residential-de', 2],
+      ['auto-global', 4],
+      ['residential-us', 2],
+      ['residential-ca', 2],
+      ['residential-gb', 2],
+    ]);
+
+    const explicitResTiers = buildApifyProxyTiers({ useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'] }, 'GB');
+    expect(explicitResTiers.map(t => [t.label, t.failoverThreshold])).toEqual([
+      ['residential-gb', 2],
+      ['residential-us', 2],
+      ['auto-global', 4],
+      ['residential-ca', 2],
+      ['residential-au', 2],
+      ['residential-jp', 2],
+      ['residential-in', 2],
+      ['residential-global', undefined],
+    ]);
   });
 });
