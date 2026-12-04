@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.62 — 2026-12-04
+
+### Sticky per-attempt proxy IP/NID coherence, full 429 retry refresh & fast failover timeouts
+- Keep one sticky Apify Proxy session across bootstrap `HEAD /trends/`, `GET /explore`, and widget fetches (`rotatePerRequest: false`), rotating proxy IP and clearing/re-exploring on every `RATE_LIMITED` retry instead of skipping odd retries (`attempt % 2 === 0`), preventing IP/cookie/token mismatches that caused HTTP 429 loops (`PR #53`, `src/actor-proxy.ts`, `src/client.ts`, `src/actor.ts`).
+- Prioritize non-Anglophone regional Google Trends origins first before Anglophone regional domains and `trends.google.com`, log origin host + path on proxy rotations and failovers, and lower Actor `minIntervalMs` under proxy to `300ms` (`PR #53`, `src/actor-proxy.ts`, `src/actor.ts`).
+- Trim 0%-yield non-US residential fallback pools from default Apify Proxy tiers (`auto-global (5)` -> `auto-<country> (3)` -> `residential-<country> (2)`), preserve IP+NID coherence on bootstrap `/trends/` 429s with `Set-Cookie`, isolate optional `/widgetdata/relatedsearches` 429s from triggering tier failover, cap proxy request socket timeout at `10s`, and set Undici `ProxyAgent` connect timeout to `6s` (`PR #54`, `src/actor-proxy.ts`, `src/transport.ts`).
+
 ## 0.2.61 — 2026-12-04
 
 ### Allow rolling-window timestamp shifts across batch and retry calibration

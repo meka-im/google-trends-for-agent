@@ -433,7 +433,7 @@
     "proxyConfiguration": {
       "title": "Proxy configuration",
       "type": "object",
-      "description": "Egress for Google Trends requests inside the Actor. Defaults to Apify Proxy with per-request IP rotation and automatic hybrid datacenter/residential failover on HTTP 429.",
+      "description": "Egress for Google Trends requests inside the Actor. Defaults to Apify Proxy with sticky IP sessions per attempt and automatic rotation and failover on HTTP 429, challenges, or proxy network errors.",
       "editor": "proxy",
       "default": {
         "useApifyProxy": true
