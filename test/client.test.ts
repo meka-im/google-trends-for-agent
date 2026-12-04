@@ -646,4 +646,66 @@ describe('safe error labels and bounded retries', () => {
       { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_4', token: 'TIMESERIES_R4' },
     ]);
   });
+
+  it('rotates across origins on RATE_LIMITED, preserves the working origin across queries, and validates origins option', async () => {
+    expect(() => new TrendsClient({ origins: [] })).toThrow(RangeError);
+    expect(() => new TrendsClient({ origins: ['https://trends.google.com', 'https://evil.example'] })).toThrow(RangeError);
+
+    const trace: Array<{ method: string; origin: string; path: string; referer?: string; cookie?: string }> = [];
+    const transport: Transport = async req => {
+      const url = new URL(req.url);
+      trace.push({
+        method: req.method ?? 'GET',
+        origin: url.origin,
+        path: url.pathname,
+        referer: req.headers.referer,
+        cookie: req.headers.cookie,
+      });
+      if (req.method === 'HEAD') {
+        return response('', 200, { 'set-cookie': `NID=nid_${url.hostname}; Path=/` });
+      }
+      if (url.pathname.endsWith('/api/explore')) {
+        if (url.origin === 'https://trends.google.com') return response('', 429);
+        return response(fx('explore-single-world.txt'));
+      }
+      if (url.pathname.endsWith('/widgetdata/multiline')) {
+        if (url.origin === 'https://trends.google.co.uk') return response('', 429);
+        return response(fx('multiline-single-custom.txt'));
+      }
+      throw new Error(`Unexpected ${req.url}`);
+    };
+
+    const client = new TrendsClient({
+      transport,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      origins: [
+        'https://trends.google.com',
+        'https://trends.google.co.uk',
+        'https://trends.google.ca',
+      ],
+    });
+
+    const first = await client.query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'], maxRetries: 2 });
+    expect(first.status).toBe('ok');
+    expect(trace).toEqual([
+      { method: 'HEAD', origin: 'https://trends.google.com', path: '/trends/', referer: undefined, cookie: undefined },
+      { method: 'GET', origin: 'https://trends.google.com', path: '/trends/api/explore', referer: expect.stringMatching(/^https:\/\/trends\.google\.com\/trends\/explore\?/), cookie: 'NID=nid_trends.google.com' },
+      { method: 'HEAD', origin: 'https://trends.google.co.uk', path: '/trends/', referer: undefined, cookie: undefined },
+      { method: 'GET', origin: 'https://trends.google.co.uk', path: '/trends/api/explore', referer: expect.stringMatching(/^https:\/\/trends\.google\.co\.uk\/trends\/explore\?/), cookie: 'NID=nid_trends.google.co.uk' },
+      { method: 'GET', origin: 'https://trends.google.co.uk', path: '/trends/api/widgetdata/multiline', referer: expect.stringMatching(/^https:\/\/trends\.google\.co\.uk\/trends\/explore\?/), cookie: 'NID=nid_trends.google.co.uk' },
+      { method: 'HEAD', origin: 'https://trends.google.ca', path: '/trends/', referer: undefined, cookie: undefined },
+      { method: 'GET', origin: 'https://trends.google.ca', path: '/trends/api/explore', referer: expect.stringMatching(/^https:\/\/trends\.google\.ca\/trends\/explore\?/), cookie: 'NID=nid_trends.google.ca' },
+      { method: 'GET', origin: 'https://trends.google.ca', path: '/trends/api/widgetdata/multiline', referer: expect.stringMatching(/^https:\/\/trends\.google\.ca\/trends\/explore\?/), cookie: 'NID=nid_trends.google.ca' },
+    ]);
+
+    trace.length = 0;
+    const second = await client.query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'], maxRetries: 0 });
+    expect(second.status).toBe('ok');
+    expect(trace.map(t => `${t.method} ${t.origin}${t.path}`)).toEqual([
+      'HEAD https://trends.google.ca/trends/',
+      'GET https://trends.google.ca/trends/api/explore',
+      'GET https://trends.google.ca/trends/api/widgetdata/multiline',
+    ]);
+  });
 });
