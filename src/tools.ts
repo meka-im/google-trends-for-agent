@@ -321,9 +321,8 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
               const compared = compareEnvelope([term, ...next.map(candidate => candidate.term)], follow, { geo: volFilter.geo, time: filter.time });
               const batch = new Map(rows(compared.series).map(item => [normalizeTerm(String(item.keyword)), pointsOf(item.points)]));
               const second = batch.get(normalizeTerm(term)) ?? [];
-              const times = settledPoints(targetPts, volFilter);
               const newTimes = settledPoints(second, volFilter);
-              if (times.length > 0 && times.length === newTimes.length && times.every((point, index) => Date.parse(point.time) === Date.parse(newTimes[index]!.time))) {
+              if (newTimes.length > 0) {
                 estimate = estimateVolume(term, second, next.map(candidate => ({
                   anchor: candidate,
                   points: batch.get(normalizeTerm(candidate.term)) ?? [],
