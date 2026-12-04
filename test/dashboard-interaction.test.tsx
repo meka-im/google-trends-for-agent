@@ -439,4 +439,60 @@ describe('dashboard interactions', () => {
     await user.click(screen.getByRole('button', { name: DASHBOARD_EN.dashActorSetupCta }));
     expect(screen.getByTestId('embedded-settings')).toBeDefined();
   });
+
+  it('renders table, TrendChart, and daily volume card without error when batchVolume.series timestamps roll forward', async () => {
+    const id = '00000000-0000-4000-8000-000000000501';
+    const savedDates = Array.from({ length: 92 }, (_, i) => new Date(Date.UTC(2026, 8, 3 + i)).toISOString());
+    const rolledDates = Array.from({ length: 92 }, (_, i) => new Date(Date.UTC(2026, 8, 4 + i)).toISOString());
+    const createdAt = new Date().toISOString();
+    const record: QueryRecord = {
+      id, tool: 'trends_compare', terms: ['GPT', 'claude', 'gemini'], geo: 'US', time: 'today 3-m',
+      source: 'manual', egress: 'actor-own', status: 'ok', cached: false, createdAt, fetchedAt: createdAt,
+      durationMs: 3200, actorRunId: 'run-orig', costUsd: 0.0003, errorCode: null,
+    };
+    const batchVolume = {
+      requestId: 'req-rolled',
+      complete: true,
+      rounds: [
+        { round: 1, anchor: 'word search', daily: 15000, targets: ['GPT', 'claude', 'gemini'], completed: 0 },
+        { round: 2, anchor: 'instagram', daily: 990000, targets: ['GPT', 'claude', 'gemini'], completed: 0 },
+      ],
+      runs: [],
+      series: [
+        { keyword: 'GPT', anchor: { term: 'instagram', dailySearches: 990000, tolerance: 0.5 }, traffic: { unit: 'searches/day', average: 660000, latest: 660000, settledLatest: 660000, peak: 660000, low: 330000, high: 990000, gapCount: 0 }, points: rolledDates.map(t => ({ t, value: 660000 })) },
+        { keyword: 'claude', anchor: { term: 'instagram', dailySearches: 990000, tolerance: 0.5 }, traffic: { unit: 'searches/day', average: 412500, latest: 412500, settledLatest: 412500, peak: 412500, low: 206250, high: 618750, gapCount: 0 }, points: rolledDates.map(t => ({ t, value: 412500 })) },
+        { keyword: 'gemini', anchor: { term: 'instagram', dailySearches: 990000, tolerance: 0.5 }, traffic: { unit: 'searches/day', average: 636429, latest: 636429, settledLatest: 636429, peak: 636429, low: 318215, high: 954644, gapCount: 0 }, points: rolledDates.map(t => ({ t, value: 636429 })) },
+      ],
+    };
+    const result = {
+      ok: true, status: 'ok', onDemand: true,
+      filter: { geo: 'US', time: 'today 3-m' },
+      series: [
+        { keyword: 'GPT', average: 77, latest: 77, peak: 77, points: savedDates.map(t => ({ t, value: 77 })) },
+        { keyword: 'claude', average: 48, latest: 48, peak: 48, points: savedDates.map(t => ({ t, value: 48 })) },
+        { keyword: 'gemini', average: 73, latest: 73, peak: 73, points: savedDates.map(t => ({ t, value: 73 })) },
+      ],
+      batchVolume,
+      meta: { queryRecordId: id },
+    };
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes(`?id=${id}`)) return Response.json({ ok: true, record, result, actorRuns: [] });
+      return Response.json({ ok: true, version: '0.2.60', records: [record], actorRuns: [], settings: { egress: 'actor-own', geo: 'US', cache: true } });
+    }));
+
+    const user = userEvent.setup();
+    const { container } = render(<Dashboard t={t} />);
+    await screen.findByRole('heading', { name: 'GPT vs claude vs gemini' });
+    // Daily volume card renders all 3 calibrated terms without falling back to "samples".
+    expect(screen.getByText(/660,000/)).toBeDefined();
+    expect(screen.getByText(/412,500/)).toBeDefined();
+    expect(screen.getByText(/636,429/)).toBeDefined();
+    expect(screen.queryByText(DASHBOARD_EN.dashEstimateMissing)).toBeNull();
+
+    // Switch trend chart and stats table to Estimated searches (using rolled batchVolume.series timestamps).
+    await user.click(screen.getByRole('button', { name: DASHBOARD_EN.dashTraffic }));
+    expect(screen.getByRole('button', { name: DASHBOARD_EN.dashTraffic }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('img', { name: DASHBOARD_EN.dashTraffic })).toBeDefined();
+    expect(container.querySelectorAll('table.gd-result-stats tbody tr')).toHaveLength(3);
+  });
 });

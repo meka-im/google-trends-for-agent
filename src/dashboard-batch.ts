@@ -131,9 +131,11 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
   const nearest = (value: number, pool = candidates) => pool.reduce<typeof candidates[number] | undefined>((best,a) =>
     !best || Math.abs(Math.log(anchorDailySearches(a)!/value)) < Math.abs(Math.log(anchorDailySearches(best)!/value)) ? a : best, undefined);
   const tried = new Set<string>();
+  const attempted = new Set<string>();
   let anchor = refs.pinned ? pinned : nearest(15_000);
   for (let round = 1; supportsVolumeWindow(filter.time) && batch.length && anchor && round <= 3; round++) {
     tried.add(normalizeTerm(anchor.term));
+    for (const term of batch) attempted.add(normalizeTerm(term.keyword));
     const info: BatchRound = { round, anchor: anchor.term, daily: anchorDailySearches(anchor)!, targets: batch.map(t => t.keyword), completed: [...latest.values()].filter(done).length };
     state.rounds.push(info);
     await store(info);
@@ -184,9 +186,9 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
     const settledBase = settledNonGapPoints(base, filter);
     for (const term of batch) {
       const target = byTerm.get(normalizeTerm(term.keyword)) ?? [];
-      if (!aligned(term.points, target) || !aligned(target, base)) continue;
+      if (!aligned(target, base)) continue;
       const rawEstimate: BatchReading = estimateVolume(term.keyword, target, [{ anchor, points: base }], filter);
-      const estimate: BatchReading = projectToDisplayCurve(rawEstimate, term.points, filter);
+      const estimate: BatchReading = aligned(term.points, target) ? projectToDisplayCurve(rawEstimate, term.points, filter) : rawEstimate;
       // A censored zero alone cannot bound search volume. Require repeated
       // paired observations below a clearly visible regional floor.
       if (estimate.reason === 'samples' && anchor.term === refs.available[0]?.term) {
@@ -198,7 +200,8 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
       put(estimate);
     }
     const basis = reference && latest.get(normalizeTerm(reference.keyword));
-    if (round === 1 && reference && basis?.traffic.average && basis.anchor && reference.quality > 0) {
+    if (round === 1 && reference && basis?.traffic.average && basis.anchor && reference.quality > 0 &&
+      aligned(reference.points, byTerm.get(normalizeTerm(reference.keyword)) ?? [])) {
       for (const term of pending.filter(t => !batch.includes(t) && t.quality > 0 && aligned(t.points, reference.points))) {
         const calibrated = estimateVolume(term.keyword, term.points, [{ points: reference.points, anchor: {
           term: reference.keyword, geo: filter.geo, dailySearches: basis.traffic.average, tolerance: basis.anchor.tolerance,
@@ -206,12 +209,21 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
         if (calibrated.traffic.average !== null) put({ ...calibrated, via: reference.keyword, anchor: basis.anchor });
       }
     }
+    const unattemptedPinned = refs.pinned ? pending.filter(t => !attempted.has(normalizeTerm(t.keyword)) && !done(latest.get(normalizeTerm(t.keyword)))) : [];
+    if (refs.pinned) {
+      if (unattemptedPinned.length > 0) {
+        batch = unattemptedPinned.slice(0, 4);
+        anchor = pinned;
+        continue;
+      }
+      break;
+    }
     batch = pending.filter(t => !done(latest.get(normalizeTerm(t.keyword)))).slice(0,4);
     const hints = batch.map(t => latest.get(normalizeTerm(t.keyword))?.anchorTargetDaily).filter((v): v is number => Boolean(v));
     const targetDaily = hints.length ? Math.exp(hints.reduce((sum, v) => sum + Math.log(v), 0) / hints.length) : undefined;
     const untried = candidates.filter(a => !tried.has(normalizeTerm(a.term)));
     const next = targetDaily ? nearest(targetDaily, untried) : mean(settledBase) < 3 ? nearest(info.daily * 30, untried) : (nearest(info.daily / 30, untried) ?? untried[0]);
-    if (refs.pinned || !next || (round === 2 && !targetDaily && mean(settledBase) >= 3)) break;
+    if (!next || (round === 2 && !targetDaily && mean(settledBase) >= 3)) break;
     anchor = next;
   }
   for (const term of terms) if (!state.error && !latest.has(normalizeTerm(term.keyword))) {

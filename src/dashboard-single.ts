@@ -112,7 +112,7 @@ export async function singleVolume(input: Envelope, settings: VolumeSettings, pr
         let second = batch.get(normalizeTerm(term)) ?? [];
         const times = settledPoints(target, filter);
         let newTimes = settledPoints(second, filter);
-        let matches = times.length === newTimes.length && times.every((p, i) => Date.parse(p.time) === Date.parse(newTimes[i].time));
+        const matches = times.length === newTimes.length && times.every((p, i) => Date.parse(p.time) === Date.parse(newTimes[i].time));
         if (!matches && retryMeta.cached === true) {
           result = await runCompare(true);
           retryMeta = row(result.meta);
@@ -122,11 +122,10 @@ export async function singleVolume(input: Envelope, settings: VolumeSettings, pr
             batch = new Map(rows(result.series).map(s => [normalizeTerm(String(s.keyword)), pointsOf(s.points)]));
             second = batch.get(normalizeTerm(term)) ?? [];
             newTimes = settledPoints(second, filter);
-            matches = times.length === newTimes.length && times.every((p, i) => Date.parse(p.time) === Date.parse(newTimes[i].time));
           }
         }
         if (!retryError) {
-          if (matches) {
+          if (newTimes.length > 0) {
             estimate = estimateVolume(term, second, next.map(anchor => ({ anchor, points: batch.get(normalizeTerm(anchor.term)) ?? [] })), filter);
           } else retryError = 'WINDOW_MISMATCH';
         }

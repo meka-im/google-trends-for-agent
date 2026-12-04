@@ -1,10 +1,14 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { estimateBatch, recoverComparisonCurves } from '../src/dashboard-batch.js';
 import { calibratedComparison } from '../src/dashboard-comparison.js';
 import { estimateRequest } from '../src/dashboard-estimate.js';
 import { singleVolume } from '../src/dashboard-single.js';
 import { calibratedSnapshot } from '../src/dashboard-volume.js';
+import { createTools } from '../src/tools.js';
+import type { Transport } from '../src/transport.js';
 import type { QueryRecord, SavedQuery } from '../src/query-history-types.js';
 
 describe('on-demand batch calibration', () => {
@@ -140,6 +144,123 @@ describe('on-demand batch calibration', () => {
     expect(series.points.at(-1)?.value).toBe(3750);
     expect(series.traffic).toMatchObject({ average: 450, settledLatest: 450, latest: 3750, peak: 3750 });
   });
+
+  it('calibrates saved GPT/claude/gemini today 3-m curves when rolling window shifts forward by 1 day', async () => {
+    const savedDates = Array.from({ length: 92 }, (_, i) => new Date(Date.UTC(2026, 8, 3 + i)).toISOString());
+    const rolledDates = Array.from({ length: 92 }, (_, i) => new Date(Date.UTC(2026, 8, 4 + i)).toISOString());
+    expect(savedDates[0]).toBe('2026-09-03T00:00:00.000Z');
+    expect(savedDates.at(-1)).toBe('2026-12-03T00:00:00.000Z');
+    expect(rolledDates[0]).toBe('2026-09-04T00:00:00.000Z');
+    expect(rolledDates.at(-1)).toBe('2026-12-04T00:00:00.000Z');
+
+    const savedQuery = {
+      record: { terms: ['GPT', 'claude', 'gemini'], geo: 'US', time: 'today 3-m' },
+      result: {
+        series: [
+          { keyword: 'GPT', points: savedDates.map(t => ({ t, value: 77 })) },
+          { keyword: 'claude', points: savedDates.map(t => ({ t, value: 48 })) },
+          { keyword: 'gemini', points: savedDates.map(t => ({ t, value: 73 })) },
+        ],
+      },
+    } as SavedQuery;
+
+    const compare = vi.fn(async (keywords: string[], meta?: { round: number; anchor: string }) => {
+      if (meta?.round === 1) {
+        return {
+          ok: true,
+          series: keywords.map(keyword => ({
+            keyword,
+            points: rolledDates.map((t, idx) => ({
+              t,
+              value: keyword === 'GPT' ? 77 : keyword === 'gemini' ? 73 : keyword === 'claude' ? 48 : idx % 2 === 0 ? 3 : 1,
+            })),
+          })),
+        };
+      }
+      return {
+        ok: true,
+        series: keywords.map(keyword => ({
+          keyword,
+          points: rolledDates.map(t => ({
+            t,
+            value: keyword === 'GPT' ? 56 : keyword === 'gemini' ? 54 : keyword === 'claude' ? 35 : 84,
+          })),
+        })),
+      };
+    });
+
+    const state = await estimateBatch(savedQuery, { geo: 'US' }, 'gpt-rolled', compare, async () => {}, async () => null);
+    expect(state.complete).toBe(true);
+    expect(state.rounds.map(r => r.anchor)).toEqual(['word search', 'instagram']);
+    for (const [keyword, expectedAvg] of [['GPT', 660_000], ['gemini', 636_429], ['claude', 412_500]] as const) {
+      const reading = state.series.find(s => s.keyword === keyword)!;
+      expect(reading.anchor?.term).toBe('instagram');
+      expect(reading.reason).not.toBe('samples');
+      expect(reading.traffic.average).toBe(expectedAvg);
+      expect(reading.points.map(p => p.t)).toEqual(rolledDates);
+    }
+  });
+
+  it('skips cross-window via inference for 5 terms and calibrates the 5th term directly in round 2 (unpinned and pinned)', async () => {
+    const savedDates = Array.from({ length: 92 }, (_, i) => new Date(Date.UTC(2026, 8, 3 + i)).toISOString());
+    const rolledDates = Array.from({ length: 92 }, (_, i) => new Date(Date.UTC(2026, 8, 4 + i)).toISOString());
+    const fiveTerms = ['TermA', 'TermB', 'TermC', 'TermD', 'TermE'];
+    const fiveSaved = {
+      record: { terms: fiveTerms, geo: 'US', time: 'today 3-m' },
+      result: {
+        series: fiveTerms.map((keyword, idx) => ({
+          keyword,
+          points: savedDates.map((t, i) => ({ t, value: i < idx ? 0 : 80 - idx * 5 })),
+        })),
+      },
+    } as SavedQuery;
+
+    // Unpinned: TermB (2nd highest quality) is omitted from R1, skips via on rolled window, and calibrates directly in R2.
+    const unpinnedCompare = vi.fn(async (keywords: string[], meta?: { round: number; anchor: string }) => {
+      const volumes: Record<string, number> = {
+        TermA: 3000, TermB: 3000, TermC: 3000, TermD: 3000, TermE: 3000,
+        'word search': 15_000, 'psi to bar': 480,
+      };
+      const peak = Math.max(...keywords.map(k => volumes[k] ?? 1000));
+      return {
+        ok: true,
+        meta: { round: meta?.round },
+        series: keywords.map(keyword => ({
+          keyword,
+          points: rolledDates.map(t => ({ t, value: Math.round(100 * (volumes[keyword] ?? 1000) / peak) })),
+        })),
+      };
+    });
+    const unpinned = await estimateBatch(fiveSaved, { geo: 'US' }, 'five-unpinned', unpinnedCompare, async () => {}, async () => null);
+    expect(unpinned.complete).toBe(true);
+    expect(unpinned.rounds).toHaveLength(2);
+    expect(unpinned.rounds[1]!.targets).toEqual(['TermB']);
+    expect(unpinned.series.every(s => !s.via)).toBe(true);
+    for (const term of fiveTerms) {
+      const row = unpinned.series.find(s => s.keyword === term)!;
+      expect(row.traffic.average).toBe(3000);
+      expect(row.points.map(p => p.t)).toEqual(rolledDates);
+    }
+
+    // Pinned (anchor: 'sudoku'): R1 calibrates 4 terms, skips via, and R2 calibrates TermB against pinned 'sudoku'.
+    const pinnedCompare = vi.fn(async (keywords: string[]) => ({
+      ok: true,
+      series: keywords.map(keyword => ({
+        keyword,
+        points: rolledDates.map(t => ({ t, value: keyword === 'sudoku' ? 88 : 25 })),
+      })),
+    }));
+    const pinned = await estimateBatch(fiveSaved, { geo: 'US', anchor: 'sudoku' }, 'five-pinned', pinnedCompare, async () => {}, async () => null);
+    expect(pinned.complete).toBe(true);
+    expect(pinned.rounds.map(r => r.anchor)).toEqual(['sudoku', 'sudoku']);
+    expect(pinned.rounds[1]!.targets).toEqual(['TermB']);
+    expect(pinned.series.every(s => !s.via && s.anchor?.term === 'sudoku')).toBe(true);
+    for (const term of fiveTerms) {
+      const row = pinned.series.find(s => s.keyword === term)!;
+      expect(row.traffic.average).toBe(25_000);
+      expect(row.points.map(p => p.t)).toEqual(rolledDates);
+    }
+  });
 });
 
 describe('single-keyword automatic calibration', () => {
@@ -191,6 +312,132 @@ describe('single-keyword automatic calibration', () => {
       expect(output).toMatchObject({ ok: true, calibration: { retryError: 'RATE_LIMITED' } });
     },
   );
+
+  it('allows singleVolume and trends_snapshot round-2 retries when rolling window shifts forward by 1 day', async () => {
+    const savedDates = Array.from({ length: 92 }, (_, i) => new Date(Date.UTC(2026, 8, 3 + i)).toISOString());
+    const rolledDates = Array.from({ length: 92 }, (_, i) => new Date(Date.UTC(2026, 8, 4 + i)).toISOString());
+    const r1Snapshot = {
+      ok: true,
+      status: 'ok',
+      series: {
+        points: savedDates.map(t => ({ t, score: 77 })),
+        anchorPoints: savedDates.map(t => ({ t, score: 1 })),
+      },
+      anchor: { term: 'word search' },
+    };
+    const r2Compare = (cached: boolean) => ({
+      ok: true,
+      meta: { cached },
+      series: [
+        { keyword: 'GPT', points: rolledDates.map(t => ({ t, value: 25 })) },
+        { keyword: 'instagram', points: rolledDates.map(t => ({ t, value: 37 })) },
+        { keyword: 'gmail', points: rolledDates.map(t => ({ t, value: 100 })) },
+      ],
+    });
+
+    // Fresh R2 with 1-day rolled window succeeds without WINDOW_MISMATCH.
+    const freshExec = vi.fn().mockResolvedValueOnce(r1Snapshot).mockResolvedValueOnce(r2Compare(false));
+    const singleOut = await singleVolume({ term: 'GPT', geo: 'US', time: 'today 3-m' }, { geo: 'US' }, null, freshExec, vi.fn());
+    expect(freshExec).toHaveBeenCalledTimes(2);
+    expect(singleOut.calibration).toMatchObject({ status: 'ok', retryError: undefined, series: [{ anchor: { term: 'instagram' } }] });
+
+    // Cached R2 with mismatched window still triggers fresh: true once, then succeeds on rolled window.
+    const cachedExec = vi.fn()
+      .mockResolvedValueOnce(r1Snapshot)
+      .mockResolvedValueOnce(r2Compare(true))
+      .mockResolvedValueOnce(r2Compare(false));
+    const cachedOut = await singleVolume({ term: 'GPT', geo: 'US', time: 'today 3-m' }, { geo: 'US' }, null, cachedExec, vi.fn());
+    expect(cachedExec).toHaveBeenCalledTimes(3);
+    expect(cachedExec.mock.calls[2]![1]).toMatchObject({ fresh: true });
+    expect(cachedOut.calibration).toMatchObject({ status: 'ok', retryError: undefined, series: [{ anchor: { term: 'instagram' } }] });
+
+    // trends_snapshot (src/tools.ts) multi-tier retry also succeeds when R2 rolls forward by 1 day.
+    const tempDirs: string[] = [];
+    try {
+      const snapDir = mkdtempSync(join(tmpdir(), 'gtfa-snap-roll-'));
+      tempDirs.push(snapDir);
+      let lastKeywords: string[] = [];
+      const transport: Transport = async req => {
+        if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=x; Path=/' }, body: '' };
+        const url = new URL(req.url);
+        if (url.pathname.endsWith('/explore')) {
+          const parsed = JSON.parse(url.searchParams.get('req') ?? '{}') as { comparisonItem?: Array<{ keyword: string }> };
+          const items = parsed.comparisonItem ?? [];
+          lastKeywords = items.map(item => item.keyword);
+          const isR2 = lastKeywords.some(k => k.toLowerCase() === 'instagram');
+          const timeRange = isR2 ? '2026-09-04 2026-12-04' : '2026-09-03 2026-12-03';
+          return {
+            status: 200,
+            headers: {},
+            body: `)]}'\n${JSON.stringify({
+              widgets: [
+                {
+                  id: 'TIMESERIES',
+                  token: isR2 ? 'tok-r2' : 'tok-r1',
+                  request: {
+                    time: timeRange,
+                    resolution: 'DAY',
+                    locale: 'en-US',
+                    requestOptions: { property: '', backend: 'IZG', category: 0 },
+                    comparisonItem: items.map(item => ({ geo: { country: 'US' }, complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] } })),
+                  },
+                },
+                ...items.map((item, index) => ({
+                  id: items.length === 1 ? 'RELATED_QUERIES' : `RELATED_QUERIES_${index}`,
+                  token: `tok-rq-${index}`,
+                  request: {
+                    restriction: {
+                      geo: { country: 'US' },
+                      time: timeRange,
+                      complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] },
+                    },
+                    metric: ['TOP', 'RISING'],
+                    requestOptions: { property: '', backend: 'IZG', category: 0 },
+                  },
+                })),
+              ],
+            })}`,
+          };
+        }
+        if (url.pathname.endsWith('/multiline')) {
+          const isR2 = lastKeywords.some(k => k.toLowerCase() === 'instagram');
+          const dates = isR2 ? rolledDates : savedDates;
+          const points = dates.map((iso, index) => {
+            const values = lastKeywords.map((keyword, slot) => {
+              if (!isR2) return slot === 0 ? 77 : 8;
+              if (slot === 0) return 56;
+              if (keyword.toLowerCase() === 'instagram') return 84;
+              return 17;
+            });
+            return {
+              time: String(Math.floor(Date.parse(iso) / 1000)),
+              formattedTime: iso.slice(0, 10),
+              formattedAxisTime: iso.slice(5, 10),
+              value: values,
+              hasData: values.map(() => true),
+              formattedValue: values.map(String),
+              isPartial: index >= dates.length - 2,
+            };
+          });
+          return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { timelineData: points } })}` };
+        }
+        if (url.pathname.endsWith('/relatedsearches')) {
+          return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { rankedList: [{ rankedKeyword: [] }, { rankedKeyword: [] }] } })}` };
+        }
+        throw new Error(`Unexpected request: ${req.url}`);
+      };
+      const snapshotTool = createTools({ transport, minIntervalMs: 0, snapshotDir: snapDir, chartDir: null })
+        .find(t => t.name === 'trends_snapshot')!;
+      const toolOut = await snapshotTool.execute({ term: 'GPT', geo: 'US', time: 'today 3-m' });
+      expect(toolOut.ok).toBe(true);
+      expect(toolOut.calibration).toMatchObject({ status: 'ok' });
+      expect((toolOut.calibration as { retryError?: string }).retryError).toBeUndefined();
+      expect((toolOut.anchor as { term: string }).term).toBe('instagram');
+      expect((toolOut.traffic as { average: number | null }).average).toBeGreaterThan(500_000);
+    } finally {
+      for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('one-batch dashboard comparison', () => {
