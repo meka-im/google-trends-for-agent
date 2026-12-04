@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.60 — 2026-12-04
+
+### 13-origin Google Trends regional domain rotation to eliminate HTTP 429 saturation
+- Add the static 13-origin Google Trends whitelist (`TRENDS_ORIGINS`) and `resolveTrendsOrigin()` validation, rotate across regional domains on `RATE_LIMITED` in `TrendsClient` while persisting the working `originCursor` across queries, and parameterize `bootstrapUrl`, `bootstrapExploreUrl`, `exploreUrl`, `widgetUrl`, and `refererUrl` with a validated `origin` (`PR #49`, `src/core.ts`, `src/client.ts`).
+- Normalize `safeRelatedLink()` results across whitelisted regional domains back to `https://trends.google.com/trends/explore?...` while rejecting untrusted origins or credentials (`PR #49`, `src/core.ts`).
+- Export `buildActorOrigins()` in `src/actor-proxy.ts` and pass `origins` into `createTools()` in `src/actor.ts` so Apify Actor runs start from a randomized regional domain and place congested `trends.google.com` last, eliminating shared-proxy 16/16 HTTP 429 saturation (`PR #49`, `src/actor-proxy.ts`, `src/actor.ts`).
+
 ## 0.2.59 — 2026-12-03
 
 ### Tiered proxy failover thresholds, clean country pools & 2-step NID/token refresh
