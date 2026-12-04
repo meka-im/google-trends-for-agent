@@ -5,6 +5,7 @@ import {
   isChallengeResponse,
   isRateLimitResponse,
   type Transport,
+  type TransportResponse,
 } from './transport.js';
 
 const ANGLOPHONE_REGIONAL_ORIGINS = new Set<string>([
@@ -122,26 +123,22 @@ export function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string):
     label: 'auto-global',
     config: { useApifyProxy: true },
     isFallbackAuto: true,
-    failoverThreshold: 4,
+    failoverThreshold: 5,
   };
 
   let raw: ProxyTier[];
   if (!groups.length) {
     if (explicitCountry) {
-      const rest = remainingCleanResidentialTiers(explicitCountry);
       raw = [
-        { label: `auto-${explicitCountry.toLowerCase()}`, config: proxyInput, isFallbackAuto: true, failoverThreshold: 2 },
-        residentialCountryTier(explicitCountry),
+        { label: `auto-${explicitCountry.toLowerCase()}`, config: proxyInput, isFallbackAuto: true, failoverThreshold: 3 },
         autoGlobalTier,
-        ...rest.slice(0, 3),
+        residentialCountryTier(explicitCountry),
       ];
     } else {
-      const rest = remainingCleanResidentialTiers(country);
       raw = [
         autoGlobalTier,
+        { label: `auto-${country.toLowerCase()}`, config: { useApifyProxy: true, apifyProxyCountry: country }, isFallbackAuto: true, failoverThreshold: 3 },
         residentialCountryTier(country),
-        { label: `auto-${country.toLowerCase()}`, config: { useApifyProxy: true, apifyProxyCountry: country }, isFallbackAuto: true, failoverThreshold: 2 },
-        ...rest.slice(0, 3),
       ];
     }
   } else if (groups.includes('RESIDENTIAL')) {
@@ -336,7 +333,7 @@ export class ApifyProxySession {
   }
 }
 
-const MAX_PROXY_REQUEST_TIMEOUT_MS = 15_000;
+const MAX_PROXY_REQUEST_TIMEOUT_MS = 10_000;
 
 export type RotateReason = 'per_request' | 'rate_limited' | 'challenge' | 'network';
 
@@ -367,6 +364,23 @@ function isDataEndpointPath(path: string): boolean {
     || path.includes('/batchexecute')
     || path.includes('/trendingsearches')
     || path === '/trending';
+}
+
+function hasNonEmptySetCookie(headers: Record<string, string>): boolean {
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === 'set-cookie' && value.trim().length > 0) return true;
+  }
+  return false;
+}
+
+function isBootstrapCookieRateLimit(path: string, response: Pick<TransportResponse, 'status' | 'headers'>): boolean {
+  return response.status === 429
+    && (path === '/trends/' || path === '/trends/explore')
+    && hasNonEmptySetCookie(response.headers);
+}
+
+function isOptionalWidgetPath(path: string): boolean {
+  return path.includes('/widgetdata/relatedsearches');
 }
 
 /**
@@ -430,9 +444,14 @@ export function createRotatingTransport(
       }
       throw error;
     }
+    if (isBootstrapCookieRateLimit(path, response)) {
+      return response;
+    }
     const reason = isRateLimitResponse(response) ? 'rate_limited' : isChallengeResponse(response) ? 'challenge' : null;
     if (reason) {
-      session.recordOutcome?.(false);
+      if (!(reason === 'rate_limited' && isOptionalWidgetPath(path))) {
+        session.recordOutcome?.(false);
+      }
       const rotated = await rotate(reason, path, host);
       rotateBeforeNext = Boolean(!rotated && options.rotatePerRequest);
       if (reason === 'rate_limited' && (rotated || options.rotatePerRequest)) {
