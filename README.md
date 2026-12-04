@@ -267,7 +267,7 @@ Inputs, time windows, defaults, and envelope fields are in the [reference](docs/
 | `gtfa compare <kw> [<kw> ...]` | Relative interest for 1–5 distinct keywords (also `--query` mode); optional `--calibrate` for `batchVolume` and `--egress`. |
 | `gtfa now --geo US` | Trending Now by country; `--hours` is the Now window; supports `--egress`. |
 | `gtfa baselines [--sync]` | Inspect the active MEKA calibration baseline catalog or manually sync the latest catalog from `meka.im`. |
-| `gtfa doctor` | Check Node, Google Trends reachability, proxy, and one `gpts` US 24h fetch. `--timeout MS` bounds each network check; a challenge or HTTP 429 stops before the live fetch. `--json` for machines. |
+| `gtfa doctor` | Check Node, Google Trends reachability, proxy, and one `gpts` US 24h fetch without automatic retries. `--timeout MS` bounds each network check; a reachability challenge or HTTP 429 skips the live fetch. Supplied cooldowns are preserved as `checks[].retryAfterSec`. `--json` for machines. |
 
 Full flags and examples: [reference](docs/reference.md#cli-surface).
 
