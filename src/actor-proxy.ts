@@ -7,12 +7,32 @@ import {
   type Transport,
 } from './transport.js';
 
-/** Build an Actor origin rotation order starting from a random regional domain and putting `trends.google.com` last. */
+const ANGLOPHONE_REGIONAL_ORIGINS = new Set<string>([
+  'https://trends.google.co.uk',
+  'https://trends.google.ca',
+  'https://trends.google.com.au',
+]);
+
+function shuffleOrigins(origins: readonly string[], random: () => number): string[] {
+  const copy = [...origins];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const raw = Math.floor(random() * (i + 1));
+    const j = Number.isFinite(raw) ? ((raw % (i + 1)) + (i + 1)) % (i + 1) : 0;
+    [copy[i], copy[j]] = [copy[j]!, copy[i]!];
+  }
+  return copy;
+}
+
+/** Build an Actor origin rotation order: randomized non-Anglophone regional domains, then randomized Anglophone regional domains, then `trends.google.com` last. */
 export function buildActorOrigins(random: () => number = Math.random): string[] {
   const regional = TRENDS_ORIGINS.slice(1);
-  const raw = Math.floor(random() * regional.length);
-  const start = Number.isFinite(raw) ? ((raw % regional.length) + regional.length) % regional.length : 0;
-  return [...regional.slice(start), ...regional.slice(0, start), TRENDS_ORIGINS[0]];
+  const nonAnglophone = regional.filter(origin => !ANGLOPHONE_REGIONAL_ORIGINS.has(origin));
+  const anglophone = regional.filter(origin => ANGLOPHONE_REGIONAL_ORIGINS.has(origin));
+  return [
+    ...shuffleOrigins(nonAnglophone, random),
+    ...shuffleOrigins(anglophone, random),
+    TRENDS_ORIGINS[0],
+  ];
 }
 
 /** Default proxy configuration exposed by the Actor input schema. */
@@ -75,6 +95,7 @@ function residentialCountryTier(countryCode: string): ProxyTier {
   return {
     label: `residential-${countryCode.toLowerCase()}`,
     config: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: countryCode },
+    failoverThreshold: 2,
   };
 }
 
@@ -84,7 +105,7 @@ function remainingCleanResidentialTiers(excludeCountry: string): ProxyTier[] {
     .map(residentialCountryTier);
 }
 
-function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyTier[] {
+export function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyTier[] {
   const country = preferredProxyCountry(geo);
   const explicitCountry = typeof proxyInput.apifyProxyCountry === 'string' && proxyInput.apifyProxyCountry.trim()
     ? proxyInput.apifyProxyCountry.trim().toUpperCase()
@@ -101,7 +122,7 @@ function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyT
     label: 'auto-global',
     config: { useApifyProxy: true },
     isFallbackAuto: true,
-    failoverThreshold: 6,
+    failoverThreshold: 4,
   };
 
   let raw: ProxyTier[];
@@ -125,8 +146,8 @@ function buildApifyProxyTiers(proxyInput: ActorProxyInput, geo?: string): ProxyT
     }
   } else if (groups.includes('RESIDENTIAL')) {
     const primary = explicitCountry
-      ? { label: `residential-${explicitCountry.toLowerCase()}`, config: proxyInput }
-      : { label: `residential-${country.toLowerCase()}`, config: { ...proxyInput, apifyProxyCountry: country } };
+      ? { label: `residential-${explicitCountry.toLowerCase()}`, config: proxyInput, failoverThreshold: 2 }
+      : { label: `residential-${country.toLowerCase()}`, config: { ...proxyInput, apifyProxyCountry: country }, failoverThreshold: 2 };
     const rest = remainingCleanResidentialTiers(explicitCountry ?? country);
     raw = [
       primary,
@@ -202,7 +223,7 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
       const url = await session.rotate();
       if (!url) continue;
       if (index === 0) {
-        return { session, mode: 'requested', rotatePerRequest: true };
+        return { session, mode: 'requested', rotatePerRequest: false };
       }
       const mode = tier.isFallbackAuto ? 'fallback-auto-proxy' : 'requested';
       deps.onFallback?.(
@@ -210,7 +231,7 @@ export async function resolveActorProxySession(rawInput: unknown, deps: ResolveA
           ? `Requested Apify proxy failed (${firstFailureReason ?? 'unavailable'}); falling back to default Apify proxy (${tier.label}).`
           : `Primary Apify proxy tier failed (${firstFailureReason ?? 'unavailable'}); using ${tier.label}.`,
       );
-      return { session, mode, rotatePerRequest: true, fallbackReason: firstFailureReason };
+      return { session, mode, rotatePerRequest: false, fallbackReason: firstFailureReason };
     } catch (error) {
       lastError = error;
       firstFailureReason ??= errorLabel(error);
@@ -315,6 +336,8 @@ export class ApifyProxySession {
   }
 }
 
+const MAX_PROXY_REQUEST_TIMEOUT_MS = 15_000;
+
 export type RotateReason = 'per_request' | 'rate_limited' | 'challenge' | 'network';
 
 export interface RotatingTransportOptions {
@@ -322,16 +345,20 @@ export interface RotatingTransportOptions {
   createTransport?: (proxyUrl: string) => Transport;
   /** Rotate to a fresh proxy session before each subsequent request after the first. */
   rotatePerRequest?: boolean;
-  /** Called after a successful proxy-session rotation (safe path + tier only; no credentials/queries). */
-  onRotate?: (reason: RotateReason, info: { path: string; tier: string }) => void;
+  /** Called after a successful proxy-session rotation (safe host/path + tier only; no credentials/queries). */
+  onRotate?: (reason: RotateReason, info: { host?: string; path: string; tier: string }) => void;
   /** Called when consecutive failures trigger a proxy tier failover. */
-  onTierSwitch?: (info: { from: string; to: string; path: string; reason: 'rate_limited' | 'challenge' | 'network' }) => void;
+  onTierSwitch?: (info: { from: string; to: string; host?: string; path: string; reason: 'rate_limited' | 'challenge' | 'network' }) => void;
   /** Called when rotation fails; the current transport stays in use. */
   onError?: (error: unknown) => void;
 }
 
 function safeEndpointPath(rawUrl: string): string {
   try { return new URL(rawUrl).pathname; } catch { return '<invalid-url>'; }
+}
+
+function safeEndpointHost(rawUrl: string): string | undefined {
+  try { return new URL(rawUrl).hostname || undefined; } catch { return undefined; }
 }
 
 function isDataEndpointPath(path: string): boolean {
@@ -357,7 +384,7 @@ export function createRotatingTransport(
   let rotating: Promise<boolean> | null = null;
   let rotateBeforeNext = false;
 
-  const rotate = async (reason: RotateReason, path: string): Promise<boolean> => {
+  const rotate = async (reason: RotateReason, path: string, host?: string): Promise<boolean> => {
     rotating ??= (async () => {
       try {
         const previousTier = session.currentTierLabel ?? 'default';
@@ -368,9 +395,9 @@ export function createRotatingTransport(
           void Promise.resolve().then(() => previous.close?.()).catch(() => {});
           const nextTier = session.currentTierLabel ?? 'default';
           if (nextTier !== previousTier && reason !== 'per_request') {
-            options.onTierSwitch?.({ from: previousTier, to: nextTier, path, reason });
+            options.onTierSwitch?.({ from: previousTier, to: nextTier, ...(host !== undefined ? { host } : {}), path, reason });
           }
-          options.onRotate?.(reason, { path, tier: nextTier });
+          options.onRotate?.(reason, { ...(host !== undefined ? { host } : {}), path, tier: nextTier });
           return true;
         }
       } catch (error) {
@@ -383,19 +410,22 @@ export function createRotatingTransport(
 
   return async request => {
     const path = safeEndpointPath(request.url);
+    const host = safeEndpointHost(request.url);
+    const timeoutMs = Math.min(request.timeoutMs ?? MAX_PROXY_REQUEST_TIMEOUT_MS, MAX_PROXY_REQUEST_TIMEOUT_MS);
+    const cappedRequest = timeoutMs === request.timeoutMs ? request : { ...request, timeoutMs };
     if (rotateBeforeNext) {
       rotateBeforeNext = false;
-      await rotate('per_request', path);
+      await rotate('per_request', path, host);
     }
     let response: Awaited<ReturnType<Transport>>;
     try {
-      response = await current(request);
+      response = await current(cappedRequest);
     } catch (error) {
       session.recordOutcome?.(false);
       // A failed proxy connection (for example a dead residential exit) gets a
       // fresh session before the caller retries.
       if (!request.signal?.aborted) {
-        const rotated = await rotate('network', path);
+        const rotated = await rotate('network', path, host);
         rotateBeforeNext = Boolean(!rotated && options.rotatePerRequest);
       }
       throw error;
@@ -403,7 +433,7 @@ export function createRotatingTransport(
     const reason = isRateLimitResponse(response) ? 'rate_limited' : isChallengeResponse(response) ? 'challenge' : null;
     if (reason) {
       session.recordOutcome?.(false);
-      const rotated = await rotate(reason, path);
+      const rotated = await rotate(reason, path, host);
       rotateBeforeNext = Boolean(!rotated && options.rotatePerRequest);
       if (reason === 'rate_limited' && (rotated || options.rotatePerRequest)) {
         return { ...response, rotated: true };
