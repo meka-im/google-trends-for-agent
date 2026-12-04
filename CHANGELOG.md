@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.61 — 2026-12-04
+
+### Allow rolling-window timestamp shifts across batch and retry calibration
+- Relax cross-run timestamp equality checks in `estimateBatch()` so valid same-batch anchor comparisons survive relative-window hour/day rollovers instead of failing with `reason: 'samples'`, applying `projectToDisplayCurve()` only when display curves share timestamps (`PR #51`, `src/dashboard-batch.ts`).
+- Guard 5-term `via` inference with display/round alignment and track `attempted` terms so skipped 5th terms still calibrate directly in round 2 under both automatic and pinned anchor modes (`PR #51`, `src/dashboard-batch.ts`).
+- Allow `singleVolume()` and `trends_snapshot` multi-tier retries to calibrate whenever fresh round-2 curves contain settled points, avoiding spurious `WINDOW_MISMATCH` errors across rolling boundaries (`PR #51`, `src/dashboard-single.ts`, `src/tools.ts`).
+
 ## 0.2.60 — 2026-12-04
 
 ### 13-origin Google Trends regional domain rotation to eliminate HTTP 429 saturation
