@@ -91,7 +91,7 @@ export function calibrateTraffic(termPoints: readonly CalibrationPoint[], anchor
   const trafficAverage = factor === null ? null : round(mean(trafficValues));
   const trafficLatest = factor === null ? null : trafficFor(kept.at(-1)?.value ?? 0);
   const settled = settledPoints(termMarked, opts.filter).filter(p => !p.gap);
-  const trafficSettledLatest = factor === null ? null : trafficFor(settled.at(-1)?.value ?? 0);
+  const trafficSettledLatest = factor === null || !settled.length ? null : trafficFor(settled.at(-1)!.value);
   const trafficPeak = factor === null ? null : Math.max(0, ...trafficValues);
   const gapCount = termMarked.length - kept.length;
   const termAverageScore = mean(kept.map(p => p.value));

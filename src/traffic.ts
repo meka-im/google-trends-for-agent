@@ -3,10 +3,16 @@ import type { TrendsFilter } from './filter.js';
 import { automaticAnchorFor, BASELINE_CATALOG } from './baseline-catalog.js';
 import { getActiveMekaBaselines, mekaAnchorsFor } from './dsh-baselines.js';
 
-export interface Anchor { term: string; dailySearches?: number; tolerance?: number; geo: string }
+export interface Anchor { term: string; dailySearches?: number; tolerance?: number; geo: string; dailyOnly?: boolean }
 /** Optional per-window overrides; short = now 1-H / now 4-H / now 1-d, long = everything else. */
 export interface WindowAnchors { short?: string; long?: string }
-export interface Baselines { version: 2; anchors: Anchor[]; windowAnchors?: WindowAnchors }
+export interface Baselines {
+  version: 2;
+  anchors: Anchor[];
+  windowAnchors?: WindowAnchors;
+  /** Windows populated automatically by baselinesForActor rather than pinned by the user. */
+  autoWindowAnchors?: ('short' | 'long')[];
+}
 
 /** Windows measured in hours or one day. */
 export const SHORT_WINDOWS = ['now 1-H', 'now 4-H', 'now 1-d'] as const;
@@ -15,8 +21,8 @@ export const SHORT_WINDOWS = ['now 1-H', 'now 4-H', 'now 1-d'] as const;
 export const BUILTIN_ANCHORS: readonly Anchor[] = BASELINE_CATALOG.map(({ term, geo, dailySearches, tolerance }) => ({ term, geo, dailySearches, tolerance }));
 
 function activeBuiltins(): Anchor[] {
-  return getActiveMekaBaselines().anchors.map(({ term, geo, dailySearches }) => ({
-    term, geo, dailySearches, tolerance: 0.5,
+  return getActiveMekaBaselines().anchors.map(({ term, geo, dailySearches, dailyOnly }) => ({
+    term, geo, dailySearches, tolerance: 0.5, ...(dailyOnly ? { dailyOnly: true } : {}),
   }));
 }
 
@@ -74,6 +80,11 @@ export function baselinesForActor(geo: string, baselines?: Baselines): Baselines
   const key = (anchor: Anchor) => JSON.stringify([anchor.term.trim().toLowerCase(), anchor.geo.trim().toUpperCase()]);
   const overridden = new Set(user.map(key));
   const builtins = activeBuiltins();
+  const isAuto = (w: 'short' | 'long') => !baselines?.windowAnchors?.[w]?.trim() || Boolean(baselines?.autoWindowAnchors?.includes(w));
+  const autoWindowAnchors: ('short' | 'long')[] = [
+    ...(isAuto('short') ? ['short' as const] : []),
+    ...(isAuto('long') ? ['long' as const] : []),
+  ];
   return {
     version: 2,
     anchors: [...user, ...builtins.filter(anchor => (anchor.geo !== '' || geo.trim() === '') && !overridden.has(key(anchor)))],
@@ -81,6 +92,7 @@ export function baselinesForActor(geo: string, baselines?: Baselines): Baselines
       short: defaultAnchorFor('now 1-d', baselines, geo),
       long: defaultAnchorFor('now 7-d', baselines, geo),
     },
+    ...(autoWindowAnchors.length ? { autoWindowAnchors } : {}),
   };
 }
 /** Validate a version 2 baselines value; version 1 is rejected rather than translated. */
@@ -113,7 +125,19 @@ export function parseBaselines(parsed: unknown, source = 'baselines'): Baselines
       if (!known(trimmed)) invalid(`${label}windowAnchors.${key} "${trimmed}" is not in anchors or the built-in anchors`);
     }
   }
-  return { version: 2, anchors, ...(row.windowAnchors !== undefined ? { windowAnchors: row.windowAnchors as WindowAnchors } : {}) };
+  let autoWindowAnchors: ('short' | 'long')[] | undefined;
+  if (row.autoWindowAnchors !== undefined) {
+    if (!Array.isArray(row.autoWindowAnchors) || row.autoWindowAnchors.some(w => w !== 'short' && w !== 'long')) {
+      invalid(`${label}"autoWindowAnchors" entries must be "short" or "long"`);
+    }
+    autoWindowAnchors = [...new Set(row.autoWindowAnchors as ('short' | 'long')[])];
+  }
+  return {
+    version: 2,
+    anchors,
+    ...(row.windowAnchors !== undefined ? { windowAnchors: row.windowAnchors as WindowAnchors } : {}),
+    ...(autoWindowAnchors?.length ? { autoWindowAnchors } : {}),
+  };
 }
 
 /** Load a version 2 baselines file; version 1 is rejected rather than translated. */

@@ -344,14 +344,14 @@ describe('cross-surface alignment (API / CLI / MCP / Actor / DSH)', () => {
       expect(out).toMatchObject({
         ok: true,
         status: 'ok',
-        anchor: { term: 'kph to mph', dailySearches: 1600, level: 24, ratio: 1.25 },
-        anchor7d: { term: 'kph to mph', dailySearches: 1600, level: 24, ratio: 1.25 },
+        anchor: { term: 'kph to mph', dailySearches: 1600, level: 24, ratio: 1.19 },
+        anchor7d: { term: 'kph to mph', dailySearches: 1600, level: 24, ratio: 1.19 },
         traffic: { average: 1909 },
         traffic7d: { average: 1909 },
         verdict: { label: 'rising' },
         calibration: { status: 'ok', rounds: [['sudoku'], ['kph to mph', 'oz to ml']] },
       });
-      expect(out.summary).toContain('niche-term ≈ 1.9k searches/day (US·7d), 1.25× kph to mph; rising');
+      expect(out.summary).toContain('niche-term ≈ 1.9k searches/day (US·7d), 1.19× kph to mph; rising');
     }
   });
 

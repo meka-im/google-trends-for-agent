@@ -316,7 +316,15 @@ export async function trafficSnapshotEnvelope(snap: TermSnapshot, opts: TrafficE
 
 /** Failure envelope used by the CLI/MCP wrapper for unexpected (non-upstream) errors. */
 export function trafficSnapshotError(term: string, message: string, filter: Partial<TrendsFilter> = {}) {
-  const f = resolveFilter(filter);
+  let f: Pick<TrendsFilter, 'geo' | 'time'>;
+  try {
+    f = resolveFilter(filter);
+  } catch {
+    f = {
+      geo: (filter.geo ?? 'US').trim().toUpperCase(),
+      time: filter.time ?? 'now 7-d',
+    };
+  }
   return {
     ok: false as const, schemaVersion: 1 as const, status: 'error' as const,
     error: { code: 'INVALID_INPUT' as const, message },

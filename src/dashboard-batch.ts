@@ -117,7 +117,7 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
     const prior = (previous.result.batchVolume as BatchResult | undefined)?.series.find(s =>
       normalizeTerm(s.keyword) === normalizeTerm(term.keyword) && s.traffic.average !== null);
     const base = prior?.anchor && refs.lookup(prior.anchor.term);
-    if (prior && base && anchorDailySearches(base) === prior.anchor?.dailySearches && (!pinned || pinned.term === base.term)) {
+    if (prior && base && anchorDailySearches(base) === prior.anchor?.dailySearches && (!pinned || normalizeTerm(pinned.term) === normalizeTerm(base.term))) {
       const projected = projectToDisplayCurve(prior, term.points, filter);
       const projectedTimes = projected.points.map(p => ({ time: p.t, value: p.value ?? 0 }));
       if (aligned(term.points, projectedTimes)) {

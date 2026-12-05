@@ -293,6 +293,8 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
         const calibrated = await applySnapshotMultiTierCalibration(a.snapshot, env, {
           ...(forcedAnchor ? { anchor: forcedAnchor } : {}),
           ...(settings.baselines ? { baselines: settings.baselines } : {}),
+          svg,
+          ...(tz !== undefined ? { timeZone: tz } : {}),
           runCompare: keywords => compareTrends(keywords, {
             geo: volFilter.geo,
             timeRange: filter.time,

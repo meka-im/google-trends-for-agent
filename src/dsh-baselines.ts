@@ -173,9 +173,9 @@ export function parseMekaBaselinesJson(raw: unknown): { version: string; anchors
       if (!itemValue || typeof itemValue !== 'object' || Array.isArray(itemValue)) continue;
       const item = itemValue as Record<string, unknown>;
       const term = typeof item.term === 'string' ? item.term.trim() : '';
-      const dailySearches = typeof item.dailySearches === 'number' && Number.isFinite(item.dailySearches) && item.dailySearches > 0
-        ? Math.round(item.dailySearches) : null;
-      if (!term || term.length > 160 || dailySearches === null) continue;
+      const dailySearches = typeof item.dailySearches === 'number' && Number.isFinite(item.dailySearches)
+        ? Math.round(item.dailySearches) : 0;
+      if (!term || term.length > 160 || dailySearches <= 0) continue;
       const key = `${geo}\u0000${term.toLowerCase()}`;
       if (seen.has(key)) continue;
       seen.add(key);

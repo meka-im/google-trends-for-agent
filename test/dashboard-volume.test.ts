@@ -6,7 +6,8 @@ import { estimateBatch, recoverComparisonCurves } from '../src/dashboard-batch.j
 import { calibratedComparison } from '../src/dashboard-comparison.js';
 import { estimateRequest } from '../src/dashboard-estimate.js';
 import { singleVolume } from '../src/dashboard-single.js';
-import { calibratedSnapshot } from '../src/dashboard-volume.js';
+import { calibratedSnapshot, volumeFilter, volumeReferences } from '../src/dashboard-volume.js';
+import { baselinesForActor, parseBaselines } from '../src/traffic.js';
 import { createTools } from '../src/tools.js';
 import type { Transport } from '../src/transport.js';
 import type { QueryRecord, SavedQuery } from '../src/query-history-types.js';
@@ -542,5 +543,56 @@ describe('one-batch dashboard comparison', () => {
     const blocked = await calibratedComparison({ keywords: ['Alpha', 'Beta'] }, { geo: 'US' },
       vi.fn(async () => ({ ok: false, status: 'blocked', error: { code: 'RATE_LIMITED', retryAfterSec: 600 }, series: [] })), () => {});
     expect(blocked).toMatchObject({ ok: false, status: 'blocked', error: { code: 'RATE_LIMITED', retryAfterSec: 600 } });
+  });
+
+  it('prevents dailyOnly leakage and synthetic windowAnchors locking in baselinesForActor, trims whitespace anchor, and matches pinned terms case-insensitively on batch reuse', async () => {
+    const actorBaselines = parseBaselines(JSON.parse(JSON.stringify(baselinesForActor('US'))));
+    const refs7d = volumeReferences(volumeFilter('US', 'now 7-d'), { geo: 'US', baselines: actorBaselines });
+    expect(refs7d.pinned).toBeUndefined();
+    expect(refs7d.available[0]).toMatchObject({ term: 'kph to mph', dailySearches: 1600 });
+    expect(refs7d.available.some(a => a.term === 'psi to bar')).toBe(false);
+
+    const refs1m = volumeReferences(volumeFilter('US', 'today 1-m'), { geo: 'US', baselines: actorBaselines });
+    expect(refs1m.pinned).toBeUndefined();
+    expect(refs1m.available[0]).toMatchObject({ term: 'psi to bar', dailySearches: 480 });
+
+    const explicitShort = baselinesForActor('CA', parseBaselines({
+      version: 2,
+      anchors: [{ term: 'stopwatch', geo: 'CA', dailySearches: 160000 }],
+      windowAnchors: { short: 'stopwatch' },
+    }));
+    expect(volumeReferences(volumeFilter('CA', 'now 1-d'), { geo: 'CA', baselines: explicitShort }).pinned).toBe('stopwatch');
+    expect(volumeReferences(volumeFilter('CA', 'now 7-d'), { geo: 'CA', baselines: explicitShort }).pinned).toBeUndefined();
+
+    const whitespacePin = volumeReferences(volumeFilter('US', 'now 7-d'), { geo: 'US', anchor: '   ' });
+    expect(whitespacePin.pinned).toBeUndefined();
+
+    const reuseDates = Array.from({ length: 30 }, (_, i) => new Date(Date.UTC(2026, 9, 1 + i)).toISOString());
+    const current = {
+      record: { terms: ['Alpha'], geo: 'US', time: 'today 1-m' },
+      result: { series: [{ keyword: 'Alpha', points: reuseDates.map(t => ({ t, value: 50 })) }] },
+    } as SavedQuery;
+    const prior = {
+      record: { terms: ['Alpha'], geo: 'US', time: 'today 1-m' },
+      result: {
+        series: [{ keyword: 'Alpha', points: reuseDates.map(t => ({ t, value: 50 })) }],
+        batchVolume: {
+          requestId: 'prior',
+          complete: true,
+          rounds: [],
+          runs: [],
+          series: [{
+            keyword: 'Alpha',
+            anchor: { term: 'sudoku', dailySearches: 88000, tolerance: 0.5 },
+            traffic: { unit: 'searches/day', average: 44000, latest: 44000, settledLatest: 44000, peak: 44000, low: 22000, high: 66000, gapCount: 0 },
+            points: reuseDates.map(t => ({ t, value: 44000 })),
+          }],
+        },
+      },
+    } as SavedQuery;
+    const compare = vi.fn();
+    const reused = await estimateBatch(current, { geo: 'US', anchor: ' Sudoku ' }, 'case-reuse', compare, async () => {}, async () => prior);
+    expect(compare).not.toHaveBeenCalled();
+    expect(reused.series[0]).toMatchObject({ keyword: 'Alpha', reused: true, anchor: { term: 'sudoku' } });
   });
 });

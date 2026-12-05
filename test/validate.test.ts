@@ -10,6 +10,7 @@ import { runAskCli } from '../src/ask-cli.js';
 import { snapshotTrafficTerm, trafficSnapshotEnvelope } from '../src/trends-snapshot.js';
 import { verdictEnvelope } from '../src/tools.js';
 import { loadBaselines } from '../src/traffic.js';
+import { calibrateTraffic } from '../src/calibration.js';
 import type { queryTrends } from '../src/api.js';
 const dirs: string[] = [];
 async function store() { const dir = await mkdtemp(join(tmpdir(), 'gtfa-')); dirs.push(dir); return new SnapshotStore(dir); }
@@ -437,4 +438,20 @@ it('ask CLI honors GTFA_SNAPSHOT_DIR and lets --store take precedence', async ()
   } finally {
     if (prev === undefined) delete process.env.GTFA_SNAPSHOT_DIR; else process.env.GTFA_SNAPSHOT_DIR = prev;
   }
+});
+
+it('calibrateTraffic returns settledLatest: null when settled points are empty (1-point or 2-point daily non-now series)', () => {
+  const single = calibrateTraffic(
+    [{ time: '2026-11-01T00:00:00.000Z', value: 50 }],
+    [{ time: '2026-11-01T00:00:00.000Z', value: 50 }],
+    { filter: { ...DEFAULT_FILTER, time: 'now 7-d' }, dailySearches: 1000, tolerance: 0.5 },
+  );
+  expect(single.traffic).toMatchObject({ average: 1000, latest: 1000, peak: 1000, settledLatest: null });
+
+  const twoDaily = calibrateTraffic(
+    [{ time: '2026-11-01T00:00:00.000Z', value: 40 }, { time: '2026-11-02T00:00:00.000Z', value: 60 }],
+    [{ time: '2026-11-01T00:00:00.000Z', value: 50 }, { time: '2026-11-02T00:00:00.000Z', value: 50 }],
+    { filter: { ...DEFAULT_FILTER, time: 'today 1-m' }, dailySearches: 1000, tolerance: 0.5 },
+  );
+  expect(twoDaily.traffic).toMatchObject({ average: 1000, latest: 1200, peak: 1200, settledLatest: null });
 });

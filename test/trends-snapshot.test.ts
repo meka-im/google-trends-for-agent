@@ -6,10 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createServer } from '../src/mcp.js';
-import { askEnvelope, SCHEMA_VERSION } from '../src/tools.js';
+import { askEnvelope, createTools, SCHEMA_VERSION } from '../src/tools.js';
 import { runSnapshotCli } from '../src/snapshot-cli.js';
-import { SnapshotStore, snapshotTerm, type TermSnapshot } from '../src/snapshot.js';
-import { fetchTrafficSnapshot, snapshotTrafficTerm, trafficSnapshotEnvelope } from '../src/trends-snapshot.js';
+import { LOW_SAMPLE_WARNING, SnapshotStore, snapshotTerm, type TermSnapshot } from '../src/snapshot.js';
+import { fetchTrafficSnapshot, snapshotTrafficTerm, trafficSnapshotEnvelope, trafficSnapshotError } from '../src/trends-snapshot.js';
 import type { Baselines } from '../src/traffic.js';
 import type { Transport } from '../src/transport.js';
 
@@ -662,10 +662,10 @@ describe('trends_snapshot schema and CLI', () => {
     expect(out.calibration.rounds).toHaveLength(2);
     expect(out.calibration.rounds[0]).toEqual(['sudoku']);
     expect(out.calibration.rounds[1]).toContain('psi to bar');
-    expect(out.anchor).toMatchObject({ term: 'psi to bar', dailySearches: 480, level: 24, ratio: 1.25 });
+    expect(out.anchor).toMatchObject({ term: 'psi to bar', dailySearches: 480, level: 24, ratio: 1.21 });
     expect(out.traffic.average).toBe(579);
     expect(out.verdict.label).toBe('rising');
-    expect(out.summary).toContain('niche-term ≈ 579 searches/day (US·1m), 1.25× psi to bar; rising');
+    expect(out.summary).toContain('niche-term ≈ 579 searches/day (US·1m), 1.21× psi to bar; rising');
     expect(out.series.points[0]).toMatchObject({ score: 15 });
     expect(out.series.points.at(-1)).toMatchObject({ score: 45 });
     expect(out.series.anchorPoints[0]).toMatchObject({ score: 24 });
@@ -708,6 +708,202 @@ describe('trends_snapshot schema and CLI', () => {
     } finally {
       if (prevStore === undefined) delete process.env.GTFA_SNAPSHOT_DIR; else process.env.GTFA_SNAPSHOT_DIR = prevStore;
       if (prevChart === undefined) delete process.env.GTFA_CHART_DIR; else process.env.GTFA_CHART_DIR = prevChart;
+    }
+  });
+
+  it('round-2 rescue strips stale low-sample/weak-anchor warnings, preserves unrelated warnings, and re-renders saved SVGs', async () => {
+    const storeDir = temp(), chartDir = temp();
+    const hours = Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2026, 9, 24, i)).toISOString());
+    const transport: Transport = async req => {
+      if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=x; Path=/' }, body: '' };
+      const url = new URL(req.url);
+      if (url.pathname.endsWith('/explore')) {
+        const parsed = JSON.parse(url.searchParams.get('req') ?? '{}') as { comparisonItem?: Array<{ keyword: string }> };
+        const items = parsed.comparisonItem ?? [];
+        const isR2 = items.some(item => item.keyword.toLowerCase() === 'kph to mph');
+        return {
+          status: 200,
+          headers: {},
+          body: `)]}'\n${JSON.stringify({
+            widgets: [
+              {
+                id: 'TIMESERIES',
+                token: isR2 ? 'tok-r2' : 'tok-r1',
+                request: {
+                  time: '2026-10-24 2026-10-31',
+                  resolution: 'HOUR',
+                  locale: 'en-US',
+                  requestOptions: { property: '', backend: 'IZG', category: 0 },
+                  comparisonItem: items.map(item => ({ geo: { country: 'US' }, complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] } })),
+                },
+              },
+              ...items.map((item, index) => ({
+                id: items.length === 1 ? 'RELATED_QUERIES' : `RELATED_QUERIES_${index}`,
+                token: `tok-rq-${index}`,
+                request: {
+                  restriction: {
+                    geo: { country: 'US' },
+                    time: '2026-10-24 2026-10-31',
+                    complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] },
+                  },
+                  metric: ['TOP', 'RISING'],
+                  requestOptions: { property: '', backend: 'IZG', category: 0 },
+                },
+              })),
+            ],
+          })}`,
+        };
+      }
+      if (url.pathname.endsWith('/multiline')) {
+        const isR2 = url.searchParams.get('req')?.includes('kph to mph');
+        const points = hours.map((iso, index) => {
+          const values = isR2
+            ? [index < 6 ? 15 : 45, 24, 80]
+            : [0, 100];
+          return {
+            time: String(Math.floor(Date.parse(iso) / 1000)),
+            formattedTime: iso.slice(0, 16),
+            formattedAxisTime: iso.slice(11, 16),
+            value: values,
+            hasData: values.map(() => true),
+            formattedValue: values.map(String),
+            isPartial: index === hours.length - 1,
+          };
+        });
+        return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { timelineData: points } })}` };
+      }
+      if (url.pathname.endsWith('/relatedsearches')) {
+        return { status: 429, headers: {}, body: 'rate limited' };
+      }
+      throw new Error(`Unexpected request: ${req.url}`);
+    };
+
+    const snapshotTool = createTools({ transport, minIntervalMs: 0, snapshotDir: storeDir, chartDir, defaultMaxRetries: 0 })
+      .find(t => t.name === 'trends_snapshot')!;
+    const out = await snapshotTool.execute({ term: 'niche-term', geo: 'US', time: 'now 7-d', svg: true, tz: 'Asia/Shanghai' }) as {
+      ok: boolean;
+      status: string;
+      chart: { svg: string; path: string | null };
+      chart7d: { svg: string; path: string | null };
+      meta: { warnings?: string[] };
+    };
+    expect(out.ok).toBe(true);
+    expect(out.status).toBe('ok');
+    expect(out.meta.warnings ?? []).not.toContain(LOW_SAMPLE_WARNING);
+    expect(out.meta.warnings ?? []).not.toContain('anchor too sparse/weak for calibration; traffic omitted');
+    expect(out.meta.warnings?.some(w => w.includes('relatedQueries[queryIndex=0]: RATE_LIMITED'))).toBe(true);
+    expect(out.chart.svg).toContain('anchor (kph to mph)');
+    expect(out.chart.svg).toContain('Asia/Shanghai');
+    expect(out.chart.svg).not.toContain('No calibrated traffic');
+    expect(out.chart7d.svg).toBe(out.chart.svg);
+    expect(out.chart.path).toBeTruthy();
+    const diskSvg = readFileSync(out.chart.path!, 'utf8');
+    expect(diskSvg).toBe(out.chart.svg);
+    expect(diskSvg).not.toContain('No calibrated traffic');
+
+    // Also verify CLI snapshot with svg: false overwrites the chart file on disk and preserves --tz.
+    const cliStoreDir = temp(), cliChartDir = temp();
+    const cli = await runSnapshotCli(['niche-term', '--time', 'now 7-d', '--json', '--tz', 'Asia/Shanghai', '--store', cliStoreDir, '--chart-dir', cliChartDir], {
+      query: (async (input: { queries: string[] }) => {
+        const isR2 = input.queries.some(q => q.toLowerCase() === 'kph to mph');
+        return {
+          status: 'ok' as const,
+          input,
+          data: {
+            interestOverTime: {
+              timeline: hours.map((time, idx) => ({
+                time,
+                values: isR2 ? [idx < 6 ? 15 : 45, 24, 80] : [0, 100],
+              })),
+            },
+            relatedQueriesByQuery: [{ query: 'niche-term', top: [], rising: [] }],
+          },
+          meta: { fetchedAt: new Date().toISOString(), upstreamRequests: 1, durationMs: 0, warnings: ['upstream note'] },
+        };
+      }) as never,
+    });
+    expect(cli.code).toBe(0);
+    const cliOut = JSON.parse(cli.stdout) as {
+      chart: { svg: string; path: string | null };
+      chart7d: { svg: string; path: string | null };
+      meta: { warnings?: string[] };
+    };
+    expect(cliOut.chart.svg).toBe('');
+    expect(cliOut.chart7d.svg).toBe('');
+    expect(cliOut.meta.warnings).toEqual(['upstream note']);
+    const cliDiskSvg = readFileSync(cliOut.chart.path!, 'utf8');
+    expect(cliDiskSvg).toContain('anchor (kph to mph)');
+    expect(cliDiskSvg).toContain('Asia/Shanghai');
+    expect(cliDiskSvg).not.toContain('No calibrated traffic');
+  });
+
+  it('round-2 keeps anchor level, ratio, and series.points[i].traffic on the same settled-only scale when trailing anchor points spike', async () => {
+    const storeDir = temp();
+    const days = Array.from({ length: 31 }, (_, i) => new Date(Date.UTC(2026, 10, 1 + i)).toISOString());
+    const weekDays = Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2026, 10, 24, i)).toISOString());
+    const query = vi.fn(async (input: { queries: string[]; timeRange?: string }) => {
+      const hasKph = input.queries.some(q => q.toLowerCase() === 'kph to mph');
+      if (hasKph) {
+        return {
+          status: 'ok' as const,
+          input,
+          data: {
+            interestOverTime: {
+              timeline: days.map((time, idx) => ({
+                time,
+                values: input.queries.map((q, slot) => {
+                  if (slot === 0) return idx >= 29 ? 100 : 12;
+                  if (q.toLowerCase() === 'kph to mph') return idx >= 29 ? 100 : 40;
+                  if (q.toLowerCase() === 'psi to bar') return 0;
+                  return 0;
+                }),
+              })),
+            },
+          },
+          meta: { fetchedAt: new Date().toISOString(), upstreamRequests: 1, durationMs: 0, warnings: [] },
+        };
+      }
+      const pts = input.timeRange === 'now 7-d' ? weekDays : days;
+      return timeline(pts.map(time => ({ time, term: 0, anchor: 100 })));
+    });
+
+    const r = await runSnapshotCli(['spike-term', '--time', 'today 1-m', '--json', '--store', storeDir], { query: query as never, chartDir: null });
+    expect(r.code).toBe(0);
+    const out = JSON.parse(r.stdout);
+    // Settled anchor mean is 40 (ignoring trailing unsettled 100s), settled factor = 1600 / 40 = 40.
+    expect(out.anchor).toMatchObject({ term: 'kph to mph', dailySearches: 1600, level: 40, ratio: 0.3 });
+    expect(out.traffic).toMatchObject({ average: 480, settledLatest: 480, latest: 4000, peak: 4000 });
+    expect(out.series.points[0].traffic).toBe(480);
+    expect(out.series.points.at(-1).traffic).toBe(4000);
+    expect(out.calibration.series[0].points.at(-1).value).toBe(4000);
+  });
+
+  it('trafficSnapshotError and CLI snapshot return a clean INVALID_INPUT envelope instead of crashing when gtfa.config.json is malformed', async () => {
+    const dir = temp();
+    writeFileSync(join(dir, 'gtfa.config.json'), '{not-valid-json');
+    const prevCwd = process.cwd();
+    try {
+      process.chdir(dir);
+      const env = trafficSnapshotError('Astra', 'bad config');
+      expect(env).toMatchObject({
+        ok: false,
+        schemaVersion: 1,
+        status: 'error',
+        error: { code: 'INVALID_INPUT', message: 'bad config' },
+        meta: { term: 'Astra', filter: { geo: 'US', time: 'now 7-d' } },
+      });
+
+      const cli = await runSnapshotCli(['Astra', '--json']);
+      expect(cli.code).toBe(4);
+      expect(JSON.parse(cli.stdout)).toMatchObject({
+        ok: false,
+        schemaVersion: 1,
+        status: 'error',
+        error: { code: 'INVALID_INPUT' },
+        meta: { filter: { geo: 'US', time: 'now 7-d' } },
+      });
+    } finally {
+      process.chdir(prevCwd);
     }
   });
 });
