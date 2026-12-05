@@ -509,18 +509,35 @@ export async function startHttpMcpServer(options: HttpMcpServerOptions): Promise
       writeJsonRpcError(res, 404, 'Unknown MCP session; initialize again.', -32001);
       return;
     }
+    const isNew = !entry;
     if (!entry) {
       entry = await createSession();
     }
 
-    await withAbortSignal(res, deadlineMs, signal => runWithRequestSignal(signal, () => entry!.transport.handleRequest(req, res, body)));
-    const assigned = entry.transport.sessionId;
-    if (assigned) {
-      if (!sessions.has(assigned)) sessions.set(assigned, entry);
-    } else {
-      // A rejected non-initialize request never becomes a session; close it.
-      await entry.transport.close().catch(() => {});
-      await entry.mcp.close().catch(() => {});
+    let failed = false;
+    try {
+      await withAbortSignal(res, deadlineMs, signal => runWithRequestSignal(signal, () => entry!.transport.handleRequest(req, res, body)));
+      const assigned = entry.transport.sessionId;
+      if (assigned && !sessions.has(assigned)) sessions.set(assigned, entry);
+    } catch (error) {
+      failed = true;
+      if (res.destroyed) return;
+      if (isAbortError(error)) {
+        if (!res.headersSent) {
+          writeJsonRpcError(res, 504, `The MCP request exceeded the ${Math.round(deadlineMs / 1000)} s deadline.`, -32603);
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
+      throw error;
+    } finally {
+      const assigned = entry.transport.sessionId;
+      if (isNew && (failed || !assigned || !sessions.has(assigned))) {
+        if (assigned && sessions.get(assigned) === entry) sessions.delete(assigned);
+        await entry.transport.close().catch(() => {});
+        await entry.mcp.close().catch(() => {});
+      }
     }
   };
 

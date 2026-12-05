@@ -27,8 +27,8 @@ export async function queryTrends(input: unknown, options: QueryOptions = {}): P
   }
 }
 export function compareTrends(keywords: string[], opts: Omit<TrendsInput, 'queries'> & QueryOptions = {}): Promise<TrendsResponse> {
-  const { transport, minIntervalMs, now, sleep, client, limiter, signal, timeoutSurface, ...input } = opts;
-  return queryTrends({ ...input, queries: keywords }, { transport, minIntervalMs, now, sleep, client, limiter, signal, timeoutSurface });
+  const { transport, minIntervalMs, now, sleep, client, limiter, signal, timeoutSurface, defaultMaxRetries, rotatedMaxRetries, origins, ...input } = opts;
+  return queryTrends({ ...input, queries: keywords }, { transport, minIntervalMs, now, sleep, client, limiter, signal, timeoutSurface, defaultMaxRetries, rotatedMaxRetries, origins });
 }
 export interface BatchOptions extends QueryOptions { stopOnBlocked?: boolean }
 export async function batchTrends(items: readonly unknown[], opts: BatchOptions = {}): Promise<{ status: TrendsResponse['status']; results: (TrendsResponse & { index: number })[] }> {
