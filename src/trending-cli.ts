@@ -1,8 +1,9 @@
 import { parseArgs } from 'node:util';
 import { normalizeTrendingGeos, TRENDING_GEOS } from './geos.js';
-import { fetchTrending, listTrending, type TrendingHours, type TrendingResponse, type TrendingOptions } from './trending.js';
+import { fetchTrending, listTrending, trendsNowToTrendingResponses, type TrendingHours, type TrendingResponse, type TrendingOptions, type TrendsNowEnvelope } from './trending.js';
 import { createTools, nowEnvelope, schemaRejectionEnvelope } from './tools.js';
 import { resolveRuntimeEgress, wrapToolsWithEgress } from './egress.js';
+import { resolveEgress } from './options.js';
 import { csvCell } from './export.js';
 
 export function trendingExitCode(results: TrendingResponse[]): number {
@@ -44,32 +45,58 @@ export async function runTrendingCli(args: string[], options: TrendingOptions = 
     }
     const rawCategories = v.category ?? v.categories;
     const number = (s: string) => { if (!/^\d+$/.test(s) || !Number.isSafeInteger(Number(s))) throw new Error('numeric flags require non-negative integers'); return Number(s); };
-    const input = { hours: (v.hours === undefined ? 24 : number(v.hours)) as TrendingHours, lang: v.lang ?? 'en',
+    if (v.egress !== undefined && !v.egress.trim()) throw new Error('egress must be local, actor-public, or actor-own');
+    const rawEgress = v.egress ?? process.env.GTFA_EGRESS;
+    if (resolveEgress(rawEgress).notice === 'unknown') {
+      throw new Error(`invalid egress "${String(rawEgress).trim()}"; expected local, actor-public, or actor-own`);
+    }
+    if (v.actor !== undefined && !v.actor.trim()) throw new Error('actor must not be empty');
+    const hours = v.hours === undefined ? 24 : number(v.hours);
+    if (![4, 24, 48, 168].includes(hours)) throw new Error('hours must be 4, 24, 48, or 168');
+    if (v.lang !== undefined && !/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)*$/.test(v.lang)) throw new Error('invalid lang');
+    const categories = rawCategories !== undefined ? rawCategories.split(',').map(number) : undefined;
+    if (categories?.some(n => n <= 0)) throw new Error('category ids must be positive integers');
+    const timeoutMs = v.timeout !== undefined ? number(v.timeout) : undefined;
+    if (timeoutMs !== undefined && timeoutMs <= 0) throw new Error('timeout must be positive');
+    const input = { hours: hours as TrendingHours, lang: v.lang ?? 'en',
       ...(v['min-volume'] !== undefined ? { minVolume: number(v['min-volume']) } : {}),
-      ...(v.limit !== undefined ? { limit: number(v.limit) } : {}), ...(rawCategories !== undefined ? { categories: rawCategories.split(',').map(number) } : {}) };
-    const opts = { ...options, ...(v.timeout !== undefined ? { timeoutMs: number(v.timeout) } : {}), ...(v['min-interval'] !== undefined ? { minIntervalMs: number(v['min-interval']) } : {}) };
+      ...(v.limit !== undefined ? { limit: number(v.limit) } : {}), ...(categories !== undefined ? { categories } : {}) };
+    const opts = { ...options, ...(timeoutMs !== undefined ? { timeoutMs } : {}), ...(v['min-interval'] !== undefined ? { minIntervalMs: number(v['min-interval']) } : {}) };
     const all = !!v['all-geos'];
     const geos = normalizeTrendingGeos(all ? 'all' : v['default-geos'] ? 'default' : v.geo!.split(','));
     const runtimeEgress = resolveRuntimeEgress({ egress: v.egress as never, apifyActor: v.actor });
     if (!options.transport && runtimeEgress.egress !== 'local') {
+      if (v['min-volume'] !== undefined || categories !== undefined || (v.lang !== undefined && v.lang !== 'en')) {
+        throw new Error('--min-volume, --category/--categories, and non-English --lang are not supported with Actor egress');
+      }
+      if (timeoutMs !== undefined && (timeoutMs < 1000 || timeoutMs > 60000)) {
+        throw new Error('timeout must be an integer between 1000 and 60000');
+      }
       const tool = wrapToolsWithEgress(createTools(), {
         egress: runtimeEgress.egress,
         apifyToken: runtimeEgress.apifyToken,
         apifyActor: runtimeEgress.apifyActor,
       }).find(item => item.name === 'trends_now')!;
       const envelope = await tool.execute({
-        geos,
+        geos: all ? 'all' : v['default-geos'] ? 'default' : geos,
         hours: input.hours,
         ...(input.limit !== undefined ? { limit: input.limit } : {}),
-        ...(v.timeout !== undefined ? { timeoutMs: number(v.timeout) } : {}),
-      }) as { ok?: boolean; status?: string; error?: { code?: string; message?: string } };
-      const code = !envelope.ok
-        ? (['BLOCKED', 'RATE_LIMITED'].includes(envelope.error?.code ?? '') ? 3 : envelope.error?.code === 'INVALID_INPUT' ? 4 : 1)
-        : envelope.status === 'partial' ? 2 : 0;
-      const stderr = !envelope.ok ? `${envelope.error?.code ?? 'ERROR'}: ${envelope.error?.message ?? envelope.status ?? 'error'}` : '';
-      return { code, stdout: JSON.stringify(envelope, null, pretty ? 2 : undefined), stderr };
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      }) as { ok?: boolean; status?: string; error?: { code?: string; message?: string }; byGeo?: TrendsNowEnvelope['byGeo'] };
+      if (format === 'csv') {
+        results = Array.isArray(envelope.byGeo)
+          ? trendsNowToTrendingResponses({ hours: input.hours, byGeo: envelope.byGeo }, input.hours)
+          : [{ status: 'error', geo: '', hours: input.hours, fetchedAt: new Date().toISOString(), items: [], error: (envelope.error as TrendingResponse['error']) ?? { code: 'NETWORK_ERROR', message: 'error' }, meta: { upstreamRequests: 0, durationMs: 0 } }];
+        result = envelope;
+      } else {
+        const code = !envelope.ok
+          ? (['BLOCKED', 'RATE_LIMITED'].includes(envelope.error?.code ?? '') ? 3 : envelope.error?.code === 'INVALID_INPUT' ? 4 : 1)
+          : envelope.status === 'partial' ? 2 : 0;
+        const stderr = !envelope.ok ? `${envelope.error?.code ?? 'ERROR'}: ${envelope.error?.message ?? envelope.status ?? 'error'}` : '';
+        return { code, stdout: JSON.stringify(envelope, null, pretty ? 2 : undefined), stderr };
+      }
     }
-    if (v.json) { const batch = await listTrending({ ...input, geos }, opts); const invalid = batch.results.find(r => r.error?.code === 'INVALID_INPUT'); result = invalid ? schemaRejectionEnvelope(invalid.error!.message) : nowEnvelope(batch.results, input.hours as TrendingHours); results = batch.results; }
+    else if (v.json) { const batch = await listTrending({ ...input, geos }, opts); const invalid = batch.results.find(r => r.error?.code === 'INVALID_INPUT'); result = invalid ? schemaRejectionEnvelope(invalid.error!.message) : nowEnvelope(batch.results, input.hours as TrendingHours); results = batch.results; }
     else if (!all && geos.length === 1) { const response = await fetchTrending({ ...input, geo: geos[0] }, opts); result = response; results = [response]; }
     else { const batch = await listTrending({ ...input, geos }, opts); result = batch; results = batch.results; }
   } catch (e) {

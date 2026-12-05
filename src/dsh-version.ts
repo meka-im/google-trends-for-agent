@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ActorRunStore } from './actor-run-ledger.js';
 import { parseActorRuntime, type ActorRuntime } from './actor-runtime.js';
 import { BASELINE_CATALOG_REVISION } from './baseline-catalog.js';
 import { GTFA_PUBLIC_ACTOR_ID, type EgressMode } from './options.js';
@@ -222,26 +223,49 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
   const releaseApiUrl = options.releaseApiUrl ?? GTFA_LATEST_RELEASE_API_URL;
 
   let loadedPath: string | null = null;
+  let loadInFlight: { path: string; promise: Promise<void> } | null = null;
   let cache: StoredVersionCache = emptyCache();
   let inFlight: Promise<{ error: VersionCheckErrorCode | null }> | null = null;
+  let writeQueue: Promise<unknown> = Promise.resolve();
 
   const cachePath = () => resolve(options.getSnapshotDir(), CACHE_FILE);
+
+  const serialize = <T>(operation: () => Promise<T>): Promise<T> => {
+    const task = writeQueue.catch(() => {}).then(operation);
+    writeQueue = task;
+    return task;
+  };
 
   const ensureLoaded = async (): Promise<void> => {
     const path = cachePath();
     if (loadedPath === path) return;
-    loadedPath = path;
+    if (loadInFlight && loadInFlight.path === path) {
+      await loadInFlight.promise;
+      return;
+    }
+    const task = (async () => {
+      let loaded: StoredVersionCache;
+      try {
+        const text = await readFile(path, 'utf8');
+        loaded = parseStoredCache(JSON.parse(text));
+      } catch {
+        loaded = emptyCache();
+      }
+      cache = loaded;
+      loadedPath = path;
+    })();
+    loadInFlight = { path, promise: task };
     try {
-      const text = await readFile(path, 'utf8');
-      cache = parseStoredCache(JSON.parse(text));
-    } catch {
-      cache = emptyCache();
+      await task;
+    } finally {
+      if (loadInFlight?.promise === task) loadInFlight = null;
     }
   };
 
   const persist = async (): Promise<void> => {
+    const snapshot = cache;
     try {
-      await writeCacheAtomically(cachePath(), cache);
+      await writeCacheAtomically(cachePath(), snapshot);
     } catch {
       /* Cache persistence is best-effort and must never fail queries or UI. */
     }
@@ -275,12 +299,15 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
         return { error: 'http' };
       }
       const parsed = parseReleasePayload(JSON.parse(text));
-      cache = {
-        ...cache,
-        checkedAt: now().toISOString(),
-        ...(parsed ? { latestRelease: parsed } : {}),
-      };
-      await persist();
+      await serialize(async () => {
+        await ensureLoaded();
+        cache = {
+          ...cache,
+          checkedAt: now().toISOString(),
+          ...(parsed ? { latestRelease: parsed } : {}),
+        };
+        await persist();
+      });
       return { error: null };
     } catch {
       return { error: 'network' };
@@ -354,26 +381,49 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
     if (!trimmed || trimmed in cache.observedActors) return;
     const clearedAtMs = cache.clearedActors?.[trimmed] ? Date.parse(cache.clearedActors[trimmed]!) : Number.NaN;
     try {
-      const store = new QueryHistoryStore(options.getSnapshotDir());
-      const records = await store.list();
+      const snapshotDir = options.getSnapshotDir();
+      const store = new QueryHistoryStore(snapshotDir);
+      const [records, runs] = await Promise.all([
+        store.list(),
+        new ActorRunStore(snapshotDir).list().catch(() => []),
+      ]);
+      const hasTaggedActorOwnRuns = runs.some(run => run.egress === 'actor-own' && Boolean(run.actorId?.trim()));
       let inspected = 0;
       for (const record of records) {
         if (record.egress !== 'actor-own' || record.cached) continue;
         if (Number.isFinite(clearedAtMs) && Date.parse(record.createdAt) <= clearedAtMs) break;
+        const matchingRuns = runs.filter(run => run.queryRecordId === record.id || (record.actorRunId && run.runId === record.actorRunId));
+        const runActorIds = matchingRuns.map(run => run.actorId?.trim()).filter((id): id is string => Boolean(id));
+        if (runActorIds.length > 0 && !runActorIds.includes(trimmed)) continue;
         if (++inspected > 5) break;
         const saved = await store.get(record.id);
         const meta = saved?.result && typeof saved.result.meta === 'object' && saved.result.meta !== null
           ? saved.result.meta as Record<string, unknown> : null;
+        const rawRuntime = meta?.actorRuntime && typeof meta.actorRuntime === 'object' && !Array.isArray(meta.actorRuntime)
+          ? meta.actorRuntime as Record<string, unknown> : null;
+        const metaActorId = typeof meta?.actorId === 'string' && meta.actorId.trim()
+          ? meta.actorId.trim()
+          : typeof rawRuntime?.actorId === 'string' && rawRuntime.actorId.trim()
+            ? rawRuntime.actorId.trim()
+            : '';
+        if (metaActorId && metaActorId !== trimmed) continue;
+        if (runActorIds.length === 0 && !metaActorId && (hasTaggedActorOwnRuns || record.actorRunId)) continue;
         const runtime = parseActorRuntime(meta?.actorRuntime);
         if (!runtime) continue;
-        cache = {
-          ...cache,
-          observedActors: pruneObservedActors({
-            ...cache.observedActors,
-            [trimmed]: { ...runtime, actorId: trimmed, observedAt: record.createdAt },
-          }),
-        };
-        await persist();
+        await serialize(async () => {
+          await ensureLoaded();
+          if (trimmed in cache.observedActors) return;
+          const latestClearedMs = cache.clearedActors?.[trimmed] ? Date.parse(cache.clearedActors[trimmed]!) : Number.NaN;
+          if (Number.isFinite(latestClearedMs) && Date.parse(record.createdAt) <= latestClearedMs) return;
+          cache = {
+            ...cache,
+            observedActors: pruneObservedActors({
+              ...cache.observedActors,
+              [trimmed]: { ...runtime, actorId: trimmed, observedAt: record.createdAt },
+            }),
+          };
+          await persist();
+        });
         return;
       }
     } catch {
@@ -405,53 +455,59 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
       if (!trimmed || !runtime) return;
       const parsed = parseActorRuntime(runtime);
       if (!parsed) return;
-      await ensureLoaded();
-      const nextCleared = { ...(cache.clearedActors ?? {}) };
-      delete nextCleared[trimmed];
-      cache = {
-        ...cache,
-        clearedActors: nextCleared,
-        observedActors: pruneObservedActors({
-          ...cache.observedActors,
-          [trimmed]: { ...parsed, actorId: trimmed, observedAt: now().toISOString() },
-        }),
-      };
-      await persist();
+      await serialize(async () => {
+        await ensureLoaded();
+        const nextCleared = { ...(cache.clearedActors ?? {}) };
+        delete nextCleared[trimmed];
+        cache = {
+          ...cache,
+          clearedActors: nextCleared,
+          observedActors: pruneObservedActors({
+            ...cache.observedActors,
+            [trimmed]: { ...parsed, actorId: trimmed, observedAt: now().toISOString() },
+          }),
+        };
+        await persist();
+      });
     },
 
     async markActorRebuilt(actorId: string): Promise<void> {
       const trimmed = actorId.trim();
       if (!trimmed) return;
-      await ensureLoaded();
-      const at = now().toISOString();
-      cache = {
-        ...cache,
-        clearedActors: { ...(cache.clearedActors ?? {}), [trimmed]: at },
-        observedActors: pruneObservedActors({
-          ...cache.observedActors,
-          [trimmed]: {
-            actorId: trimmed,
-            version: pluginVersion,
-            baselineCatalogRevision,
-            observedAt: at,
-          },
-        }),
-      };
-      await persist();
+      await serialize(async () => {
+        await ensureLoaded();
+        const at = now().toISOString();
+        cache = {
+          ...cache,
+          clearedActors: { ...(cache.clearedActors ?? {}), [trimmed]: at },
+          observedActors: pruneObservedActors({
+            ...cache.observedActors,
+            [trimmed]: {
+              actorId: trimmed,
+              version: pluginVersion,
+              baselineCatalogRevision,
+              observedAt: at,
+            },
+          }),
+        };
+        await persist();
+      });
     },
 
     async clearActorRuntime(actorId: string): Promise<void> {
       const trimmed = actorId.trim();
       if (!trimmed) return;
-      await ensureLoaded();
-      const next = { ...cache.observedActors };
-      delete next[trimmed];
-      cache = {
-        ...cache,
-        observedActors: next,
-        clearedActors: { ...(cache.clearedActors ?? {}), [trimmed]: now().toISOString() },
-      };
-      await persist();
+      await serialize(async () => {
+        await ensureLoaded();
+        const next = { ...cache.observedActors };
+        delete next[trimmed];
+        cache = {
+          ...cache,
+          observedActors: next,
+          clearedActors: { ...(cache.clearedActors ?? {}), [trimmed]: now().toISOString() },
+        };
+        await persist();
+      });
     },
   };
 }

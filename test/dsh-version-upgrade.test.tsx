@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ActorRunStore } from '../src/actor-run-ledger.js';
 import { EN } from '../src/client/index.js';
 import { UpdateBanner, dismissKeyForStatus, resolveUpdateMode } from '../src/client/update-banner.js';
 import { createVersionStatusMonitor, detectDshProfileName, extractReleaseHighlights } from '../src/dsh-version.js';
@@ -189,6 +190,108 @@ describe('createVersionStatusMonitor', () => {
     const afterClear = await monitor.status({ egress: 'actor-own', apifyActor: '0QSAYBsCxgHbfADGp' });
     expect(afterClear.actorUpdateAvailable).toBe(false);
     expect(afterClear.observedActor).toBeNull();
+  });
+
+  it('serializes concurrent startup load and runtime writes without clobbering disk cache', async () => {
+    const dir = makeTempDir();
+    const fetchMock = vi.fn(async () => Response.json({
+      tag_name: 'v0.2.41',
+      html_url: 'https://github.com/meka-im/google-trends-for-agent/releases/tag/v0.2.41',
+      published_at: '2026-11-21T08:00:00.000Z',
+      body: '- Release notes',
+    }));
+
+    const seed = createVersionStatusMonitor({
+      getSnapshotDir: () => dir,
+      fetch: fetchMock as unknown as typeof fetch,
+      now: () => new Date('2026-11-21T12:00:00.000Z'),
+      pluginVersion: '0.2.40',
+      baselineCatalogRevision: '2026-11-19',
+    });
+    await seed.recordActorRuntime('actor-existing', { version: '0.2.39', baselineCatalogRevision: '2026-11-19' });
+    await seed.status({ egress: 'actor-own', apifyActor: 'actor-existing' });
+
+    const monitor = createVersionStatusMonitor({
+      getSnapshotDir: () => dir,
+      fetch: fetchMock as unknown as typeof fetch,
+      now: () => new Date('2026-11-21T12:05:00.000Z'),
+      pluginVersion: '0.2.40',
+      baselineCatalogRevision: '2026-11-19',
+    });
+
+    await Promise.all([
+      monitor.status({ egress: 'actor-own', apifyActor: 'actor-existing' }),
+      monitor.recordActorRuntime('actor-new', { version: '0.2.40', baselineCatalogRevision: '2026-11-19' }),
+      monitor.recordActorRuntime('actor-other', { version: '0.2.38', baselineCatalogRevision: '2026-11-16' }),
+    ]);
+
+    const onDisk = JSON.parse(readFileSync(join(dir, '.version-status.json'), 'utf8'));
+    expect(onDisk.latestRelease?.version).toBe('0.2.41');
+    expect(onDisk.observedActors['actor-existing']?.version).toBe('0.2.39');
+    expect(onDisk.observedActors['actor-new']?.version).toBe('0.2.40');
+    expect(onDisk.observedActors['actor-other']?.version).toBe('0.2.38');
+  });
+
+  it('does not misattribute another actor history runtime to a newly selected apifyActor', async () => {
+    const dir = makeTempDir();
+    const store = new QueryHistoryStore(dir);
+    const ledger = new ActorRunStore(dir);
+    const savedA = await store.save({
+      tool: 'trends_compare',
+      input: { keywords: ['ChatGPT', 'Claude'], geo: 'US', time: 'now 7-d' },
+      result: {
+        ok: true,
+        status: 'ok',
+        meta: {
+          fetchedAt: '2026-11-21T10:00:00.000Z',
+          actorRunId: 'run-actor-a',
+          actorRuntime: { version: '0.2.24', baselineCatalogRevision: '2026-11-16' },
+        },
+      },
+      source: 'agent',
+      egress: 'actor-own',
+      defaultGeo: 'US',
+      startedAt: Date.parse('2026-11-21T10:00:00.000Z'),
+    });
+    await ledger.record({
+      runId: 'run-actor-a',
+      actorId: 'actor-A',
+      egress: 'actor-own',
+      purpose: 'query',
+      source: 'agent',
+      tool: 'trends_compare',
+      terms: ['ChatGPT', 'Claude'],
+      geo: 'US',
+      time: 'now 7-d',
+      status: 'SUCCEEDED',
+      startedAt: '2026-11-21T10:00:00.000Z',
+      finishedAt: '2026-11-21T10:00:05.000Z',
+      durationMs: 5000,
+      costUsd: 0.01,
+      queryRecordId: savedA.id,
+    });
+
+    const fetchMock = vi.fn(async () => Response.json({
+      tag_name: 'v0.2.40',
+      html_url: 'https://github.com/meka-im/google-trends-for-agent/releases/tag/v0.2.40',
+      published_at: '2026-11-21T08:00:00.000Z',
+      body: '- Current release',
+    }));
+    const monitor = createVersionStatusMonitor({
+      getSnapshotDir: () => dir,
+      fetch: fetchMock as unknown as typeof fetch,
+      now: () => new Date('2026-11-21T14:00:00.000Z'),
+      pluginVersion: '0.2.40',
+      baselineCatalogRevision: '2026-11-19',
+    });
+
+    const forActorB = await monitor.status({ egress: 'actor-own', apifyActor: 'actor-B' });
+    expect(forActorB.observedActor).toBeNull();
+    expect(forActorB.actorUpdateAvailable).toBe(false);
+
+    const forActorA = await monitor.status({ egress: 'actor-own', apifyActor: 'actor-A' });
+    expect(forActorA.observedActor?.version).toBe('0.2.24');
+    expect(forActorA.actorUpdateAvailable).toBe(true);
   });
 });
 

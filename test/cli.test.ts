@@ -114,4 +114,54 @@ describe('CLI flags, doctor, and exit codes', () => {
       expect(result.stderr).toContain(error);
     }
   }, 20000);
+
+  it('supports gtfa help compare, -- end-of-options, strict egress/empty flags, and --calibrate constraints + CSV', () => {
+    const helpCompare = runCli(['help', 'compare']);
+    expect(helpCompare.status).toBe(0);
+    expect(JSON.parse(helpCompare.stdout).help).toContain('gtfa compare <kw>');
+
+    const dashDash = runCli(['compare', '--geo', 'US', '--min-interval', '0', '--', '--coffee']);
+    expect(dashDash.status).toBe(0);
+    expect(JSON.parse(dashDash.stdout).input.queries).toEqual(['--coffee']);
+
+    const dashDashMulti = runCli(['compare', '--geo', 'US', '--min-interval', '0', '--', '--coffee', '--tea']);
+    expect(JSON.parse(dashDashMulti.stdout).input.queries).toEqual(['--coffee', '--tea']);
+
+    for (const badArgs of [
+      ['--query', 'coffee', '--egress', 'actor_public'],
+      ['--query', 'coffee', '--egress', ''],
+      ['--query', 'coffee', '--actor', ''],
+      ['--query', 'coffee', '--time', ''],
+      ['--query', 'coffee', '--start', ''],
+      ['--query', 'coffee', '--end', ''],
+      ['--query', 'coffee', '--types', ''],
+      ['--query', 'coffee', '--start', '2026-01-01', '--end', '2026-02-01', '--calibrate'],
+      ['--query', 'coffee', '--types', 'relatedQueries', '--calibrate'],
+      ['--query', 'coffee', '--retries', '0', '--calibrate'],
+      ['--url', 'https://trends.google.com/trends/explore?q=a', '--url', 'https://trends.google.com/trends/explore?q=b', '--calibrate'],
+    ]) {
+      const r = runCli(badArgs);
+      expect(r.status).toBe(4);
+      expect(JSON.parse(r.stdout).error.code).toBe('INVALID_INPUT');
+    }
+
+    const envBadEgress = runCli(['--query', 'coffee'], { env: { ...env, GTFA_EGRESS: 'bogus' } });
+    expect(envBadEgress.status).toBe(4);
+    expect(JSON.parse(envBadEgress.stdout).error.code).toBe('INVALID_INPUT');
+
+    const cwd = mkdtempSync(join(tmpdir(), 'gtfa-cli-calib-cfg-'));
+    try {
+      writeFileSync(join(cwd, 'gtfa.config.json'), JSON.stringify({ filter: { category: 45 } }));
+      const badCfg = runCli(['compare', 'coffee', '--calibrate'], { cwd });
+      expect(badCfg.status).toBe(4);
+      expect(JSON.parse(badCfg.stdout).error.code).toBe('INVALID_INPUT');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+
+    const calibCsv = runCli(['compare', 'coffee', '--calibrate', '--format', 'csv', '--min-interval', '0']);
+    expect(calibCsv.status).toBe(0);
+    expect(calibCsv.stdout).toContain('"timeline"');
+    expect(calibCsv.stdout).toContain('"batchVolume.');
+  }, 20000);
 });

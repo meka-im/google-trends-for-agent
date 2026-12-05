@@ -906,4 +906,57 @@ describe('trends_snapshot schema and CLI', () => {
       process.chdir(prevCwd);
     }
   });
+
+  it('CLI snapshot validates egress, empty flags, and Actor-egress constraints before fetching, and formats text when --json is omitted', async () => {
+    const storeDir = temp(), chartDir = temp();
+    const origFetch = globalThis.fetch;
+    const prevToken = process.env.APIFY_TOKEN;
+    const prevEgress = process.env.GTFA_EGRESS;
+    const fetchSpy = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.includes('/runs?')) return Response.json({ data: { id: 'snap-run-1', status: 'SUCCEEDED', defaultKeyValueStoreId: 'snap-store-1' } });
+      if (u.includes('/records/TOOL_RESPONSE')) {
+        const env = await trafficSnapshotEnvelope(fixture(), { cached: false, ageMin: 0, chartDir: null });
+        return Response.json({ protocol: 1, snapshots: [], result: env });
+      }
+      throw new Error(`unexpected ${u}`);
+    });
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+    try {
+      process.env.APIFY_TOKEN = 'apify_api_test';
+      delete process.env.GTFA_EGRESS;
+
+      for (const badArgs of [
+        ['Astra', '--egress', 'bogus'],
+        ['Astra', '--egress', ''],
+        ['Astra', '--actor', ''],
+        ['Astra', '--max-age', ''],
+        ['Astra', '--max-age', 'bogus'],
+        ['Astra', '--time', ''],
+        ['Astra', '--chart-dir', ''],
+        ['Astra', '--store', ''],
+        ['Astra', '--anchor', ''],
+        ['Astra', '--egress', 'actor-public', '--max-age', 'bogus'],
+        ['Astra', '--egress', 'actor-public', '--max-age', '10'],
+      ]) {
+        const r = await runSnapshotCli([...badArgs, ...(badArgs.includes('--store') ? [] : ['--store', storeDir]), ...(badArgs.includes('--chart-dir') ? [] : ['--chart-dir', chartDir])]);
+        expect(r.code).toBe(4);
+        expect(JSON.parse(r.stdout).error.code).toBe('INVALID_INPUT');
+      }
+      process.env.GTFA_EGRESS = 'bogus';
+      expect((await runSnapshotCli(['Astra', '--store', storeDir, '--chart-dir', chartDir])).code).toBe(4);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      delete process.env.GTFA_EGRESS;
+      const textOut = await runSnapshotCli(['Astra', '--time', 'now 1-d', '--fresh', '--egress', 'actor-public', '--store', storeDir, '--chart-dir', chartDir]);
+      expect(textOut.code).toBe(0);
+      expect(textOut.stdout).toContain('Astra ≈');
+      expect(textOut.stdout).toContain('filter: US · now 1-d');
+      expect(() => JSON.parse(textOut.stdout)).toThrow();
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevToken === undefined) delete process.env.APIFY_TOKEN; else process.env.APIFY_TOKEN = prevToken;
+      if (prevEgress === undefined) delete process.env.GTFA_EGRESS; else process.env.GTFA_EGRESS = prevEgress;
+    }
+  });
 });
