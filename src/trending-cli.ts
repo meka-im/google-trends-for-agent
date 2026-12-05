@@ -15,7 +15,7 @@ const help = `Usage: gtfa now --geo SG [options]
   Trending Now. --hours is the trending window (4|24|48|168), not the Explore --time range.
   --geo US,SG,JP | --all-geos | --default-geos
   --hours 4|24|48|168 (default 24)
-  --min-volume 5000 --category 18,17 --limit 20 --lang en
+  --min-volume 5000 --category / --categories 18,17 --limit 20 --lang en
   --format json|csv --json --pretty --list-geos
   --json              Agent envelope JSON (same as the trends_now MCP tool)
   --timeout MS --min-interval MS (default 1500)
@@ -29,7 +29,7 @@ export async function runTrendingCli(args: string[], options: TrendingOptions = 
   try {
     const { values: v } = parseArgs({ args, options: {
       geo: { type: 'string' }, 'all-geos': { type: 'boolean' }, 'default-geos': { type: 'boolean' }, 'list-geos': { type: 'boolean' },
-      hours: { type: 'string' }, 'min-volume': { type: 'string' }, category: { type: 'string' }, limit: { type: 'string' }, lang: { type: 'string' },
+      hours: { type: 'string' }, 'min-volume': { type: 'string' }, category: { type: 'string' }, categories: { type: 'string' }, limit: { type: 'string' }, lang: { type: 'string' },
       format: { type: 'string', default: 'json' }, json: { type: 'boolean' }, pretty: { type: 'boolean' }, help: { type: 'boolean' }, timeout: { type: 'string' }, 'min-interval': { type: 'string' },
       egress: { type: 'string' }, actor: { type: 'string' },
     } });
@@ -39,10 +39,14 @@ export async function runTrendingCli(args: string[], options: TrendingOptions = 
     format = v.json ? 'json' : v.format!; pretty = v.pretty ?? false;
     if (v['list-geos']) return { code: 0, stdout: format === 'csv' ? [['code', 'name'].map(csvCell).join(','), ...TRENDING_GEOS.map(g => [g.code, g.name].map(csvCell).join(','))].join('\r\n') + '\r\n' : JSON.stringify(TRENDING_GEOS, null, pretty ? 2 : undefined), stderr: '' };
     if ([v.geo !== undefined, !!v['all-geos'], !!v['default-geos']].filter(Boolean).length !== 1) throw new Error('choose --geo, --all-geos, or --default-geos');
+    if (v.category !== undefined && v.categories !== undefined && v.category !== v.categories) {
+      throw new Error('conflicting --category and --categories values');
+    }
+    const rawCategories = v.category ?? v.categories;
     const number = (s: string) => { if (!/^\d+$/.test(s) || !Number.isSafeInteger(Number(s))) throw new Error('numeric flags require non-negative integers'); return Number(s); };
     const input = { hours: (v.hours === undefined ? 24 : number(v.hours)) as TrendingHours, lang: v.lang ?? 'en',
       ...(v['min-volume'] !== undefined ? { minVolume: number(v['min-volume']) } : {}),
-      ...(v.limit !== undefined ? { limit: number(v.limit) } : {}), ...(v.category !== undefined ? { categories: v.category.split(',').map(number) } : {}) };
+      ...(v.limit !== undefined ? { limit: number(v.limit) } : {}), ...(rawCategories !== undefined ? { categories: rawCategories.split(',').map(number) } : {}) };
     const opts = { ...options, ...(v.timeout !== undefined ? { timeoutMs: number(v.timeout) } : {}), ...(v['min-interval'] !== undefined ? { minIntervalMs: number(v['min-interval']) } : {}) };
     const all = !!v['all-geos'];
     const geos = normalizeTrendingGeos(all ? 'all' : v['default-geos'] ? 'default' : v.geo!.split(','));

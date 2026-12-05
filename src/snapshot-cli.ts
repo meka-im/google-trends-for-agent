@@ -8,6 +8,8 @@ import { resolveTimeZone } from './timezone.js';
 import { DEFAULT_EXPLORE_TIMEOUT_MS } from './client.js';
 import { createTools } from './tools.js';
 import { resolveRuntimeEgress, wrapToolsWithEgress } from './egress.js';
+import { volumeFilter } from './dashboard-volume.js';
+import { applySnapshotMultiTierCalibration } from './snapshot-calibration.js';
 
 export const snapshotHelp = `Usage: gtfa snapshot <term> [options]
   One term + a shared-scale anchor comparison -> calibrated searches/day estimate,
@@ -18,15 +20,16 @@ export const snapshotHelp = `Usage: gtfa snapshot <term> [options]
   --fresh                           Force live data
   --max-age MIN                     Reuse saved snapshots younger than MIN minutes (default 360)
   --timeout MS                      Per-request timeout (integer 1000-60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS})
-  --store DIR                       Snapshot storage (default .gtfa/snapshots)
-  --chart-dir DIR                   SVG output directory (default .gtfa/charts)
+  --store DIR                       Snapshot storage (default GTFA_SNAPSHOT_DIR, then .gtfa/snapshots)
+  --chart-dir DIR                   SVG output directory (default GTFA_CHART_DIR, then .gtfa/charts)
   --egress MODE                     local (default) | actor-public | actor-own (or GTFA_EGRESS)
   --actor ID                        Apify Actor id for actor-own (or GTFA_APIFY_ACTOR)
   --tz <IANA>                       Chart time zone (default GTFA_TZ, then UTC)
   --svg                             Embed inline SVG text (default: svg is "", path is kept)
   --json                            Agent envelope JSON (same as trends_snapshot)
   --pretty                          Indent JSON
-  Environment: GTFA_BASELINES=/path/baselines.json overrides anchor baselines
+  Environment: GTFA_BASELINES=/path/baselines.json overrides anchor baselines;
+               GTFA_SNAPSHOT_DIR and GTFA_CHART_DIR set default --store / --chart-dir
   --help`;
 
 function timeoutValue(raw: string | undefined): number | undefined {
@@ -67,18 +70,19 @@ export async function runSnapshotCli(args: string[], options: { query?: typeof q
     const filter = resolveFilter({ geo: v.geo, time: v.time, category: 0, property: '' });
     const timeZone = resolveTimeZone(v.tz);
     const baselines = options.baselines ?? await loadBaselinesFromEnv();
-    const chartDir = v['chart-dir'] ?? options.chartDir;
+    const snapshotDir = v.store?.trim() || process.env.GTFA_SNAPSHOT_DIR?.trim() || undefined;
+    const chartDir = v['chart-dir'] !== undefined ? v['chart-dir'] : options.chartDir !== undefined ? options.chartDir : (process.env.GTFA_CHART_DIR?.trim() || undefined);
     if (!options.query && runtimeEgress.egress !== 'local') {
       const tool = wrapToolsWithEgress(createTools({
         ...(baselines ? { baselines } : {}),
-        ...(v.store ? { snapshotDir: v.store } : {}),
+        ...(snapshotDir ? { snapshotDir } : {}),
         ...(chartDir !== undefined ? { chartDir } : {}),
       }), {
         egress: runtimeEgress.egress,
         apifyToken: runtimeEgress.apifyToken,
         apifyActor: runtimeEgress.apifyActor,
         ...(baselines ? { baselines } : {}),
-        ...(v.store ? { snapshotDir: v.store } : {}),
+        ...(snapshotDir ? { snapshotDir } : {}),
         ...(chartDir !== undefined ? { chartDir } : {}),
       }).find(item => item.name === 'trends_snapshot')!;
       const envelope = await tool.execute({
@@ -99,17 +103,30 @@ export async function runSnapshotCli(args: string[], options: { query?: typeof q
     }
     const query = withTimeout(options.query ?? queryTrends, timeoutMs);
     const maxAgeMin = v['max-age'];
-    const store = new SnapshotStore(v.store);
+    const store = new SnapshotStore(snapshotDir);
     const maxAge = maxAgeMin === undefined ? 360 : Number(maxAgeMin);
     if (!Number.isFinite(maxAge) || maxAge < 0) throw new Error('invalid max-age');
     const result = await fetchTrafficSnapshot(term, {
       filter, store, anchor: v.anchor, baselines, maxAgeMin: maxAge, query, timeZone,
       refresh: v.fresh ? 'always' : undefined,
     });
-    const envelope = await trafficSnapshotEnvelope(result.snapshot, {
+    const baseEnvelope = await trafficSnapshotEnvelope(result.snapshot, {
       cached: result.source === 'cache', ageMin: result.ageMin, baselines,
       week: result.week, timeZone, ...(result.weekError ? { weekError: result.weekError } : {}), ...(v.anchor ? { weekAnchor: v.anchor } : {}),
       ...(chartDir !== undefined ? { chartDir } : {}), svg: v.svg === true,
+    });
+    const volFilter = volumeFilter(filter.geo, filter.time);
+    const envelope = await applySnapshotMultiTierCalibration(result.snapshot, baseEnvelope, {
+      ...(v.anchor ? { anchor: v.anchor } : {}),
+      ...(baselines ? { baselines } : {}),
+      runCompare: keywords => query({
+        queries: keywords,
+        geo: volFilter.geo,
+        timeRange: filter.time,
+        category: 0,
+        searchType: 'web',
+        dataTypes: ['interestOverTime'],
+      }),
     });
     const code = !envelope.ok
       ? (['BLOCKED', 'RATE_LIMITED'].includes(envelope.error?.code ?? '') ? 3 : envelope.error?.code === 'INVALID_INPUT' ? 4 : 1)

@@ -166,6 +166,21 @@ describe('Trending Now offline', () => {
     const ok = await fetchTrending({ geo: 'SG' }, opts); const fail = { ...ok, status: 'error' as const, error: { code: 'NETWORK_ERROR' as const, message: 'offline' } };
     expect(trendingExitCode([ok, fail])).toBe(2);
   });
+
+  it('supports --categories alias identically to --category and rejects conflicts with exit 4', async () => {
+    const withSingular = await runTrendingCli(['--geo', 'sg', '--hours', '24', '--category', '18,17'], opts);
+    const withPlural = await runTrendingCli(['--geo', 'sg', '--hours', '24', '--categories', '18,17'], opts);
+    expect(withSingular.code).toBe(0);
+    expect(withPlural.code).toBe(0);
+    expect(JSON.parse(withPlural.stdout).items).toEqual(JSON.parse(withSingular.stdout).items);
+
+    const matching = await runTrendingCli(['--geo', 'sg', '--hours', '24', '--category', '18,17', '--categories', '18,17'], opts);
+    expect(matching.code).toBe(0);
+
+    const conflict = await runTrendingCli(['--geo', 'sg', '--hours', '24', '--category', '18', '--categories', '17'], opts);
+    expect(conflict.code).toBe(4);
+    expect(JSON.parse(conflict.stdout).error.code).toBe('INVALID_INPUT');
+  });
 });
 
 describe("trends_now converter", () => {

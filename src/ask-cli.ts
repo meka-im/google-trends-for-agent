@@ -27,12 +27,13 @@ export const askHelp = `Usage: gtfa ask <term> [options]
   --max-age MIN       Reuse saved snapshots younger than MIN minutes (default 360)
   --timeout MS        Per-request timeout (integer 1000-60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS})
   --geo US --time "now 7-d" --category N --property ""
-  --store DIR         Snapshot storage (default .gtfa/snapshots)
+  --store DIR         Snapshot storage (default GTFA_SNAPSHOT_DIR, then .gtfa/snapshots)
   --egress MODE       local (default) | actor-public | actor-own (or GTFA_EGRESS)
   --actor ID          Apify Actor id for actor-own (or GTFA_APIFY_ACTOR)
   --json              Agent envelope JSON (ask/validate; --diff implies JSON; --validate without --json prints a table)
   --pretty            Indent JSON output; --validate without --json still prints a table
-  Environment: GTFA_BASELINES=/path/baselines.json overrides anchor baselines`;
+  Environment: GTFA_BASELINES=/path/baselines.json overrides anchor baselines;
+               GTFA_SNAPSHOT_DIR sets default --store`;
 
 /** Map an ask/validation envelope to the documented CLI exit code. */
 function envelopeExitCode(e: { ok?: boolean; status?: string; error?: { code?: string } }): number {
@@ -77,6 +78,7 @@ export async function runAskCli(args: string[], options: { query?: typeof queryT
     pretty = v.pretty ?? false;
     if (v.help) return { code: 0, stdout: process.stdout.isTTY && !v.json ? askHelp : outputJson({ help: askHelp }), stderr: '' };
     const timeoutMs = timeoutValue(v.timeout);
+    const snapshotDir = v.store?.trim() || process.env.GTFA_SNAPSHOT_DIR?.trim() || undefined;
     const runtimeEgress = resolveRuntimeEgress({ egress: v.egress as never, apifyActor: v.actor });
     if (!options.query && !v.from && runtimeEgress.egress !== 'local') {
       const term = positionals.join(' ').trim();
@@ -85,14 +87,14 @@ export async function runAskCli(args: string[], options: { query?: typeof queryT
       const baselines = options.baselines ?? await loadBaselinesFromEnv();
       const tool = wrapToolsWithEgress(createTools({
         ...(baselines ? { baselines } : {}),
-        ...(v.store ? { snapshotDir: v.store } : {}),
+        ...(snapshotDir ? { snapshotDir } : {}),
       }), {
         egress: runtimeEgress.egress,
         apifyToken: runtimeEgress.apifyToken,
         apifyActor: runtimeEgress.apifyActor,
         ...(baselines ? { baselines } : {}),
         ...(v.anchor ? { anchor: v.anchor } : {}),
-        ...(v.store ? { snapshotDir: v.store } : {}),
+        ...(snapshotDir ? { snapshotDir } : {}),
       }).find(item => item.name === 'trends_ask')!;
       const envelope = await tool.execute({
         term,
@@ -116,7 +118,7 @@ export async function runAskCli(args: string[], options: { query?: typeof queryT
       : (input, trendingOptions) => trendingBase(input, { ...trendingOptions, timeoutMs });
     if (v.refresh && !['always', 'never', 'if-stale'].includes(v.refresh)) throw new Error('invalid refresh');
     const filter = resolveFilter({ geo: v.geo, time: v.time, category: v.category === undefined ? undefined : Number(v.category), property: v.property });
-    const store = new SnapshotStore(v.store), maxAgeMin = v['max-age'] === undefined ? 360 : Number(v['max-age']);
+    const store = new SnapshotStore(snapshotDir), maxAgeMin = v['max-age'] === undefined ? 360 : Number(v['max-age']);
     if (!Number.isFinite(maxAgeMin) || maxAgeMin < 0) throw new Error('invalid max-age');
     const refresh = v.fresh || v.diff ? 'always' : v.refresh as 'always' | 'never' | 'if-stale' | undefined;
     const withDiff = async (snap: TermSnapshot) => snapshotDiff(snap, await store.history(snap.term, snap.filter));
