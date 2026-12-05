@@ -29,6 +29,7 @@ import { DASHBOARD_EN, DASHBOARD_ZH } from './dashboard-locale.js';
 import {
   UpdateBanner,
   acknowledgeActorRebuilt,
+  effectiveObservedActor,
   effectiveUpdateFlags,
   loadVersionStatus,
 } from './update-banner.js';
@@ -36,7 +37,7 @@ import { compareSemver, type VersionStatusSnapshot } from '../version-check.js';
 import { parseActorRuntime } from '../actor-runtime.js';
 import { automaticAnchorFor, catalogForGeo, BASELINE_CATALOG_REVISION } from '../baseline-catalog.js';
 import {
-  mekaAnchorsFor, mekaDefaultAnchor, setActiveMekaBaselines, summarizeMekaCatalog,
+  getActiveMekaBaselines, mekaAnchorsFor, mekaDefaultAnchor, setActiveMekaBaselines, summarizeMekaCatalog,
   type MekaAnchor, type MekaBaselineStatus,
 } from '../dsh-baselines.js';
 import { CONNECTION_KEYWORDS, type ConnectionCode, type ConnectionResult, type DataCheck } from '../connection-check.js';
@@ -1196,7 +1197,11 @@ export function withPendingAnchor(draft: Draft): Draft {
   return { ...draft, anchors: [...draft.anchors, anchor], newAnchor: blankAnchor(draft.geo) };
 }
 
-export function opsFor(draft: Draft, t: Translate): PathOp[] | string {
+export function opsFor(
+  draft: Draft,
+  t: Translate,
+  catalogAnchors: readonly MekaAnchor[] = getActiveMekaBaselines().anchors,
+): PathOp[] | string {
   const ops: PathOp[] = [];
   const set = (path: string[], value: unknown) => ops.push({ op: 'set', path, value });
   const unset = (path: string[]) => ops.push({ op: 'unset', path });
@@ -1241,7 +1246,11 @@ export function opsFor(draft: Draft, t: Translate): PathOp[] | string {
     ...(draft.windowShort.trim() ? { short: draft.windowShort.trim() } : {}),
     ...(draft.windowLong.trim() ? { long: draft.windowLong.trim() } : {}),
   };
-  const known = new Set([...anchors.map(anchor => anchor.term.toLowerCase()), ...BUILTIN_ANCHOR_TERMS]);
+  const known = new Set([
+    ...anchors.map(anchor => anchor.term.toLowerCase()),
+    ...BUILTIN_ANCHOR_TERMS.map(value => value.toLowerCase()),
+    ...catalogAnchors.map(anchor => anchor.term.trim().toLowerCase()),
+  ]);
   for (const term of Object.values(windowAnchors)) {
     if (!known.has(term.toLowerCase())) throw new Error(t('windowUnknown'));
   }
@@ -1268,7 +1277,11 @@ function isPositiveNumber(value: string): boolean {
 }
 
 /** Field-level validation. The token-prefix warning is informative and never blocks Save. */
-export function validateDraft(draft: Draft, t: Translate): DraftValidation {
+export function validateDraft(
+  draft: Draft,
+  t: Translate,
+  catalogAnchors: readonly MekaAnchor[] = getActiveMekaBaselines().anchors,
+): DraftValidation {
   const validation: DraftValidation = { anchorRows: {} };
   if (!draft.snapshotDir.trim()) validation.snapshotDir = t('requiredDirectory');
   if (draft.charts && !draft.chartDir.trim()) validation.chartDir = t('requiredDirectory');
@@ -1293,6 +1306,7 @@ export function validateDraft(draft: Draft, t: Translate): DraftValidation {
     }
     const known = new Set([
       ...BUILTIN_ANCHOR_TERMS.map(value => value.toLowerCase()),
+      ...catalogAnchors.map(anchor => anchor.term.trim().toLowerCase()),
       ...draft.anchors.map(anchor => anchor.term.trim().toLowerCase()).filter(Boolean),
     ]);
     for (const value of [draft.windowShort, draft.windowLong]) {
@@ -1432,7 +1446,7 @@ export function ConnectionTestResults({ result, t, locale, testing = false }: {
     </table>
     {!testing && line && !line.ok && !cancelled ? <p className="gtfa-diagnostic-note"><Icon name="alert" size={14} /><span>{line.text}</span></p> : null}
     {cancelled ? <span className="gtfa-sr-only">{t('testCancelled')}</span> : null}
-    {!testing && result?.egress !== 'local' && result?.data ? <p className="gtfa-runtime-note">
+    {!testing && result?.egress !== 'local' && result?.data && result?.network?.ok && result.actorRuntime !== undefined ? <p className="gtfa-runtime-note">
       <Icon name={result.actorRuntime && result.actorRuntime.version === result.pluginVersion && result.actorRuntime.baselineCatalogRevision === BASELINE_CATALOG_REVISION ? 'check' : 'alert'} size={13} />
       {(() => {
         if (!result.actorRuntime) return t('actorRuntimeUnknown');
@@ -2269,7 +2283,7 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
     const fallback = typeof navigator !== 'undefined' ? navigator.language : 'en';
     return /^zh/i.test(raw || fallback) ? 'zh-CN' : 'en';
   }, []);
-  const validation = useMemo(() => validateDraft(draft, t), [draft, t]);
+  const validation = useMemo(() => validateDraft(draft, t, mekaCatalog.anchors), [draft, t, mekaCatalog.anchors]);
   const dirty = draftKey(draft) !== baseline || Boolean(draft.egressNotice || draft.legacyKeys?.length);
   const blocking = hasBlockingValidation(validation);
 
@@ -2288,10 +2302,10 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
 
   useEffect(() => {
     if (!advancedOpen || advancedTab !== 'anchors' || baselinesLoaded.current) return;
-    baselinesLoaded.current = true;
     const controller = new AbortController();
     void loadMekaBaselines(controller.signal).then(status => {
       if (controller.signal.aborted || !status) return;
+      baselinesLoaded.current = true;
       setActiveMekaBaselines({ source: status.source, version: status.version, syncedAt: status.syncedAt, anchors: status.anchors });
       setMekaCatalog(status);
     });
@@ -2562,7 +2576,7 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
     }
     const toSave = withPendingAnchor(draft);
     let ops: PathOp[] | string;
-    try { ops = opsFor(toSave, t); }
+    try { ops = opsFor(toSave, t, mekaCatalog.anchors); }
     catch (error) {
       setFailure(error instanceof Error ? error.message : String(error));
       return;
@@ -2663,6 +2677,7 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
     const seen = new Set<string>(), terms: string[] = [];
     for (const term of [
       ...catalogForGeo(draft.geo).map(anchor => anchor.term),
+      ...mekaAnchorsFor(draft.geo, undefined, mekaCatalog.anchors).map(anchor => anchor.term),
       ...draft.anchors.map(anchor => anchor.term),
       draft.anchor,
       draft.windowShort,
@@ -2675,7 +2690,7 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
       terms.push(trimmed);
     }
     return terms;
-  }, [draft.geo, draft.anchors, draft.anchor, draft.windowShort, draft.windowLong]);
+  }, [draft.geo, draft.anchors, draft.anchor, draft.windowShort, draft.windowLong, mekaCatalog.anchors]);
 
   const anchorOptions = useMemo(() =>
     anchorTerms.map(term => ({ value: term, label: term,
@@ -2761,11 +2776,13 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
   };
 
   const actorVersion = useMemo(() => {
-    if (!versionStatus || draft.egress !== 'actor-own' || !versionStatus.observedActor) return null;
+    if (!versionStatus || draft.egress !== 'actor-own') return null;
+    const obs = effectiveObservedActor(versionStatus, draft.egress, draft.actor);
+    if (!obs) return null;
     const flags = effectiveUpdateFlags(versionStatus, draft.egress, draft.actor);
     return {
-      id: versionStatus.observedActor.actorId,
-      version: versionStatus.observedActor.version,
+      id: obs.actorId,
+      version: obs.version,
       latest: flags.targetPluginVersion ?? versionStatus.pluginVersion,
       outdated: flags.actorUpdate,
     };
@@ -2783,9 +2800,7 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
       ?? (versionStatus.egress === 'actor-own' ? versionStatus.observedActor : null);
     if (!obs) return undefined;
     if (draft.actor.trim() && obs.actorId !== draft.actor.trim()) return undefined;
-    const target = versionStatus.latestRelease?.version ?? versionStatus.pluginVersion;
-    const olderVersion = (compareSemver(obs.version, versionStatus.pluginVersion) ?? 0) < 0
-      || (compareSemver(obs.version, target) ?? 0) < 0;
+    const olderVersion = (compareSemver(obs.version, versionStatus.pluginVersion) ?? 0) < 0;
     const olderCatalog = obs.baselineCatalogRevision < versionStatus.baselineCatalogRevision;
     const outdated = olderVersion || olderCatalog;
     return {

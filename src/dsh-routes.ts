@@ -491,8 +491,8 @@ function attachRoutes(connection: unknown, getSettings: () => RouteSettings, ove
           connectionProbe: overrides.connectionProbe,
           onConnectionActorRun: overrides.onConnectionActorRun,
         });
-        if (result.actorRuntime && result.actorId) {
-          void overrides.versionStatus?.recordActorRuntime(result.actorId, result.actorRuntime);
+        if (result.actorRuntime && result.actorId && overrides.versionStatus) {
+          await overrides.versionStatus.recordActorRuntime(result.actorId, result.actorRuntime).catch(() => {});
         }
         return json({ ...result, settingsSource: source });
       } finally {

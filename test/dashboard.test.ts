@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { register } from '../src/dsh.js';
+import { ActorRunStore } from '../src/actor-run-ledger.js';
 import { QueryHistoryStore } from '../src/query-history.js';
 import { TIME_RANGES } from '../src/core.js';
 import type { GtfaTool } from '../src/tools.js';
@@ -265,5 +266,108 @@ describe('dsh query history and dashboard', () => {
     }));
     expect(response.status).toBe(200);
     expect(batch).toHaveBeenCalledOnce();
+  });
+
+  it('records TIMED_OUT instead of CANCELLED and returns HTTP 504 TIMED_OUT on 120s server deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const directory = await mkdtemp(join(tmpdir(), 'gtfa-dashboard-timeout-')); directories.push(directory);
+      const routes = new Map<string, Route>();
+      const stallingTransport = vi.fn((req: { signal?: AbortSignal }) => new Promise<never>((_resolve, reject) => {
+        req.signal?.addEventListener('abort', () => reject(req.signal?.reason ?? new Error('aborted')), { once: true });
+      }));
+      await register(
+        {
+          tools: { register() {} },
+          get: (name: string) => name === 'connection'
+            ? { fetch: { register(route: Route & { path: string }) { routes.set(route.path, route); return async () => {}; } } }
+            : undefined,
+        },
+        { egress: 'local', snapshotDir: directory, chartDir: null },
+        { transport: stallingTransport, minIntervalMs: 0 },
+      );
+
+      const route = routes.get('/api/gtfa.dashboard')!;
+      const clientController = new AbortController();
+      const pending = route.fetch(new Request('http://localhost/api/gtfa.dashboard', {
+        method: 'POST',
+        signal: clientController.signal,
+        body: JSON.stringify({ action: 'query', name: 'trends_compare', input: { keywords: ['Alpha', 'Beta'] } }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(120_500);
+      const res = await pending;
+      expect(res.status).toBe(504);
+      expect(await res.json()).toEqual({ ok: false, code: 'TIMED_OUT', error: 'Query timed out.' });
+
+      const records = await new QueryHistoryStore(directory).list();
+      expect(records).toHaveLength(1);
+      expect(records[0]!.errorCode).toBe('TIMED_OUT');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rotates past unresolvable newest pending runs in reconcileRuns so older runs are not starved', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'gtfa-reconcile-rotate-')); directories.push(directory);
+    const ledger = new ActorRunStore(directory);
+    const baseMs = Date.UTC(2026, 11, 1, 0, 0, 0);
+    for (let i = 1; i <= 12; i++) {
+      await ledger.record({
+        runId: `run-${String(i).padStart(2, '0')}`,
+        actorId: 'owner~gtfa',
+        egress: 'actor-own',
+        purpose: 'query',
+        source: 'manual',
+        tool: 'trends_ask',
+        terms: [`term-${i}`],
+        geo: 'US',
+        time: 'now 7-d',
+        status: 'SUCCEEDED',
+        toolStatus: 'ok',
+        startedAt: new Date(baseMs + i * 1000).toISOString(),
+        finishedAt: new Date(baseMs + i * 1000 + 500).toISOString(),
+        durationMs: 500,
+        costUsd: null,
+        queryRecordId: null,
+      });
+    }
+
+    const routes = new Map<string, Route>();
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const target = String(url);
+      const id = target.split('/actor-runs/')[1];
+      // Newest 10 runs (run-12..run-03) are permanently unavailable (404 -> null).
+      // Older 2 runs (run-02, run-01) resolve with real usageTotalUsd.
+      if (id === 'run-01' || id === 'run-02') {
+        return Response.json({ data: { id, status: 'SUCCEEDED', usageTotalUsd: 0.0005, finishedAt: new Date(baseMs + 5000).toISOString() } });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    await register(
+      {
+        tools: { register() {} },
+        get: (name: string) => name === 'connection'
+          ? { fetch: { register(route: Route & { path: string }) { routes.set(route.path, route); return async () => {}; } } }
+          : undefined,
+      },
+      { egress: 'actor-own', apifyActor: 'owner~gtfa', apifyToken: 'apify_api_secret', snapshotDir: directory, chartDir: null },
+      { onDemand: { fetch: fetchMock as unknown as typeof fetch } },
+    );
+
+    const route = routes.get('/api/gtfa.dashboard')!;
+    const postReconcile = () => route.fetch(new Request('http://localhost/api/gtfa.dashboard', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'reconcileRuns' }),
+    }));
+
+    const first = await (await postReconcile()).json();
+    expect(first).toMatchObject({ ok: true, updated: 0, remaining: 12 });
+
+    const second = await (await postReconcile()).json();
+    expect(second).toMatchObject({ ok: true, updated: 2, remaining: 10 });
+    expect(second.actorRuns.find((r: { runId: string }) => r.runId === 'run-01').costUsd).toBe(0.0005);
+    expect(second.actorRuns.find((r: { runId: string }) => r.runId === 'run-02').costUsd).toBe(0.0005);
   });
 });

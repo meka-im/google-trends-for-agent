@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActorRunStore } from '../src/actor-run-ledger.js';
 import { EN } from '../src/client/index.js';
-import { UpdateBanner, dismissKeyForStatus, resolveUpdateMode } from '../src/client/update-banner.js';
+import { UpdateBanner, dismissKeyForStatus, effectiveUpdateFlags, resolveUpdateMode } from '../src/client/update-banner.js';
 import { createVersionStatusMonitor, detectDshProfileName, extractReleaseHighlights } from '../src/dsh-version.js';
 import { QueryHistoryStore } from '../src/query-history.js';
 import {
@@ -419,5 +419,69 @@ describe('UpdateBanner UI', () => {
     fireEvent.click(screen.getByRole('button', { name: t('updateShowSteps') }));
     expect(screen.getByText(t('updateDesktopHint'))).toBeTruthy();
     expect(screen.queryByRole('button', { name: t('updateCopyCmd') })).toBeNull();
+  });
+
+  it('computes Actor update status and version accurately under unsaved egressOverride and actorIdOverride', () => {
+    const status = makeSnapshot({
+      egress: 'actor-public',
+      actorId: 'meka.im~google-trends-for-agent',
+      observedActor: {
+        actorId: 'meka.im~google-trends-for-agent',
+        version: '0.2.40',
+        baselineCatalogRevision: '2026-11-19',
+        observedAt: '2026-11-21T12:00:00.000Z',
+      },
+      observedPublicActor: {
+        actorId: 'meka.im~google-trends-for-agent',
+        version: '0.2.42',
+        baselineCatalogRevision: '2026-11-19',
+        observedAt: '2026-11-21T12:00:00.000Z',
+      },
+      observedOwnActor: {
+        actorId: 'own-actor-1',
+        version: '0.2.24',
+        baselineCatalogRevision: '2026-11-16',
+        observedAt: '2026-11-21T12:00:00.000Z',
+      },
+      actorUpdateAvailable: false,
+    });
+
+    // Switching unsaved draft to actor-own with matching actorId surfaces outdated own Actor.
+    expect(effectiveUpdateFlags(status, 'actor-own', 'own-actor-1')).toEqual({
+      pluginUpdate: false,
+      actorUpdate: true,
+      targetPluginVersion: null,
+    });
+    expect(effectiveUpdateFlags(status, 'actor-own', 'different-actor').actorUpdate).toBe(false);
+    expect(dismissKeyForStatus(status, 'actor-outdated', null, 'actor-own', 'own-actor-1'))
+      .toBe('actor:own-actor-1:0.2.24:2026-11-16');
+
+    render(<UpdateBanner
+      surface="settings"
+      status={status}
+      t={t}
+      clientVersion="0.2.40"
+      egressOverride="actor-own"
+      actorIdOverride="own-actor-1"
+    />);
+    expect(screen.getByText('Actor v0.2.24 → v0.2.40')).toBeTruthy();
+
+    // Switching from saved local to unsaved actor-public surfaces newer public actor plugin update.
+    const localSaved = makeSnapshot({
+      egress: 'local',
+      actorId: null,
+      observedActor: null,
+      observedPublicActor: {
+        actorId: 'meka.im~google-trends-for-agent',
+        version: '0.2.42',
+        baselineCatalogRevision: '2026-11-19',
+        observedAt: '2026-11-21T12:00:00.000Z',
+      },
+    });
+    expect(effectiveUpdateFlags(localSaved, 'actor-public')).toEqual({
+      pluginUpdate: true,
+      actorUpdate: false,
+      targetPluginVersion: '0.2.42',
+    });
   });
 });
