@@ -118,9 +118,13 @@ describe('regional MEKA calibration catalog', () => {
 
     const actorCa = baselinesForActor('CA', parseBaselines({ version: 2, anchors: [{ term: 'sudoku', geo: ' ca ', dailySearches: 1234 }], windowAnchors: { short: 'stopwatch' } }));
     expect(actorCa.windowAnchors).toEqual({ short: 'stopwatch', long: 'sudoku' });
+    expect(actorCa.autoWindowAnchors).toEqual(['long']);
     expect(actorCa.anchors.some(a => a.geo === '')).toBe(false);
     expect(findAnchor(actorCa, 'sudoku', 'CA')?.dailySearches).toBe(1234);
     expect(baselinesForActor('').windowAnchors).toEqual({ short: 'stopwatch', long: 'stopwatch' });
+    expect(baselinesForActor('').autoWindowAnchors).toEqual(['short', 'long']);
+    expect(baselinesForActor('US').anchors.find(a => a.term === 'psi to bar')).toMatchObject({ dailySearches: 480, dailyOnly: true });
+    expect(parseBaselines(JSON.parse(JSON.stringify(baselinesForActor('US')))).autoWindowAnchors).toEqual(['short', 'long']);
 
     const keys = BASELINE_CATALOG.map(a => JSON.stringify([a.term, a.geo]));
     expect(new Set(keys).size).toBe(keys.length);

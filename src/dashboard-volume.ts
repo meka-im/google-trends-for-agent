@@ -18,9 +18,14 @@ export const volumeFilter = (geo: string, time: string): TrendsFilter => ({ geo:
 
 export function volumeReferences(filter: TrendsFilter, settings: VolumeSettings, referenceTime = filter.time) {
   const window = (SHORT_WINDOWS as readonly string[]).includes(filter.time) ? 'short' : 'long';
-  const requested = settings.anchor || settings.baselines?.windowAnchors?.[window]?.trim();
+  const windowAnchor = settings.baselines?.autoWindowAnchors?.includes(window)
+    ? undefined
+    : settings.baselines?.windowAnchors?.[window]?.trim();
+  const requested = settings.anchor?.trim() || windowAnchor || undefined;
+  const isDailyWindow = referenceTime === 'today 1-m' || referenceTime === 'today 3-m' || referenceTime === 'today 12-m';
   const regional = mekaAnchorsFor(filter.geo, referenceTime);
-  const custom = settings.baselines?.anchors.filter(anchor => anchor.geo.trim().toUpperCase() === filter.geo) ?? [];
+  const custom = settings.baselines?.anchors.filter(anchor =>
+    anchor.geo.trim().toUpperCase() === filter.geo && (isDailyWindow || !anchor.dailyOnly)) ?? [];
   const byTerm = new Map([...regional, ...custom].map(anchor => [normalizeTerm(anchor.term), anchor]));
   const pinnedKey = requested === undefined ? undefined : normalizeTerm(requested);
   const ineligiblePin = pinnedKey !== undefined && !byTerm.has(pinnedKey) &&

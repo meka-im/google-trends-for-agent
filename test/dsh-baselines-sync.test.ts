@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -78,6 +78,30 @@ describe('MEKA baselines parser', () => {
     expect(() => parseMekaBaselinesJson({ schemaVersion: 1, version: '', regions: [] })).toThrow();
     expect(() => parseMekaBaselinesJson(null)).toThrow();
   });
+
+  it('rejects fractional dailySearches < 0.5 that round to 0 instead of keeping dailySearches: 0', () => {
+    const parsed = parseMekaBaselinesJson({
+      schemaVersion: 1,
+      version: '2026-12-05',
+      regions: [{
+        geo: 'US',
+        anchors: [
+          { term: 'tiny-frac', dailySearches: 0.25 },
+          { term: 'half-up', dailySearches: 0.5 },
+          { term: 'sudoku', dailySearches: 88000, validation: { '7d': { pointCount: 168, nonzeroPoints: 168 } } },
+        ],
+      }],
+    });
+    expect(parsed.anchors.map(a => [a.term, a.dailySearches])).toEqual([
+      ['half-up', 1],
+      ['sudoku', 88000],
+    ]);
+    expect(() => parseMekaBaselinesJson({
+      schemaVersion: 1,
+      version: '2026-12-05',
+      regions: [{ geo: 'US', anchors: [{ term: 'tiny-only', dailySearches: 0.25 }] }],
+    })).toThrow(/no valid anchors/i);
+  });
 });
 
 describe('MEKA baselines sync lifecycle', () => {
@@ -152,5 +176,22 @@ describe('MEKA baselines sync lifecycle', () => {
     expect(badPayload.ok).toBe(false);
     expect(badPayload.code).toBe('invalid');
     expect(badPayload.status.version).toBe(MEKA_BASELINE_VERSION);
+  });
+
+  it('ignores cached anchors whose dailySearches < 0.5 rounds to 0', async () => {
+    const dir = await makeTempDir();
+    await writeFile(join(dir, '.meka-baselines.json'), JSON.stringify({
+      schemaVersion: 1,
+      version: '2026-12-05',
+      syncedAt: '2026-12-05T00:00:00.000Z',
+      anchors: [{ geo: 'US', term: 'tiny-cached', dailySearches: 0.25, dailyOnly: false }],
+    }));
+    const sync = createMekaBaselinesSync({
+      getSnapshotDir: () => dir,
+      fetch: (async () => { throw new Error('offline'); }) as unknown as typeof fetch,
+    });
+    const status = await sync.status();
+    expect(status.source).toBe('bundled');
+    expect(status.version).toBe(MEKA_BASELINE_VERSION);
   });
 });

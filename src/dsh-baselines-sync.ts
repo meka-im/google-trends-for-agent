@@ -56,11 +56,13 @@ function parseCacheFile(raw: unknown): MekaCatalogState | null {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const row = item as Record<string, unknown>;
     if (typeof row.geo !== 'string' || typeof row.term !== 'string' || !row.term.trim()) continue;
-    if (typeof row.dailySearches !== 'number' || !Number.isFinite(row.dailySearches) || row.dailySearches <= 0) continue;
+    if (typeof row.dailySearches !== 'number' || !Number.isFinite(row.dailySearches)) continue;
+    const dailySearches = Math.round(row.dailySearches);
+    if (dailySearches <= 0) continue;
     anchors.push({
       geo: row.geo.trim().toUpperCase(),
       term: row.term.trim(),
-      dailySearches: Math.round(row.dailySearches),
+      dailySearches,
       dailyOnly: row.dailyOnly === true,
     });
   }
