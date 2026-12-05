@@ -29,6 +29,29 @@ async function readJsonResponse(response, label) {
   return parsed;
 }
 
+function resolveBuildVersion(actor) {
+  const latestTagged = actor?.taggedBuilds?.latest;
+  if (typeof latestTagged?.versionNumber === 'string' && latestTagged.versionNumber.trim()) {
+    return latestTagged.versionNumber.trim();
+  }
+  const buildNumber = typeof latestTagged?.buildNumber === 'string' ? latestTagged.buildNumber.trim() : '';
+  const buildMatch = /^(\d+\.\d+)(?:\.\d+)?/.exec(buildNumber);
+  if (buildMatch) return buildMatch[1];
+  const versions = Array.isArray(actor?.versions) ? actor.versions : [];
+  const candidates = versions
+    .map(v => (typeof v?.versionNumber === 'string' ? v.versionNumber.trim() : ''))
+    .filter(Boolean);
+  if (candidates.length) {
+    candidates.sort((a, b) => {
+      const [amaj = 0, amin = 0] = a.split('.').map(Number);
+      const [bmaj = 0, bmin = 0] = b.split('.').map(Number);
+      return bmaj - amaj || bmin - amin;
+    });
+    return candidates[0];
+  }
+  return '0.3';
+}
+
 /**
  * Inspect the public/authenticated Apify Actor status, run a live prefill probe
  * when needed, clear `UNDER_MAINTENANCE`, and optionally trigger a fresh build
@@ -124,7 +147,8 @@ export async function checkAndRecoverApifyActor(options = {}) {
     });
     let rebuildStatus = null;
     if (rebuildOnRecover) {
-      const buildPayload = await requestJson(`/acts/${encodeURIComponent(actorId)}/builds?version=0.3&tag=latest&waitForFinish=180`, {
+      const buildVersion = resolveBuildVersion(initial);
+      const buildPayload = await requestJson(`/acts/${encodeURIComponent(actorId)}/builds?version=${encodeURIComponent(buildVersion)}&tag=latest&waitForFinish=180`, {
         method: 'POST',
       });
       rebuildStatus = (buildPayload?.data ?? buildPayload)?.status ?? null;
@@ -132,13 +156,36 @@ export async function checkAndRecoverApifyActor(options = {}) {
     const afterPayload = await requestJson(`/actors/${encodeURIComponent(actorId)}`);
     const after = afterPayload?.data ?? afterPayload ?? {};
     const afterNotice = after.notice ?? null;
+    const afterDeprecated = Boolean(after.isDeprecated ?? isDeprecated);
+    const rebuildOk = !rebuildOnRecover || rebuildStatus === 'SUCCEEDED';
+    const ok = afterNotice === 'NONE' && rebuildOk && !afterDeprecated;
+    const status = afterDeprecated
+      ? 'deprecated'
+      : afterNotice !== 'NONE'
+        ? 'clear-failed'
+        : !rebuildOk
+          ? 'rebuild-failed'
+          : 'recovered';
     return {
-      ok: afterNotice === 'NONE',
-      status: afterNotice === 'NONE' ? 'recovered' : 'clear-failed',
+      ok,
+      status,
       notice: afterNotice,
+      ...(afterDeprecated ? { isDeprecated: true } : {}),
       runId,
       rebuildStatus,
-      recovered: afterNotice === 'NONE',
+      recovered: ok,
+    };
+  }
+
+  if (isDeprecated) {
+    return {
+      ok: false,
+      status: 'deprecated',
+      notice,
+      isDeprecated: true,
+      runId,
+      recovered: false,
+      message: 'Actor is marked isDeprecated=true.',
     };
   }
 

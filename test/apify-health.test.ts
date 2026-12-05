@@ -91,4 +91,53 @@ describe('checkAndRecoverApifyActor', () => {
     expect(result.status).toBe('probe-failed');
     expect(result.recovered).toBe(false);
   });
+
+  it('does not mask isDeprecated when APIFY_TOKEN is set', async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.endsWith('/actors/QUx4aBkz4QCSchDV4')) {
+        return jsonRes({ data: { notice: 'NONE', isDeprecated: true, taggedBuilds: { latest: { buildNumber: '0.4.1' } } } });
+      }
+      if (method === 'POST' && url.includes('/acts/QUx4aBkz4QCSchDV4/runs?')) {
+        return jsonRes({ data: { id: 'run-1', status: 'SUCCEEDED', defaultDatasetId: 'ds-1' } });
+      }
+      if (method === 'GET' && url.includes('/datasets/ds-1/items?')) {
+        return jsonRes([{ term: 'Sora', status: 'ok' }]);
+      }
+      throw new Error(`unexpected ${method} ${url}`);
+    });
+
+    const result = await checkAndRecoverApifyActor({ fetch: fetchMock, token: 'apify_api_test' });
+    expect(result).toMatchObject({ ok: false, status: 'deprecated', isDeprecated: true, recovered: false });
+  });
+
+  it('uses dynamic build version from actor metadata and fails when rebuild does not SUCCEED', async () => {
+    let notice = 'UNDER_MAINTENANCE';
+    const buildUrls: string[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.endsWith('/actors/QUx4aBkz4QCSchDV4')) {
+        return jsonRes({ data: { notice, isDeprecated: false, taggedBuilds: { latest: { buildNumber: '1.4.2' } } } });
+      }
+      if (method === 'POST' && url.includes('/acts/QUx4aBkz4QCSchDV4/runs?')) {
+        return jsonRes({ data: { id: 'run-2', status: 'SUCCEEDED', defaultDatasetId: 'ds-2' } });
+      }
+      if (method === 'GET' && url.includes('/datasets/ds-2/items?')) {
+        return jsonRes([{ term: 'Sora', status: 'ok' }]);
+      }
+      if (method === 'PUT' && url.endsWith('/actors/QUx4aBkz4QCSchDV4')) {
+        notice = JSON.parse(String(init?.body ?? '{}')).notice;
+        return jsonRes({ data: { notice } });
+      }
+      if (method === 'POST' && url.includes('/acts/QUx4aBkz4QCSchDV4/builds?')) {
+        buildUrls.push(url);
+        return jsonRes({ data: { id: 'build-fail', status: 'FAILED' } });
+      }
+      throw new Error(`unexpected ${method} ${url}`);
+    });
+
+    const result = await checkAndRecoverApifyActor({ fetch: fetchMock, token: 'apify_api_test' });
+    expect(buildUrls[0]).toContain('version=1.4&tag=latest');
+    expect(result).toMatchObject({ ok: false, status: 'rebuild-failed', notice: 'NONE', rebuildStatus: 'FAILED', recovered: false });
+  });
 });

@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { TIME_RANGES } from './core.js';
 import { resolveFilter } from './filter.js';
 import { SnapshotStore } from './snapshot.js';
 import { fetchTrafficSnapshot, trafficSnapshotEnvelope, trafficSnapshotError } from './trends-snapshot.js';
@@ -8,6 +9,7 @@ import { resolveTimeZone } from './timezone.js';
 import { DEFAULT_EXPLORE_TIMEOUT_MS } from './client.js';
 import { createTools } from './tools.js';
 import { resolveRuntimeEgress, wrapToolsWithEgress } from './egress.js';
+import { resolveEgress } from './options.js';
 import { volumeFilter } from './dashboard-volume.js';
 import { applySnapshotMultiTierCalibration } from './snapshot-calibration.js';
 
@@ -41,6 +43,34 @@ function timeoutValue(raw: string | undefined): number | undefined {
   return value;
 }
 
+function maxAgeValue(raw: string | undefined): number {
+  if (raw === undefined) return 360;
+  const trimmed = raw.trim();
+  const value = Number(trimmed);
+  if (!trimmed || !Number.isFinite(value) || value < 0) {
+    throw new Error('invalid max-age');
+  }
+  return value;
+}
+
+function formatSnapshotText(envelope: Awaited<ReturnType<typeof trafficSnapshotEnvelope>>): string {
+  const weekTraffic = envelope.traffic7d, weekChart = envelope.chart7d;
+  const lines = [
+    envelope.summary,
+    `filter: ${envelope.filter.geo} · ${envelope.filter.time} · ${envelope.filter.property} · category ${envelope.filter.category}`,
+    `anchor: ${envelope.anchor.term} = ${envelope.anchor.dailySearches ?? 'n/a'} searches/day (level ${envelope.anchor.level ?? 'n/a'}, ${envelope.anchor.ratio ?? 'n/a'}×)`,
+    `traffic: avg ${envelope.traffic.average ?? 'n/a'} / latest ${envelope.traffic.latest ?? 'n/a'} / settled ${envelope.traffic.settledLatest ?? 'n/a'} / peak ${envelope.traffic.peak ?? 'n/a'} / low-high ${envelope.traffic.low ?? 'n/a'}-${envelope.traffic.high ?? 'n/a'}`,
+    `verdict: ${envelope.verdict.label} (${envelope.verdict.confidence}) — ${envelope.verdict.reasons.join('; ')}`,
+    `chart: ${envelope.chart.path ?? (envelope.chart.svg ? 'inline only' : 'unavailable')}`,
+    `anchor7d: ${envelope.anchor7d.term} = ${envelope.anchor7d.dailySearches ?? 'n/a'} searches/day (level ${envelope.anchor7d.level ?? 'n/a'}, ${envelope.anchor7d.ratio ?? 'n/a'}×)`,
+    `traffic7d: avg ${weekTraffic.average ?? 'n/a'} / latest ${weekTraffic.latest ?? 'n/a'} / settled ${weekTraffic.settledLatest ?? 'n/a'} / peak ${weekTraffic.peak ?? 'n/a'} / low-high ${weekTraffic.low ?? 'n/a'}-${weekTraffic.high ?? 'n/a'}`,
+    `chart7d: ${weekChart.path ?? (weekChart.svg ? 'inline only' : 'unavailable')}`,
+    ...envelope.tables.popular.slice(0, 5).map(r => `popular #${r.rank} ${r.query}: ${r.formattedValue}${r.estDaily === null ? '' : ` (~${r.estDaily}/day)`}`),
+    ...envelope.tables.rising.slice(0, 5).map(r => `rising  #${r.rank} ${r.query}: ${r.formattedValue}${r.estDaily === null ? '' : ` (~${r.estDaily}/day)`}`),
+  ];
+  return lines.join('\n');
+}
+
 function withTimeout(query: typeof queryTrends, timeoutMs: number | undefined): typeof queryTrends {
   if (timeoutMs === undefined) return query;
   return (input, options) => {
@@ -64,6 +94,19 @@ export async function runSnapshotCli(args: string[], options: { query?: typeof q
     json = v.json ?? false; pretty = v.pretty ?? false;
     if (v.help) return { code: 0, stdout: process.stdout.isTTY && !v.json ? snapshotHelp : JSON.stringify({ help: snapshotHelp }), stderr: '' };
     const timeoutMs = timeoutValue(v.timeout);
+    if (v.egress !== undefined && !v.egress.trim()) throw new Error('egress must be local, actor-public, or actor-own');
+    const rawEgress = v.egress ?? process.env.GTFA_EGRESS;
+    if (resolveEgress(rawEgress).notice === 'unknown') {
+      throw new Error(`invalid egress "${String(rawEgress).trim()}"; expected local, actor-public, or actor-own`);
+    }
+    if (v.actor !== undefined && !v.actor.trim()) throw new Error('actor must not be empty');
+    if (v.store !== undefined && !v.store.trim()) throw new Error('store must not be empty');
+    if (v['chart-dir'] !== undefined && !v['chart-dir'].trim()) throw new Error('chart-dir must not be empty');
+    if (v.anchor !== undefined && !v.anchor.trim()) throw new Error('anchor must not be empty');
+    if (v.time !== undefined && !(TIME_RANGES as readonly string[]).includes(v.time)) {
+      throw new Error(`time must be one of: ${TIME_RANGES.join(', ')}`);
+    }
+    const maxAge = maxAgeValue(v['max-age']);
     const runtimeEgress = resolveRuntimeEgress({ egress: v.egress as never, apifyActor: v.actor });
     const term = positionals.join(' ').trim();
     if (!term) throw new Error('provide a term');
@@ -71,8 +114,9 @@ export async function runSnapshotCli(args: string[], options: { query?: typeof q
     const timeZone = resolveTimeZone(v.tz);
     const baselines = options.baselines ?? await loadBaselinesFromEnv();
     const snapshotDir = v.store?.trim() || process.env.GTFA_SNAPSHOT_DIR?.trim() || undefined;
-    const chartDir = v['chart-dir'] !== undefined ? v['chart-dir'] : options.chartDir !== undefined ? options.chartDir : (process.env.GTFA_CHART_DIR?.trim() || undefined);
+    const chartDir = v['chart-dir'] !== undefined ? v['chart-dir'].trim() : options.chartDir !== undefined ? options.chartDir : (process.env.GTFA_CHART_DIR?.trim() || undefined);
     if (!options.query && runtimeEgress.egress !== 'local') {
+      if (v['max-age'] !== undefined && maxAge !== 360) throw new Error('--max-age is not supported with Actor egress');
       const tool = wrapToolsWithEgress(createTools({
         ...(baselines ? { baselines } : {}),
         ...(snapshotDir ? { snapshotDir } : {}),
@@ -89,35 +133,33 @@ export async function runSnapshotCli(args: string[], options: { query?: typeof q
         term,
         geo: filter.geo,
         time: filter.time,
-        ...(v.anchor ? { anchor: v.anchor } : {}),
+        ...(v.anchor ? { anchor: v.anchor.trim() } : {}),
         fresh: Boolean(v.fresh),
         svg: v.svg === true,
         ...(v.tz ? { tz: v.tz } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      }) as { ok?: boolean; status?: string; error?: { code?: string; message?: string } };
+      }) as Awaited<ReturnType<typeof trafficSnapshotEnvelope>> & { error?: { code?: string; message?: string } };
       const code = !envelope.ok
         ? (['BLOCKED', 'RATE_LIMITED'].includes(envelope.error?.code ?? '') ? 3 : envelope.error?.code === 'INVALID_INPUT' ? 4 : 1)
         : envelope.status === 'partial' ? 2 : 0;
       const stderr = !envelope.ok ? `${envelope.error?.code ?? 'ERROR'}: ${envelope.error?.message ?? envelope.status}` : '';
+      if (!json && envelope.ok) return { code, stdout: formatSnapshotText(envelope), stderr };
       return { code, stdout: JSON.stringify(envelope, null, pretty ? 2 : undefined), stderr };
     }
     const query = withTimeout(options.query ?? queryTrends, timeoutMs);
-    const maxAgeMin = v['max-age'];
     const store = new SnapshotStore(snapshotDir);
-    const maxAge = maxAgeMin === undefined ? 360 : Number(maxAgeMin);
-    if (!Number.isFinite(maxAge) || maxAge < 0) throw new Error('invalid max-age');
     const result = await fetchTrafficSnapshot(term, {
-      filter, store, anchor: v.anchor, baselines, maxAgeMin: maxAge, query, timeZone,
+      filter, store, anchor: v.anchor?.trim(), baselines, maxAgeMin: maxAge, query, timeZone,
       refresh: v.fresh ? 'always' : undefined,
     });
     const baseEnvelope = await trafficSnapshotEnvelope(result.snapshot, {
       cached: result.source === 'cache', ageMin: result.ageMin, baselines,
-      week: result.week, timeZone, ...(result.weekError ? { weekError: result.weekError } : {}), ...(v.anchor ? { weekAnchor: v.anchor } : {}),
+      week: result.week, timeZone, ...(result.weekError ? { weekError: result.weekError } : {}), ...(v.anchor ? { weekAnchor: v.anchor.trim() } : {}),
       ...(chartDir !== undefined ? { chartDir } : {}), svg: v.svg === true,
     });
     const volFilter = volumeFilter(filter.geo, filter.time);
     const envelope = await applySnapshotMultiTierCalibration(result.snapshot, baseEnvelope, {
-      ...(v.anchor ? { anchor: v.anchor } : {}),
+      ...(v.anchor ? { anchor: v.anchor.trim() } : {}),
       ...(baselines ? { baselines } : {}),
       runCompare: keywords => query({
         queries: keywords,
@@ -132,23 +174,8 @@ export async function runSnapshotCli(args: string[], options: { query?: typeof q
       ? (['BLOCKED', 'RATE_LIMITED'].includes(envelope.error?.code ?? '') ? 3 : envelope.error?.code === 'INVALID_INPUT' ? 4 : 1)
       : envelope.status === 'partial' ? 2 : 0;
     const stderr = !envelope.ok ? `${envelope.error?.code ?? 'ERROR'}: ${envelope.error?.message ?? envelope.status}` : '';
-    if (json) return { code, stdout: JSON.stringify(envelope, null, pretty ? 2 : undefined), stderr };
-    if (!envelope.ok) return { code, stdout: JSON.stringify(envelope, null, pretty ? 2 : undefined), stderr };
-    const weekTraffic = envelope.traffic7d, weekChart = envelope.chart7d;
-    const lines = [
-      envelope.summary,
-      `filter: ${envelope.filter.geo} · ${envelope.filter.time} · ${envelope.filter.property} · category ${envelope.filter.category}`,
-      `anchor: ${envelope.anchor.term} = ${envelope.anchor.dailySearches ?? 'n/a'} searches/day (level ${envelope.anchor.level ?? 'n/a'}, ${envelope.anchor.ratio ?? 'n/a'}×)`,
-      `traffic: avg ${envelope.traffic.average ?? 'n/a'} / latest ${envelope.traffic.latest ?? 'n/a'} / settled ${envelope.traffic.settledLatest ?? 'n/a'} / peak ${envelope.traffic.peak ?? 'n/a'} / low-high ${envelope.traffic.low ?? 'n/a'}-${envelope.traffic.high ?? 'n/a'}`,
-      `verdict: ${envelope.verdict.label} (${envelope.verdict.confidence}) — ${envelope.verdict.reasons.join('; ')}`,
-      `chart: ${envelope.chart.path ?? (envelope.chart.svg ? 'inline only' : 'unavailable')}`,
-      `anchor7d: ${envelope.anchor7d.term} = ${envelope.anchor7d.dailySearches ?? 'n/a'} searches/day (level ${envelope.anchor7d.level ?? 'n/a'}, ${envelope.anchor7d.ratio ?? 'n/a'}×)`,
-      `traffic7d: avg ${weekTraffic.average ?? 'n/a'} / latest ${weekTraffic.latest ?? 'n/a'} / settled ${weekTraffic.settledLatest ?? 'n/a'} / peak ${weekTraffic.peak ?? 'n/a'} / low-high ${weekTraffic.low ?? 'n/a'}-${weekTraffic.high ?? 'n/a'}`,
-      `chart7d: ${weekChart.path ?? (weekChart.svg ? 'inline only' : 'unavailable')}`,
-      ...envelope.tables.popular.slice(0, 5).map(r => `popular #${r.rank} ${r.query}: ${r.formattedValue}${r.estDaily === null ? '' : ` (~${r.estDaily}/day)`}`),
-      ...envelope.tables.rising.slice(0, 5).map(r => `rising  #${r.rank} ${r.query}: ${r.formattedValue}${r.estDaily === null ? '' : ` (~${r.estDaily}/day)`}`),
-    ];
-    return { code, stdout: lines.join('\n'), stderr };
+    if (json || !envelope.ok) return { code, stdout: JSON.stringify(envelope, null, pretty ? 2 : undefined), stderr };
+    return { code, stdout: formatSnapshotText(envelope), stderr };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     return { code: 4, stdout: JSON.stringify(trafficSnapshotError('', message), null, pretty ? 2 : undefined), stderr: `INVALID_INPUT: ${message}` };

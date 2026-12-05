@@ -455,3 +455,157 @@ it('calibrateTraffic returns settledLatest: null when settled points are empty (
   );
   expect(twoDaily.traffic).toMatchObject({ average: 1000, latest: 1200, peak: 1200, settledLatest: null });
 });
+
+it('ask CLI routes --validate --from through Actor egress, honors table/JSON, and stops on BLOCKED', async () => {
+  const s = await store();
+  const prevToken = process.env.APIFY_TOKEN;
+  const prevEgress = process.env.GTFA_EGRESS;
+  const origFetch = globalThis.fetch;
+  const runTerms: string[] = [];
+  let callIndex = 0;
+  globalThis.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes('/runs?')) {
+      const req = JSON.parse(String(init?.body ?? '{}')).toolRequest;
+      runTerms.push(req.input.term);
+      callIndex++;
+      return Response.json({ data: { id: `run-${callIndex}`, status: 'SUCCEEDED', defaultKeyValueStoreId: `store-${callIndex}` } });
+    }
+    if (u.includes('/records/TOOL_RESPONSE')) {
+      const idx = u.includes('store-1') ? 0 : 1;
+      const term = runTerms[idx] ?? 'alpha';
+      const isSecond = idx === 1;
+      return Response.json({
+        protocol: 1,
+        snapshots: [],
+        result: isSecond
+          ? {
+              ok: false,
+              schemaVersion: 1,
+              status: 'blocked',
+              term,
+              filter: { geo: 'US', time: 'now 7-d', category: 0, property: 'web' },
+              interest: { average: 0, latest: 0, settledLatest: 0, peak: 0, gapCount: 0 },
+              tables: { popular: [], rising: [] },
+              regions: [],
+              verdict: { label: 'blocked', confidence: 'low', reasons: ['RATE_LIMITED'], traffic: { unit: 'searches/day', average: null, latest: null, settledLatest: null, peak: null, low: null, high: null, gapCount: 0 }, anchor: { term: 'sudoku', dailySearches: 88000, ratio: null, band: null, note: 'limited' } },
+              error: { code: 'RATE_LIMITED', message: 'limited', retryAfterSec: 15 },
+              meta: { cached: false, ageMin: 0, fetchedAt: new Date().toISOString() },
+            }
+          : {
+              ok: true,
+              schemaVersion: 1,
+              status: 'ok',
+              term,
+              filter: { geo: 'US', time: 'now 7-d', category: 0, property: 'web' },
+              interest: { average: 25, latest: 30, settledLatest: 28, peak: 40, gapCount: 0 },
+              tables: { popular: [{ rank: 1, query: `${term} app`, value: 100, formattedValue: '100' }], rising: [] },
+              regions: [{ geo: 'US-CA', name: 'California', value: 100 }],
+              verdict: { label: 'steady', confidence: 'high', reasons: ['steady'], traffic: { unit: 'searches/day', average: 12000, latest: 14000, settledLatest: 13000, peak: 18000, low: 6000, high: 18000, gapCount: 0 }, anchor: { term: 'sudoku', dailySearches: 88000, ratio: 0.14, band: 'mid', note: 'est' } },
+              diff: null,
+              meta: { cached: false, ageMin: 0, fetchedAt: new Date().toISOString() },
+            },
+      });
+    }
+    throw new Error(`unexpected fetch ${u}`);
+  }) as unknown as typeof fetch;
+
+  try {
+    process.env.APIFY_TOKEN = 'apify_api_test';
+    delete process.env.GTFA_EGRESS;
+
+    const table = await runAskCli(
+      ['--validate', '--from', '-', '--egress', 'actor-public', '--store', s.dir],
+      { stdin: JSON.stringify([{ term: 'alpha', source: 'HN' }, 'beta', 'gamma']) },
+    );
+    expect(table.code).toBe(3);
+    expect(runTerms).toEqual(['alpha', 'beta']);
+    expect(table.stdout).toContain('term | verdict | conf | est/day');
+    expect(table.stdout).toContain('alpha | steady | high | 12000 | mid');
+    expect(table.stdout).toContain('beta | blocked');
+    expect(table.stdout).toContain('gamma | blocked');
+    expect(table.stderr).toContain('BLOCKED/RATE_LIMITED');
+
+    runTerms.length = 0;
+    callIndex = 0;
+    const jsonRes = await runAskCli(
+      ['--validate', '--from', '-', '--json', '--fresh', '--egress', 'actor-public', '--store', s.dir],
+      { stdin: JSON.stringify([{ term: 'alpha', source: 'HN' }]) },
+    );
+    expect(jsonRes.code).toBe(0);
+    expect(runTerms).toEqual(['alpha']);
+    const parsed = JSON.parse(jsonRes.stdout);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({ ok: true, term: 'alpha', input: { term: 'alpha', name: 'alpha', source: 'HN' } });
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevToken === undefined) delete process.env.APIFY_TOKEN; else process.env.APIFY_TOKEN = prevToken;
+    if (prevEgress === undefined) delete process.env.GTFA_EGRESS; else process.env.GTFA_EGRESS = prevEgress;
+  }
+});
+
+it('ask CLI rejects invalid egress, empty flags, whitespace terms, and unsupported Actor flags before network calls', async () => {
+  const s = await store();
+  const query = vi.fn();
+  const origFetch = globalThis.fetch;
+  const fetchSpy = vi.fn(async () => { throw new Error('should not fetch'); });
+  globalThis.fetch = fetchSpy as unknown as typeof fetch;
+  const prevEgress = process.env.GTFA_EGRESS;
+  try {
+    for (const badArgs of [
+      ['coffee', '--egress', 'actor_public'],
+      ['coffee', '--egress', ''],
+      ['coffee', '--actor', ''],
+      ['coffee', '--category', ''],
+      ['coffee', '--category', 'bogus'],
+      ['coffee', '--max-age', ''],
+      ['coffee', '--max-age', 'bogus'],
+      ['coffee', '--time', ''],
+      ['coffee', '--refresh', ''],
+      ['coffee', '--refresh', 'bogus'],
+      ['coffee', '--store', ''],
+      ['coffee', '--anchor', ''],
+      ['   '],
+      ['coffee', '--egress', 'actor-public', '--refresh', 'never'],
+      ['coffee', '--egress', 'actor-public', '--category', '18'],
+      ['coffee', '--egress', 'actor-public', '--property', 'youtube'],
+      ['coffee', '--egress', 'actor-public', '--no-anchor'],
+      ['coffee', '--egress', 'actor-public', '--trending'],
+      ['coffee', '--egress', 'actor-public', '--max-age', '10'],
+      ['coffee', '--from', ''],
+    ]) {
+      const r = await runAskCli([...badArgs, '--store', ...(badArgs.includes('--store') ? [] : [s.dir])], { ...(badArgs.some(a => a === 'actor-public') ? {} : { query: query as never }) });
+      expect(r.code).toBe(4);
+      expect(JSON.parse(r.stdout).error.code).toBe('INVALID_INPUT');
+    }
+    process.env.GTFA_EGRESS = 'bogus';
+    const envBad = await runAskCli(['coffee', '--store', s.dir]);
+    expect(envBad.code).toBe(4);
+    expect(JSON.parse(envBad.stdout).error.code).toBe('INVALID_INPUT');
+    expect(query).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevEgress === undefined) delete process.env.GTFA_EGRESS; else process.env.GTFA_EGRESS = prevEgress;
+  }
+});
+
+it('ask CLI --validate --from returns exit code 2 (partial) when ok and upstream error rows are mixed', async () => {
+  const s = await store();
+  const okQuery = mock([10, 10, 20, 20, 30]);
+  const query = vi.fn<typeof queryTrends>(async input => {
+    if (input.queries[0] === 'fail-term') {
+      return { status: 'error', input, error: { code: 'NETWORK_ERROR', message: 'offline' }, meta: { fetchedAt: new Date().toISOString(), durationMs: 0, upstreamRequests: 1, warnings: [] } };
+    }
+    return okQuery(input);
+  });
+  const res = await runAskCli(['--validate', '--from', '-', '--json', '--no-anchor', '--store', s.dir], {
+    stdin: JSON.stringify(['good-term', 'fail-term']),
+    query,
+  });
+  expect(res.code).toBe(2);
+  const out = JSON.parse(res.stdout);
+  expect(out).toHaveLength(2);
+  expect(out[0].ok).toBe(true);
+  expect(out[1].ok).toBe(false);
+});

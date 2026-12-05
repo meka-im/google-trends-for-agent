@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fetchTrending, listTrending, diffTrending, trendsNowToTrendingResponses, diffTrendsNow, trendsNowItemToTrendingItem, parseTrendingResponse, trendingVolumeLabel, normalizeTrendingGeos, TRENDING_GEOS, DEFAULT_TRENDING_GEOS, type Transport } from '../src/index.js';
 import { runTrendingCli, trendingExitCode } from '../src/trending-cli.js';
 const fixture = (geo = 'SG') => readFileSync(new URL(`./fixtures/trending/${geo}-24.html`, import.meta.url), 'utf8');
@@ -180,6 +180,76 @@ describe('Trending Now offline', () => {
     const conflict = await runTrendingCli(['--geo', 'sg', '--hours', '24', '--category', '18', '--categories', '17'], opts);
     expect(conflict.code).toBe(4);
     expect(JSON.parse(conflict.stdout).error.code).toBe('INVALID_INPUT');
+  });
+
+  it('validates egress/flags before Actor branching and formats CSV under Actor egress', async () => {
+    const origFetch = globalThis.fetch;
+    const prevToken = process.env.APIFY_TOKEN;
+    const prevEgress = process.env.GTFA_EGRESS;
+    const fetchSpy = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.includes('/runs?')) return Response.json({ data: { id: 'now-run-1', status: 'SUCCEEDED', defaultKeyValueStoreId: 'now-store-1' } });
+      if (u.includes('/records/TOOL_RESPONSE')) {
+        return Response.json({
+          protocol: 1,
+          snapshots: [],
+          result: {
+            ok: true,
+            schemaVersion: 1,
+            status: 'ok',
+            hours: 24,
+            geos: ['SG'],
+            summary: { geos: 1, ok: 1, failed: 0 },
+            byGeo: [{
+              geo: 'SG',
+              ok: true,
+              fetchedAt: '2026-12-05T00:00:00.000Z',
+              items: [{
+                rank: 1, title: 'Foo', query: 'foo', traffic: 20000, trafficLabel: '20K+',
+                growthPct: 100, startedAt: '2026-12-04T00:00:00.000Z', endedAt: null, active: true,
+                categories: ['Technology'], relatedQueries: ['bar'], newsCount: 1,
+              }],
+            }],
+            meta: { fetchedAt: '2026-12-05T00:00:00.000Z' },
+          },
+        });
+      }
+      throw new Error(`unexpected ${u}`);
+    });
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+    try {
+      process.env.APIFY_TOKEN = 'apify_api_test';
+      delete process.env.GTFA_EGRESS;
+
+      for (const badArgs of [
+        ['--geo', 'SG', '--egress', 'bogus'],
+        ['--geo', 'SG', '--egress', ''],
+        ['--geo', 'SG', '--actor', ''],
+        ['--geo', 'SG', '--lang', ''],
+        ['--geo', 'SG', '--category', '0'],
+        ['--geo', 'SG', '--egress', 'actor-public', '--hours', '12'],
+        ['--geo', 'SG', '--egress', 'actor-public', '--min-volume', '5000'],
+        ['--geo', 'SG', '--egress', 'actor-public', '--category', '18'],
+        ['--geo', 'SG', '--egress', 'actor-public', '--lang', 'ja'],
+      ]) {
+        const r = await runTrendingCli(badArgs);
+        expect(r.code).toBe(4);
+        expect(JSON.parse(r.stdout).error.code).toBe('INVALID_INPUT');
+      }
+      process.env.GTFA_EGRESS = 'bogus';
+      expect((await runTrendingCli(['--geo', 'SG'])).code).toBe(4);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      delete process.env.GTFA_EGRESS;
+      const csv = await runTrendingCli(['--geo', 'SG', '--egress', 'actor-public', '--format', 'csv']);
+      expect(csv.code).toBe(0);
+      expect(csv.stdout).toContain('"geo","rank","title","query"');
+      expect(csv.stdout).toContain('"SG","1","Foo","foo"');
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevToken === undefined) delete process.env.APIFY_TOKEN; else process.env.APIFY_TOKEN = prevToken;
+      if (prevEgress === undefined) delete process.env.GTFA_EGRESS; else process.env.GTFA_EGRESS = prevEgress;
+    }
   });
 });
 

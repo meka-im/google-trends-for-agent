@@ -10,12 +10,13 @@ const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const temporary = await mkdtemp(join(tmpdir(), 'gtfa-package-'));
 const run = (command, args, cwd = temporary) => execFileSync(command, args, {
   cwd, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024,
+  ...(command === npm && process.platform === 'win32' ? { shell: true } : {}),
 });
 try {
   const [packed] = JSON.parse(run(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', temporary], root));
   const paths = new Set(packed.files.map(file => file.path));
-  for (const path of ['dist/index.js', 'dist/dsh-client.js', 'dsh/skill.md', 'icon.svg', '.actor/README.md',
-    'locale/en.json', 'locale/zh.json', 'README.md', 'README.zh-CN.md']) assert.ok(paths.has(path), `Missing package file: ${path}`);
+  for (const path of ['dist/index.js', 'dist/cli.js', 'dist/mcp-bin.js', 'dist/actor.js', 'dist/dsh-client.js', 'dsh/skill.md', 'icon.svg', '.actor/README.md',
+    'locale/en.json', 'locale/zh.json', 'README.md', 'README.zh-CN.md', 'README.ja.md']) assert.ok(paths.has(path), `Missing package file: ${path}`);
   const hasBundled = name => [...paths].some(p => p === `${name}/package.json` || p.endsWith(`/${name}/package.json`));
   for (const required of ['apify', 'apify-client', '@crawlee/core', 'minimatch']) {
     assert.ok(hasBundled(required), `Missing bundled runtime package: ${required}`);

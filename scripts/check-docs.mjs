@@ -14,7 +14,7 @@ async function markdownFiles(directory) {
   return files;
 }
 const files = [
-  ...['README.md', 'README.zh-CN.md', 'AGENTS.md', 'CHANGELOG.md', '.actor/README.md', 'dsh/skill.md']
+  ...['README.md', 'README.zh-CN.md', 'README.ja.md', 'AGENTS.md', 'CHANGELOG.md', '.actor/README.md', 'dsh/skill.md']
     .map(path => join(root, path)),
   ...await markdownFiles(join(root, 'docs')),
 ];
