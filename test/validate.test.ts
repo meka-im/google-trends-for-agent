@@ -412,3 +412,29 @@ it('propagates --timeout and --pretty in ask CLI and stops multi-batch compariso
   expect(rows.slice(0, 4).every(r => r.verdict !== 'blocked')).toBe(true);
   expect(rows.slice(4).every(r => r.verdict === 'blocked' && r.retryAfterSec === 23)).toBe(true);
 });
+
+it('ask CLI honors GTFA_SNAPSHOT_DIR and lets --store take precedence', async () => {
+  const envStore = await store(), flagStore = await store();
+  const query = mock([10, 10, 20, 20, 30]);
+  const prev = process.env.GTFA_SNAPSHOT_DIR;
+  try {
+    process.env.GTFA_SNAPSHOT_DIR = envStore.dir;
+    const first = await runAskCli(['x', '--json'], { query });
+    expect(first.code).toBe(0);
+    expect(JSON.parse(first.stdout).meta.cached).toBe(false);
+    expect(await envStore.history('x')).toHaveLength(1);
+
+    const second = await runAskCli(['x', '--json'], { query });
+    expect(second.code).toBe(0);
+    expect(JSON.parse(second.stdout).meta.cached).toBe(true);
+    expect(query).toHaveBeenCalledTimes(1);
+
+    const explicit = await runAskCli(['x', '--json', '--store', flagStore.dir], { query });
+    expect(explicit.code).toBe(0);
+    expect(JSON.parse(explicit.stdout).meta.cached).toBe(false);
+    expect(await flagStore.history('x')).toHaveLength(1);
+    expect(query).toHaveBeenCalledTimes(2);
+  } finally {
+    if (prev === undefined) delete process.env.GTFA_SNAPSHOT_DIR; else process.env.GTFA_SNAPSHOT_DIR = prev;
+  }
+});

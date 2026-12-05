@@ -624,4 +624,90 @@ describe('trends_snapshot schema and CLI', () => {
     expect(r.code).toBe(4);
     expect(JSON.parse(r.stdout)).toMatchObject({ ok: false, schemaVersion: 1, status: 'error', error: { code: 'INVALID_INPUT' } });
   });
+
+  it('CLI snapshot rescues zero-vs-sudoku terms via round-2 lower-tier anchor and upgrades verdict, series, and summary', async () => {
+    const storeDir = temp(), chartDir = temp();
+    const days = Array.from({ length: 30 }, (_, i) => new Date(Date.UTC(2026, 9, 1 + i)).toISOString());
+    const weekDays = Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2026, 9, 24, i)).toISOString());
+    const query = vi.fn(async (input: { queries: string[]; timeRange?: string }) => {
+      const hasPsi = input.queries.some(q => q.toLowerCase() === 'psi to bar');
+      if (hasPsi) {
+        return {
+          status: 'ok' as const,
+          input,
+          data: {
+            interestOverTime: {
+              timeline: days.map((time, idx) => ({
+                time,
+                values: input.queries.map((q, slot) => {
+                  if (slot === 0) return idx < 15 ? 15 : 45;
+                  if (q.toLowerCase() === 'psi to bar') return 24;
+                  if (q.toLowerCase() === 'kph to mph') return 80;
+                  return 0;
+                }),
+              })),
+            },
+          },
+          meta: { fetchedAt: new Date().toISOString(), upstreamRequests: 1, durationMs: 0, warnings: [] },
+        };
+      }
+      const pts = input.timeRange === 'now 7-d' ? weekDays : days;
+      return timeline(pts.map(time => ({ time, term: 0, anchor: 100 })));
+    });
+
+    const r = await runSnapshotCli(['niche-term', '--time', 'today 1-m', '--json', '--store', storeDir, '--chart-dir', chartDir], { query: query as never });
+    expect(r.code).toBe(0);
+    const out = JSON.parse(r.stdout);
+    expect(out.status).toBe('ok');
+    expect(out.calibration.rounds).toHaveLength(2);
+    expect(out.calibration.rounds[0]).toEqual(['sudoku']);
+    expect(out.calibration.rounds[1]).toContain('psi to bar');
+    expect(out.anchor).toMatchObject({ term: 'psi to bar', dailySearches: 480, level: 24, ratio: 1.25 });
+    expect(out.traffic.average).toBe(579);
+    expect(out.verdict.label).toBe('rising');
+    expect(out.summary).toContain('niche-term ≈ 579 searches/day (US·1m), 1.25× psi to bar; rising');
+    expect(out.series.points[0]).toMatchObject({ score: 15 });
+    expect(out.series.points.at(-1)).toMatchObject({ score: 45 });
+    expect(out.series.anchorPoints[0]).toMatchObject({ score: 24 });
+  });
+
+  it('CLI snapshot honors GTFA_SNAPSHOT_DIR and GTFA_CHART_DIR with explicit flags taking precedence', async () => {
+    const envStoreDir = temp(), envChartDir = temp(), flagStoreDir = temp(), flagChartDir = temp();
+    const now = new Date().toISOString();
+    const snap = fixture(), week = weekFixture();
+    snap.fetchedAt = now; week.fetchedAt = now;
+    await new SnapshotStore(envStoreDir).save(snap);
+    await new SnapshotStore(envStoreDir).save(week);
+
+    const flagSnap = fixture(), flagWeek = weekFixture();
+    flagSnap.id = 'flag-fixture'; flagWeek.id = 'flag-fixture-7d';
+    flagSnap.fetchedAt = now; flagWeek.fetchedAt = now;
+    await new SnapshotStore(flagStoreDir).save(flagSnap);
+    await new SnapshotStore(flagStoreDir).save(flagWeek);
+
+    const prevStore = process.env.GTFA_SNAPSHOT_DIR;
+    const prevChart = process.env.GTFA_CHART_DIR;
+    try {
+      process.env.GTFA_SNAPSHOT_DIR = envStoreDir;
+      process.env.GTFA_CHART_DIR = envChartDir;
+      const query = vi.fn();
+      const fromEnv = await runSnapshotCli(['Astra', '--time', 'now 1-d', '--json'], { query: query as never });
+      expect(fromEnv.code).toBe(0);
+      const envOut = JSON.parse(fromEnv.stdout);
+      expect(envOut.meta).toMatchObject({ cached: true, snapshotId: 'traffic-fixture' });
+      expect(envOut.chart.path).toBe(chartPath(envChartDir, 'traffic-fixture'));
+      expect(readFileSync(envOut.chart.path, 'utf8')).toContain('<svg');
+
+      const fromFlags = await runSnapshotCli(['Astra', '--time', 'now 1-d', '--json', '--store', flagStoreDir, '--chart-dir', flagChartDir], { query: query as never });
+      expect(fromFlags.code).toBe(0);
+      const flagOut = JSON.parse(fromFlags.stdout);
+      expect(flagOut.meta).toMatchObject({ cached: true, snapshotId: 'flag-fixture' });
+      expect(flagOut.chart.path).toBe(chartPath(flagChartDir, 'flag-fixture'));
+      expect(readFileSync(flagOut.chart.path, 'utf8')).toContain('<svg');
+      expect(query).not.toHaveBeenCalled();
+    } finally {
+      if (prevStore === undefined) delete process.env.GTFA_SNAPSHOT_DIR; else process.env.GTFA_SNAPSHOT_DIR = prevStore;
+      if (prevChart === undefined) delete process.env.GTFA_CHART_DIR; else process.env.GTFA_CHART_DIR = prevChart;
+    }
+  });
 });
