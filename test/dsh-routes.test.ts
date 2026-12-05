@@ -743,4 +743,63 @@ describe('dsh host routes', () => {
     expect(local).toMatchObject({ ok: false, egress: 'local', code: 'network' });
     expect(JSON.stringify(local)).not.toContain('user:secret');
   });
+
+  it('awaits recordActorRuntime during connection test so immediate version refresh sees the updated runtime', async () => {
+    let recordedRuntime: { actorId: string; version: string } | null = null;
+    const harness = routeHarness(() => settings({ egress: 'actor-own', apifyActor: 'actor-own-123' }), {
+      connectionProbe: undefined,
+      fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+        const target = String(url);
+        if (target.includes('/runs?')) {
+          expect(init?.method).toBe('POST');
+          return json({ data: { id: 'run-test-1', status: 'SUCCEEDED', defaultKeyValueStoreId: 'kv-1', usageTotalUsd: 0.0001 } });
+        }
+        if (target.endsWith('/records/TOOL_RESPONSE')) {
+          return json({
+            protocol: 2,
+            runtime: { version: '0.2.40', baselineCatalogRevision: '2026-11-19' },
+            result: { ok: true, status: 'ok', series: [] },
+          });
+        }
+        return json({ data: { id: 'actor-own-123', name: 'google-trends-for-agent' } });
+      }) as unknown as typeof fetch,
+      versionStatus: {
+        async status(query) {
+          return {
+            pluginVersion: '0.2.40',
+            baselineCatalogRevision: '2026-11-19',
+            egress: query.egress,
+            actorId: query.apifyActor ?? null,
+            latestRelease: null,
+            pluginUpdateAvailable: false,
+            observedActor: recordedRuntime
+              ? { actorId: recordedRuntime.actorId, version: recordedRuntime.version, baselineCatalogRevision: '2026-11-19', observedAt: '2026-12-01T00:00:00.000Z' }
+              : null,
+            actorUpdateAvailable: false,
+            checkedAt: '2026-12-01T00:00:00.000Z',
+            checkError: null,
+          };
+        },
+        async recordActorRuntime(actorId, runtime) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+          if (runtime) recordedRuntime = { actorId, version: runtime.version };
+        },
+        async markActorRebuilt() {},
+        async clearActorRuntime() {},
+      },
+    });
+    harness.connect();
+
+    const testRes = await harness.routes.get(TEST_CONNECTION_PATH)!.fetch(
+      new Request(`https://dsh.test${TEST_CONNECTION_PATH}`, { method: 'POST', body: JSON.stringify({}) }),
+    );
+    expect(testRes.status).toBe(200);
+    expect(recordedRuntime).toEqual({ actorId: 'actor-own-123', version: '0.2.40' });
+
+    const verRes = await harness.routes.get('/api/gtfa.version')!.fetch(
+      new Request('https://dsh.test/api/gtfa.version'),
+    );
+    const verJson = await verRes.json();
+    expect(verJson.observedActor).toMatchObject({ actorId: 'actor-own-123', version: '0.2.40' });
+  });
 });

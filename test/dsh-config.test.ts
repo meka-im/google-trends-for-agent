@@ -4,12 +4,14 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Schema from '@deepseek-ai/schemastery';
 import { Config, baselinesFromConfig, register, resolveGtfaSettings } from '../src/dsh.js';
+import { setActiveMekaBaselines } from '../src/dsh-baselines.js';
 import { BUILTIN_ANCHOR_TERMS } from '../src/options.js';
 import { createTools } from '../src/tools.js';
 import type { Transport } from '../src/transport.js';
 
 const dirs: string[] = [];
 afterEach(() => {
+  setActiveMekaBaselines(null);
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -119,13 +121,23 @@ describe('dsh Config schema', () => {
       .toEqual({ short: 'calculator', long: 'テトリス' });
   });
 
-  it('rejects invalid baseline edits at Config time', () => {
+  it('rejects invalid baseline edits at Config time and validates window anchors against active MEKA baselines', () => {
     for (const dailySearches of [0, -1]) {
       expect(() => Config!({ baselines: { anchors: [{ term: 'gpts', geo: 'US', dailySearches }] } }))
         .toThrow(/dailySearches must be a positive number/);
     }
-    expect(() => Config!({ baselines: { anchors: [{ term: 'gpts', geo: 'US', dailySearches: 3500 }], windowAnchors: { short: 'unknown' } } }))
+    expect(() => Config!({ baselines: { anchors: [{ term: '  ', geo: 'US', dailySearches: 3500 }] } }))
+      .toThrow(/anchor term must not be blank/);
+    expect(() => resolveGtfaSettings(Config!({ baselines: { anchors: [{ term: 'gpts', geo: 'US', dailySearches: 3500 }], windowAnchors: { short: 'unknown' } } }) as never))
       .toThrow(/not in anchors or the built-in anchors/);
+    setActiveMekaBaselines({
+      source: 'synced',
+      version: '2026-12-01',
+      syncedAt: '2026-12-01T00:00:00.000Z',
+      anchors: [{ geo: 'US', term: 'synced anchor', dailySearches: 50000, dailyOnly: false }],
+    });
+    expect(resolveGtfaSettings(Config!({ baselines: { anchors: [{ term: 'gpts', geo: 'US', dailySearches: 3500 }], windowAnchors: { short: 'synced anchor' } } }) as never).baselines?.windowAnchors)
+      .toEqual({ short: 'synced anchor' });
     expect(() => resolveGtfaSettings(Config!({}) as never)).not.toThrow();
   });
 
@@ -219,13 +231,15 @@ describe('dsh Config as the browser settings form sees it', () => {
     })).not.toThrow();
   });
 
-  it('accepts every built-in anchor as a window anchor and rejects unknown terms', () => {
+  it('accepts every built-in and synced anchor as a window anchor in browser schema and validates unknown terms on Host', () => {
     const schema = browserSchema();
     for (const term of BUILTIN_ANCHOR_TERMS) {
       expect(() => schema({ baselines: { windowAnchors: { long: term } } })).not.toThrow();
       expect(resolveGtfaSettings(Config!({ baselines: { windowAnchors: { long: term } } }) as never).baselines?.windowAnchors).toEqual({ long: term });
     }
-    expect(() => schema({ baselines: { windowAnchors: { short: 'nope' } } })).toThrow(/windowAnchors.short/);
+    expect(() => schema({ baselines: { windowAnchors: { short: 'synced anchor' } } })).not.toThrow();
+    expect(() => resolveGtfaSettings(Config!({ baselines: { windowAnchors: { short: 'nope' } } }) as never))
+      .toThrow(/windowAnchors\.short/);
     expect(() => schema({ geo: 'XX' })).toThrow();
   });
 });

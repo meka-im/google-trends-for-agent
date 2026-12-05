@@ -6,6 +6,7 @@ import {
   GTFA_UPGRADE_COMMAND,
   compareSemver,
   parseVersionStatus,
+  type ObservedActorRuntime,
   type VersionStatusSnapshot,
 } from '../version-check.js';
 
@@ -75,25 +76,49 @@ export function writeDismissedUpdateKey(key: string | null): void {
   }
 }
 
+export function effectiveObservedActor(
+  status: VersionStatusSnapshot,
+  egressOverride?: EgressMode,
+  actorIdOverride?: string,
+): ObservedActorRuntime | null {
+  const egress = egressOverride ?? status.egress;
+  if (egress === 'actor-public') {
+    return status.observedPublicActor ?? (status.egress === 'actor-public' ? status.observedActor : null);
+  }
+  if (egress === 'actor-own') {
+    const candidate = status.observedOwnActor ?? (status.egress === 'actor-own' ? status.observedActor : null);
+    if (!candidate) return null;
+    if (actorIdOverride !== undefined) {
+      const trimmed = actorIdOverride.trim();
+      if (!trimmed || candidate.actorId !== trimmed) return null;
+    }
+    return candidate;
+  }
+  return null;
+}
+
 export function effectiveUpdateFlags(
   status: VersionStatusSnapshot,
   egressOverride?: EgressMode,
   actorIdOverride?: string,
 ): { pluginUpdate: boolean; actorUpdate: boolean; targetPluginVersion: string | null } {
   const egress = egressOverride ?? status.egress;
+  const observed = effectiveObservedActor(status, egressOverride, actorIdOverride);
+  const observedPublic = egress === 'actor-public' ? observed : null;
   const targetPluginVersion = status.latestRelease && (compareSemver(status.latestRelease.version, status.pluginVersion) ?? 0) > 0
     ? status.latestRelease.version
-    : status.egress === 'actor-public' && status.observedActor && (compareSemver(status.observedActor.version, status.pluginVersion) ?? 0) > 0
-      ? status.observedActor.version
+    : observedPublic && (compareSemver(observedPublic.version, status.pluginVersion) ?? 0) > 0
+      ? observedPublic.version
       : null;
   const pluginUpdate = Boolean(targetPluginVersion) || status.pluginUpdateAvailable;
 
-  let actorUpdate = status.actorUpdateAvailable;
-  if (egressOverride !== undefined || actorIdOverride !== undefined) {
-    if (egress !== 'actor-own') {
-      actorUpdate = false;
-    } else if (actorIdOverride !== undefined && status.observedActor && actorIdOverride.trim() !== status.observedActor.actorId) {
-      actorUpdate = false;
+  let actorUpdate = false;
+  if (egress === 'actor-own') {
+    if (observed) {
+      actorUpdate = (compareSemver(observed.version, status.pluginVersion) ?? 0) < 0
+        || observed.baselineCatalogRevision < status.baselineCatalogRevision;
+    } else if (egressOverride === undefined && actorIdOverride === undefined) {
+      actorUpdate = status.actorUpdateAvailable;
     }
   }
   return { pluginUpdate, actorUpdate, targetPluginVersion };
@@ -119,14 +144,17 @@ export function dismissKeyForStatus(
   status: VersionStatusSnapshot,
   mode: UpdateBannerMode,
   targetPluginVersion: string | null,
+  egressOverride?: EgressMode,
+  actorIdOverride?: string,
 ): string | null {
   if (mode === 'up-to-date' || mode === 'restart-needed') return null;
   const parts: string[] = [];
   if (mode === 'plugin-update' || mode === 'both-outdated') {
     parts.push(`plugin:${targetPluginVersion ?? status.latestRelease?.version ?? 'newer'}`);
   }
-  if ((mode === 'actor-outdated' || mode === 'both-outdated') && status.observedActor) {
-    parts.push(`actor:${status.observedActor.actorId}:${status.observedActor.version}:${status.observedActor.baselineCatalogRevision}`);
+  const observed = effectiveObservedActor(status, egressOverride, actorIdOverride);
+  if ((mode === 'actor-outdated' || mode === 'both-outdated') && observed) {
+    parts.push(`actor:${observed.actorId}:${observed.version}:${observed.baselineCatalogRevision}`);
   }
   return parts.length ? parts.join('|') : null;
 }
@@ -183,7 +211,7 @@ export function UpdateBanner({
 
   const releaseUrl = status.latestRelease?.url ?? GTFA_RELEASES_URL;
   const nextVersion = targetPluginVersion ?? status.latestRelease?.version ?? '';
-  const actorVer = status.observedActor?.version ?? '';
+  const actorVer = effectiveObservedActor(status, egressOverride, actorIdOverride)?.version ?? '';
   const isDesktop = status.profileName === 'desktop';
   const upgradeCommand = isDesktop ? null : (status.upgradeCommand ?? GTFA_UPGRADE_COMMAND);
   const checkedLabel = status.checkedAt
