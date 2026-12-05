@@ -370,8 +370,7 @@ export class ApifyOAuthManager {
 
   /** Resolve the token used by every Actor tool/route, in OAuth-first order. */
   resolveToken(legacyToken?: string | null): Promise<OAuthTokenResolution> {
-    const generation = this.generation;
-    return this.enqueue(() => this.resolveTokenLocked(legacyToken, generation));
+    return this.enqueue(() => this.resolveTokenLocked(legacyToken));
   }
 
   /** Abort in-flight OAuth requests when the plugin is disposed. */
@@ -553,12 +552,12 @@ export class ApifyOAuthManager {
     return { available: true, connected: false, pending: false };
   }
 
-  private async resolveTokenLocked(legacyToken: string | null | undefined, generation: number): Promise<OAuthTokenResolution> {
-    if (this.disposed || this.generation !== generation) {
+  private async resolveTokenLocked(legacyToken: string | null | undefined): Promise<OAuthTokenResolution> {
+    if (this.disposed) {
       return { code: 'unavailable', message: MESSAGES.unavailable };
     }
     const service = await this.credentialsSafe();
-    if (this.disposed || this.generation !== generation) {
+    if (this.disposed) {
       return { code: 'unavailable', message: MESSAGES.unavailable };
     }
     const legacy = legacyToken?.trim();
@@ -571,7 +570,8 @@ export class ApifyOAuthManager {
     if (!session) return { code: 'reauth-required', message: MESSAGES['reauth-required'] };
     if (activeSession(session, this.clock())) return { token: session.accessToken, source: 'oauth' };
     if (!session.refreshToken) return { code: 'reauth-required', message: MESSAGES['reauth-required'] };
-    const refreshed = await this.refreshSession(service, undefined, generation);
+    const opGeneration = this.generation;
+    const refreshed = await this.refreshSession(service, undefined, opGeneration);
     if (refreshed.session) return { token: refreshed.session.accessToken, source: 'oauth' };
     const code = refreshed.error?.code;
     const safeCode = code === 'unavailable' || code === 'network' || code === 'invalid-response' || code === 'storage'

@@ -262,6 +262,49 @@ describe('Apify Actor client', () => {
     expect(JSON.stringify(result)).not.toContain(TOKEN);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('invalidates actorsCache after deployActor succeeds', async () => {
+    let deployed = false;
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url);
+      if (target === ACTS_URL) {
+        return json({ data: { items: deployed ? [{ id: 'new-actor', name: 'google-trends-for-agent', username: 'alice' }] : [] } });
+      }
+      if (target === `${API}/acts` && init?.method === 'POST') {
+        deployed = true;
+        return json({ data: { id: 'new-actor' } }, 201);
+      }
+      if (target === `${API}/acts/new-actor/builds?version=0.1&tag=latest`) return json({ data: { id: 'build-1' } }, 201);
+      if (target === `${API}/acts/new-actor`) return actorDetail('new-actor', 'google-trends-for-agent', 'build-1');
+      if (target === `${API}/actor-builds/build-1`) return json({ data: { status: 'SUCCEEDED' } });
+      throw new Error(`unexpected ${target}`);
+    });
+    const client = new ApifyActorClient({ fetch: fetchMock as unknown as typeof fetch, now: () => 0 });
+    expect(await client.listMyActors(TOKEN)).toEqual({ ok: true, actors: [] });
+    expect(await client.deployActor(TOKEN)).toEqual({ ok: true, actorId: 'new-actor', buildId: 'build-1' });
+    expect(await client.listMyActors(TOKEN)).toMatchObject({
+      ok: true,
+      actors: [{ id: 'new-actor', name: 'google-trends-for-agent', lastBuildId: 'build-1', lastBuildStatus: 'SUCCEEDED' }],
+    });
+  });
+
+  it('passes trimmed token in updateActor to getJson and requestJson', async () => {
+    const authHeaders: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const auth = (init?.headers as Record<string, string> | undefined)?.authorization;
+      if (auth) authHeaders.push(auth);
+      const target = String(url);
+      if (target === ACTS_URL) return json({ data: { items: [{ id: 'a1', name: 'google-trends-for-agent' }] } });
+      if (target === `${API}/acts/a1/builds?desc=1&limit=1`) return json({ data: { items: [{ id: 'b1', status: 'SUCCEEDED' }] } });
+      if (target === `${API}/acts/a1/versions/0.1`) return json({ data: { sourceType: 'GIT_REPO', gitRepoUrl: 'https://github.com/meka-im/google-trends-for-agent' } });
+      if (target === `${API}/acts/a1/builds?version=0.1&tag=latest`) return json({ data: { id: 'b2' } }, 201);
+      throw new Error(`unexpected ${target}`);
+    });
+    const client = new ApifyActorClient({ fetch: fetchMock as unknown as typeof fetch });
+    expect(await client.updateActor(`  ${TOKEN}\n`, 'a1')).toEqual({ ok: true, actorId: 'a1', buildId: 'b2' });
+    expect(authHeaders).toHaveLength(4);
+    expect(authHeaders.every(h => h === `Bearer ${TOKEN}`)).toBe(true);
+  });
 });
 
 describe('Actor relay transport', () => {

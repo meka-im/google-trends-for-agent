@@ -257,6 +257,7 @@ export class ApifyActorClient {
     }
     const actorId = stringOrNull(record(record(created.body).data).id);
     if (!actorId) return { ok: false, code: 'http', message: 'Apify created the Actor but returned no id.' };
+    this.actorsCache = undefined;
     const built = await this.requestJson(`${API_BASE}/acts/${encodeURIComponent(actorId)}/builds?version=0.1&tag=latest`, trimmed, 'POST');
     if (!built.ok) return built;
     const buildId = stringOrNull(record(record(built.body).data).id);
@@ -266,13 +267,14 @@ export class ApifyActorClient {
 
   /** Rebuild an owned, official main-branch deployment without replacing user source/config. */
   async updateActor(token: string, actorId: string, signal?: AbortSignal): Promise<ApifyDeployResult> {
+    const trimmed = token.trim();
     const id = actorId.trim();
-    if (!token.trim()) return { ok: false, code: 'no-token', message: 'Sign in with Apify before updating your Actor.' };
+    if (!trimmed) return { ok: false, code: 'no-token', message: 'Sign in with Apify before updating your Actor.' };
     if (!id || id.length > 256) return { ok: false, code: 'http', message: 'Select your Actor first.' };
-    const owned = await this.listMyActors(token, { refresh: true, metadata: 'build', signal });
+    const owned = await this.listMyActors(trimmed, { refresh: true, metadata: 'build', signal });
     if (!owned.ok) return owned;
     if (!owned.actors.some(actor => actor.id === id)) return { ok: false, code: 'unsupported-source', message: 'Select an Actor owned by this Apify account.' };
-    const version = await this.getJson(`${API_BASE}/acts/${encodeURIComponent(id)}/versions/0.1`, token, signal);
+    const version = await this.getJson(`${API_BASE}/acts/${encodeURIComponent(id)}/versions/0.1`, trimmed, signal);
     if (!version.ok) return version;
     const source = record(record(version.body).data);
     const official = new Set([GTFA_ACTOR_GIT_URL, `${GTFA_ACTOR_GIT_URL}.git`, `${GTFA_ACTOR_GIT_URL}#main`, `${GTFA_ACTOR_GIT_URL}.git#main`]);
@@ -280,7 +282,7 @@ export class ApifyActorClient {
       return { ok: false, code: 'unsupported-source', message: 'This Actor uses custom or pinned source. Update it in Apify Console.' };
     }
     // Exactly one build POST. Never retry a possibly billable mutation.
-    const built = await this.requestJson(`${API_BASE}/acts/${encodeURIComponent(id)}/builds?version=0.1&tag=latest`, token, 'POST', undefined, signal);
+    const built = await this.requestJson(`${API_BASE}/acts/${encodeURIComponent(id)}/builds?version=0.1&tag=latest`, trimmed, 'POST', undefined, signal);
     if (!built.ok) return built;
     this.actorsCache = undefined;
     const buildId = stringOrNull(record(record(built.body).data).id);

@@ -200,6 +200,16 @@ export class TrendsClient {
       const orderedTypes = hasTimeline
         ? (['interestOverTime', ...i.dataTypes.filter(t => t !== 'interestOverTime')] as core.GTrendsDataType[])
         : i.dataTypes;
+      const primaryType = orderedTypes[0]!;
+      const primaryKey = (primaryType === 'relatedTopics' || primaryType === 'relatedQueries') && i.queries.length > 1
+        ? `${primaryType}ByQuery`
+        : primaryType;
+      const hasPrimaryData = () => {
+        const value = data[primaryKey];
+        if (!value) return false;
+        if (Array.isArray(value)) return value.some(entry => (entry as { top?: unknown }).top !== null);
+        return true;
+      };
       for (const [typeIndex, type] of orderedTypes.entries()) {
         const typeMaxRetries = (type === 'interestOverTime' || (!hasTimeline && typeIndex === 0))
           ? coreMaxRetries
@@ -270,7 +280,7 @@ export class TrendsClient {
                 if (!(e instanceof core.GTrendsError) && !(e instanceof core.ProtocolMismatch)) throw e;
                 if (e instanceof core.GTrendsError && e.code === 'BLOCKED') throw e;
                 if (e instanceof core.GTrendsError && e.code === 'RATE_LIMITED') {
-                  if (!data.interestOverTime) throw e;
+                  if (!hasPrimaryData()) throw e;
                   for (let j = index; j < i.queries.length; j++) {
                     entries.push({ query: i.queries[j], top: null, rising: null });
                     warnings.push(`${type}[queryIndex=${j}]: RATE_LIMITED`);
@@ -288,7 +298,7 @@ export class TrendsClient {
           if (!(e instanceof core.GTrendsError) && !(e instanceof core.ProtocolMismatch)) throw e;
           if (e instanceof core.GTrendsError && e.code === 'BLOCKED') throw e;
           if (e instanceof core.GTrendsError && e.code === 'RATE_LIMITED') {
-            if (type === 'interestOverTime' || !data.interestOverTime) throw e;
+            if (type === primaryType || !hasPrimaryData()) throw e;
             rateLimitedOptional = true;
             data[type] = null;
             warnings.push(`${type}: RATE_LIMITED`);
