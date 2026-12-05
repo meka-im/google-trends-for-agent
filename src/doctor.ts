@@ -8,7 +8,7 @@ export const REQUIRED_NODE_MAJOR = 20;
 export const DOCTOR_TIMEOUT_MS = 8000;
 
 export type DoctorCheckName = 'node' | 'reachability' | 'proxy' | 'fetch';
-export interface DoctorCheck { name: DoctorCheckName; ok: boolean; detail: string; hint?: string }
+export interface DoctorCheck { name: DoctorCheckName; ok: boolean; detail: string; hint?: string; retryAfterSec?: number }
 export interface DoctorResult {
   ok: boolean;
   checks: DoctorCheck[];
@@ -24,9 +24,11 @@ export interface DoctorOptions {
   timeoutMs?: number;
 }
 
-const hintFor = (code?: string): string => {
+const hintFor = (code?: string, retryAfterSec?: number): string => {
   if (code === 'BLOCKED') return 'Stop and report. Retry later, reduce request rate, or set HTTPS_PROXY/HTTP_PROXY to use a different egress.';
-  if (code === 'RATE_LIMITED') return 'Wait for retryAfterSec, then retry once. Lower request rate or set HTTPS_PROXY/HTTP_PROXY.';
+  if (code === 'RATE_LIMITED') return retryAfterSec !== undefined
+    ? `Stop this diagnostic run. Wait at least ${retryAfterSec} seconds before a new attempt; stop again if rate limiting persists.`
+    : 'Stop this diagnostic run: retryAfterSec was not provided by the upstream. Back off conservatively before a later attempt.';
   if (code === 'TRENDS_TIMEOUT' || code === 'NETWORK_ERROR') return 'Check network, DNS, firewall, and proxy settings. Set HTTPS_PROXY or HTTP_PROXY if this machine needs a proxy.';
   if (code === 'TRENDS_TEMPORARILY_UNAVAILABLE') return 'Retry in a moment. If it persists, check your connection or proxy.';
   if (code === 'TRENDS_PROTOCOL_CHANGED') return 'Retry later; if it persists, update to the latest main branch of google-trends-for-agent.';
@@ -39,6 +41,16 @@ interface ReachabilityResult {
   check: DoctorCheck;
   stopFetchCode?: StopFetchCode;
 }
+
+function retryAfter(headers: Record<string, string>): number | undefined {
+  const value = Object.entries(headers).find(([key]) => key.toLowerCase() === 'retry-after')?.[1]?.trim();
+  if (!value) return undefined;
+  const seconds = /^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+}
+
+const cooldown = (retryAfterSec?: number): Pick<DoctorCheck, 'retryAfterSec'> =>
+  retryAfterSec === undefined ? {} : { retryAfterSec };
 
 function nodeCheck(version: string): DoctorCheck {
   const major = Number(/^v?(\d+)/.exec(version)?.[1] ?? 0);
@@ -71,10 +83,14 @@ async function reachabilityCheck(transport: Transport | undefined, transportErro
   try {
     const res = await transport({ url: 'https://trends.google.com/trends/', method: 'HEAD', headers: { 'user-agent': 'Mozilla/5.0', accept: 'text/html' }, timeoutMs });
     const ms = Date.now() - started;
-    if (isRateLimitResponse(res)) return {
-      check: { name: 'reachability', ok: false, detail: `Google Trends responded HTTP 429 in ${ms} ms (rate limited)`, hint: hintFor('RATE_LIMITED') },
-      stopFetchCode: 'RATE_LIMITED',
-    };
+    if (isRateLimitResponse(res)) {
+      const retryAfterSec = retryAfter(res.headers);
+      return {
+        check: { name: 'reachability', ok: false, detail: `Google Trends responded HTTP 429 in ${ms} ms (rate limited)`,
+          hint: hintFor('RATE_LIMITED', retryAfterSec), ...cooldown(retryAfterSec) },
+        stopFetchCode: 'RATE_LIMITED',
+      };
+    }
     if (isChallengeResponse(res)) return {
       check: { name: 'reachability', ok: false, detail: `Google Trends returned a challenge page in ${ms} ms`, hint: hintFor('BLOCKED') },
       stopFetchCode: 'BLOCKED',
@@ -85,8 +101,10 @@ async function reachabilityCheck(transport: Transport | undefined, transportErro
     return { check: { name: 'reachability', ok: true, detail: `Google Trends responded HTTP ${res.status} in ${ms} ms` } };
   } catch (error) {
     const code = error instanceof GTrendsError ? error.code : undefined;
+    const retryAfterSec = error instanceof GTrendsError ? error.retryAfterSec : undefined;
     return {
-      check: { name: 'reachability', ok: false, detail: `could not reach Google Trends: ${failureDetail(error)}`, hint: hintFor(code ?? 'NETWORK_ERROR') },
+      check: { name: 'reachability', ok: false, detail: `could not reach Google Trends: ${failureDetail(error)}`,
+        hint: hintFor(code ?? 'NETWORK_ERROR', retryAfterSec), ...cooldown(retryAfterSec) },
       ...(code === 'BLOCKED' || code === 'RATE_LIMITED' ? { stopFetchCode: code } : {}),
     };
   }
@@ -95,14 +113,18 @@ async function reachabilityCheck(transport: Transport | undefined, transportErro
 async function fetchCheck(query: ((input: Record<string, unknown>) => Promise<TrendsResponse>) | undefined, timeoutMs: number, skipped?: string): Promise<DoctorCheck> {
   if (!query) return { name: 'fetch', ok: false, detail: skipped ?? 'skipped because no transport is available', hint: hintFor('NETWORK_ERROR') };
   try {
-    const result = await query({ queries: ['gpts'], geo: 'US', timeRange: 'now 1-d', dataTypes: ['interestOverTime'], maxRetries: 1, timeoutMs });
+    const result = await query({ queries: ['gpts'], geo: 'US', timeRange: 'now 1-d', dataTypes: ['interestOverTime'], maxRetries: 0, timeoutMs });
     const timeline = (result.data?.interestOverTime as { timeline?: unknown[] } | undefined)?.timeline;
     const points = Array.isArray(timeline) ? timeline.length : 0;
     if (result.status === 'ok' && points > 0) return { name: 'fetch', ok: true, detail: `gpts US 24h fetch returned ${points} interest points (${result.meta.upstreamRequests} upstream requests)` };
     const code = result.error?.code;
-    return { name: 'fetch', ok: false, detail: code ? `gpts US 24h fetch failed: ${code}: ${result.error!.message}` : `gpts US 24h fetch returned ${result.status} with ${points} interest points`, hint: hintFor(code) };
+    const retryAfterSec = result.error?.retryAfterSec;
+    return { name: 'fetch', ok: false, detail: code ? `gpts US 24h fetch failed: ${code}: ${result.error!.message}` : `gpts US 24h fetch returned ${result.status} with ${points} interest points`,
+      hint: hintFor(code, retryAfterSec), ...cooldown(retryAfterSec) };
   } catch (error) {
-    return { name: 'fetch', ok: false, detail: `gpts US 24h fetch failed: ${failureDetail(error)}`, hint: hintFor(error instanceof GTrendsError ? error.code : undefined) };
+    const retryAfterSec = error instanceof GTrendsError ? error.retryAfterSec : undefined;
+    return { name: 'fetch', ok: false, detail: `gpts US 24h fetch failed: ${failureDetail(error)}`,
+      hint: hintFor(error instanceof GTrendsError ? error.code : undefined, retryAfterSec), ...cooldown(retryAfterSec) };
   }
 }
 
@@ -122,7 +144,8 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
   const checks: DoctorCheck[] = [nodeCheck(nodeVersion), reachability.check, proxy.check];
   const query = options.query ?? (transport && proxy.valid ? (input: Record<string, unknown>) => queryTrends(input, { transport }) : undefined);
   checks.push(reachability.stopFetchCode
-    ? { name: 'fetch', ok: false, detail: `skipped after upstream ${reachability.stopFetchCode}`, hint: hintFor(reachability.stopFetchCode) }
+    ? { name: 'fetch', ok: false, detail: `skipped after upstream ${reachability.stopFetchCode}`,
+      hint: hintFor(reachability.stopFetchCode, reachability.check.retryAfterSec), ...cooldown(reachability.check.retryAfterSec) }
     : await fetchCheck(query, timeoutMs, !proxy.valid ? 'skipped because the proxy configuration is invalid' : !transport ? 'skipped because no transport is available' : undefined));
   const failed = checks.filter(c => !c.ok).length;
   return {

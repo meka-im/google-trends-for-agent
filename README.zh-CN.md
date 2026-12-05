@@ -267,7 +267,7 @@ Host 将最近 1,000 次手动和 Agent 调用（包含失败及结果副本）�
 | `gtfa compare <kw> [<kw> ...]` | 1–5 个不同关键词的相对兴趣（也支持 `--query` 模式），可选 `--calibrate` 附带 `batchVolume` 及 `--egress`。 |
 | `gtfa now --geo US` | 按国家/地区获取 Trending Now；`--hours` 是 Now 窗口；支持 `--egress`。 |
 | `gtfa baselines [--sync]` | 查看当前生效的 MEKA 校准基线状态，或手动从 `meka.im` 同步最新基线。 |
-| `gtfa doctor` | 检查 Node、Google Trends 可达性、代理，并执行一次 `gpts` 美国 24 小时抓取。`--timeout MS` 限制每项网络检查；遇到 challenge 或 HTTP 429 时不再执行 live fetch。`--json` 供机器读取。 |
+| `gtfa doctor` | 检查 Node、Google Trends 可达性、代理，并执行一次不自动重试的 `gpts` 美国 24 小时抓取。`--timeout MS` 限制每项网络检查；可达性检查遇到 challenge 或 HTTP 429 时跳过 live fetch。提供商给出的等待时间保留在 `checks[].retryAfterSec`。`--json` 供机器读取。 |
 
 完整选项和示例见[参考文档](docs/reference.md#cli-surface)。
 
