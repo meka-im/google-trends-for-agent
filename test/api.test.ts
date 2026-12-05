@@ -55,4 +55,26 @@ describe('public API', () => {
     const batch = await batchTrends([{ queries: [] }, { queries: ['bitcoin'], dataTypes: ['interestOverTime'] }], { transport: fixture, minIntervalMs: 0 });
     expect(batch.status).toBe('partial');
   });
+
+  it('forwards defaultMaxRetries, rotatedMaxRetries, and origins in compareTrends without INVALID_INPUT', async () => {
+    const urls: string[] = [];
+    const transport = vi.fn<Transport>(async req => {
+      urls.push(req.url);
+      if (req.method === 'HEAD') return response();
+      if (req.url.includes('/explore')) return response('', 429);
+      return fixture(req);
+    });
+    const noRetry = await compareTrends(['bitcoin'], {
+      dataTypes: ['interestOverTime'],
+      defaultMaxRetries: 0,
+      rotatedMaxRetries: 2,
+      origins: ['https://trends.google.com'],
+      transport,
+      minIntervalMs: 0,
+      sleep: async () => {},
+    });
+    expect(noRetry.error?.code).toBe('RATE_LIMITED');
+    expect(transport).toHaveBeenCalledTimes(2); // HEAD + 1 explore (no retry)
+    expect(urls.every(u => u.startsWith('https://trends.google.com/'))).toBe(true);
+  });
 });

@@ -135,4 +135,24 @@ describe('Apify account usage client', () => {
     expect(result).toMatchObject({ ok: false, code: 'no-token' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('classifies response.json() timeout and caller abort after HTTP 200 as timeout/abort instead of non-JSON HTTP error', async () => {
+    const stalled = json({});
+    vi.spyOn(stalled, 'json').mockImplementation(() => new Promise(() => {}));
+    const timedOut = await new ApifyAccountClient({
+      fetch: vi.fn().mockResolvedValue(stalled) as unknown as typeof fetch,
+      timeoutMs: 5,
+    }).usage({ token: TOKEN, source: 'config' });
+    expect(timedOut).toMatchObject({ ok: false, code: 'network', message: expect.stringMatching(/timed out/) });
+
+    const aborted = json({});
+    vi.spyOn(aborted, 'json').mockImplementation(() => new Promise(() => {}));
+    const controller = new AbortController();
+    const pending = new ApifyAccountClient({
+      fetch: vi.fn().mockResolvedValue(aborted) as unknown as typeof fetch,
+      timeoutMs: 5_000,
+    }).usage({ token: TOKEN, source: 'config', signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });

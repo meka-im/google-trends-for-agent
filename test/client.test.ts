@@ -172,6 +172,23 @@ describe('offline client sessions', () => {
       .query({ queries: ['bitcoin'], dataTypes: ['relatedQueries'], maxRetries: 0 });
     expect(errOnly.status).toBe('error');
     expect(errOnly.error?.code).toBe('RATE_LIMITED');
+
+    // When interestOverTime is omitted and the primary widget succeeds before a secondary widget hits RATE_LIMITED, preserve primary data as partial.
+    const primaryGeoTransport: Transport = async req => req.url.includes('/relatedsearches') ? response('', 429) : f.transport(req);
+    const partialPrimary = await new TrendsClient({ transport: primaryGeoTransport, minIntervalMs: 0, sleep: async () => {} })
+      .query({ queries: ['bitcoin'], dataTypes: ['interestBySubregion', 'relatedQueries'], maxRetries: 0 });
+    expect(partialPrimary.status).toBe('partial');
+    expect(partialPrimary.error).toBeUndefined();
+    expect(partialPrimary.data.interestBySubregion).toBeTruthy();
+    expect(partialPrimary.data.relatedQueries).toBeNull();
+    expect(partialPrimary.meta.warnings).toEqual(['relatedQueries: RATE_LIMITED']);
+
+    // Multi-query primary relatedQueries failing on index 0 must still return RATE_LIMITED error, not partial.
+    const multiPrimaryTransport: Transport = async req => req.url.includes('/relatedsearches') ? response('', 429) : fMulti.transport(req);
+    const multiErr = await new TrendsClient({ transport: multiPrimaryTransport, minIntervalMs: 0 })
+      .query({ queries: ['chatgpt', 'claude'], geo: 'US', dataTypes: ['relatedQueries', 'relatedTopics'], maxRetries: 0 });
+    expect(multiErr.status).toBe('error');
+    expect(multiErr.error?.code).toBe('RATE_LIMITED');
   });
   it('keeps cookies within a single query session', async () => {
     const f = fixtureTransport();
