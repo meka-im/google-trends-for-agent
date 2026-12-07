@@ -116,6 +116,15 @@ async function resolveChartTimeZone(explicit: string | undefined, chart: { svg: 
 
 const SAMPLES_UNAVAILABLE_NOTE = 'Insufficient settled target samples for reliable calibration; traffic omitted';
 
+function withSnapshotHasData(
+  pts: CalibrationPoint[],
+  raw: readonly { time: string; hasData?: boolean }[] | undefined,
+): CalibrationPoint[] {
+  if (!raw?.some(p => p.hasData === false)) return pts;
+  const falseTimes = new Set(raw.filter(p => p.hasData === false).map(p => p.time));
+  return pts.map(p => (p.hasData !== false && falseTimes.has(p.time) ? { ...p, hasData: false } : p));
+}
+
 /** Extract numeric 0-100 timeline points per keyword from a raw TrendsResponse. */
 function batchSeriesFromResponse(keywords: string[], follow: TrendsResponse): Map<string, CalibrationPoint[]> {
   const timeline = (follow.data?.interestOverTime as InterestOverTime | undefined)?.timeline ?? [];
@@ -151,8 +160,8 @@ export async function applySnapshotMultiTierCalibration(
   };
   const refs = volumeReferences(volFilter, volSettings);
   const seriesObj = row(env.series);
-  const targetPts = pointsOf(seriesObj.points, 'score');
-  const refPts = pointsOf(seriesObj.anchorPoints, 'score');
+  const targetPts = withSnapshotHasData(pointsOf(seriesObj.points, 'score'), snap.interest.points);
+  const refPts = withSnapshotHasData(pointsOf(seriesObj.anchorPoints, 'score'), snap.anchor?.points);
   const actualAnchor = row(env.anchor).term;
   const used = typeof actualAnchor === 'string' ? refs.lookup(actualAnchor) : undefined;
   let estimate = estimateVolume(term, targetPts, used ? [{ anchor: used, points: refPts }] : [], volFilter, 'baseline');
@@ -267,6 +276,7 @@ export async function applySnapshotMultiTierCalibration(
         summary: nextSummary,
         anchor: nextAnchor,
         traffic: nextTraffic,
+        ...(filter.time === 'now 7-d' ? { anchor7d: nextAnchor, traffic7d: nextTraffic } : {}),
         series: nextSeries,
         verdict: nextVerdict,
         meta: nextMeta,

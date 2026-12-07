@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { queryTrends } from '../src/api.js';
 import { storedSnapshotSchema } from '../src/actor-request.js';
+import { pointsOf } from '../src/dashboard-volume.js';
 import { detectFreshSpike, detectGaps, SPARSE_SHORT_WINDOW_WARNING } from '../src/gaps.js';
 import { SnapshotStore, snapshotTerm, type TermSnapshot } from '../src/snapshot.js';
 import { applySnapshotMultiTierCalibration } from '../src/snapshot-calibration.js';
@@ -339,6 +340,65 @@ describe('Fix 3: eliminate split-brain on calibration.reasonCode === "samples"',
     expect(result.summary).toContain('no calibrated traffic');
     expect(result.meta.warnings).toContain('Insufficient settled target samples for reliable calibration; traffic omitted');
     expect((result.series as { points: Array<{ traffic: number | null }> }).points.every(p => p.traffic === null)).toBe(true);
+
+    // On now 7-d, anchor7d and traffic7d mirror anchor and traffic when samples are unavailable
+    const snap7d: TermSnapshot = { ...snap, id: 'sparse-7d-samples', filter: { ...snap.filter, time: 'now 7-d' } };
+    const base7d = await trafficSnapshotEnvelope(snap7d, { cached: false, ageMin: 0, chartDir: null });
+    const result7d = await applySnapshotMultiTierCalibration(snap7d, base7d, {
+      runCompare: async () => undefined,
+    });
+    expect(result7d.traffic).toEqual({
+      unit: 'searches/day',
+      average: null,
+      latest: null,
+      settledLatest: null,
+      peak: null,
+      low: null,
+      high: null,
+      gapCount: base7d.traffic.gapCount,
+    });
+    expect(result7d.traffic7d).toEqual(result7d.traffic);
+    expect(result7d.anchor7d.ratio).toBeNull();
+    expect(result7d.anchor7d.note).toBe('Insufficient settled target samples for reliable calibration; traffic omitted');
+  });
+
+  it('preserves hasData:false / gap:true through pointsOf and snapshot calibration without diluting <=50% nonzero series', async () => {
+    const start = Date.parse('2026-11-18T00:00:00.000Z');
+    // 35 hasData:false zero buckets + 23 nonzero buckets = 58 points (<=50% nonzero)
+    const points = Array.from({ length: 58 }, (_, i) => ({
+      time: new Date(start + i * 60_000).toISOString(),
+      value: i >= 35 ? 40 : 0,
+      ...(i < 35 ? { hasData: false } : {}),
+    }));
+    const anchorPoints = Array.from({ length: 58 }, (_, i) => ({
+      time: new Date(start + i * 60_000).toISOString(),
+      value: 80,
+    }));
+    expect(pointsOf([{ t: points[0]!.time, score: 0, gap: true }], 'score')).toEqual([
+      { time: points[0]!.time, value: 0, hasData: false },
+    ]);
+
+    const snap: TermSnapshot = {
+      schema: 'term-snapshot/1',
+      id: 'sparse-hasdata-58',
+      term: 'sparse-hasdata',
+      filter: { geo: 'US', time: 'now 1-H', category: 0, property: '' },
+      fetchedAt: '2026-11-18T01:00:00.000Z',
+      status: 'ok',
+      interest: { points, latest: 40, peak: 40, settledLatest: 40 },
+      anchor: { term: 'sudoku', points: anchorPoints },
+      popular: [{ rank: 1, query: 'sparse-hasdata app', value: 100 }],
+      rising: [],
+      regions: [],
+    };
+    const baseEnv = await trafficSnapshotEnvelope(snap, { cached: false, ageMin: 0, chartDir: null });
+    expect(baseEnv.traffic.gapCount).toBe(35);
+    const result = await applySnapshotMultiTierCalibration(snap, baseEnv, {
+      runCompare: async () => undefined,
+    });
+    // Must not produce a diluted 57-point calibration.series[0].traffic contradicting env.traffic
+    expect(result.calibration.status).toBe('unavailable');
+    expect(result.calibration.series[0]!.traffic.average).toBeNull();
   });
 });
 
