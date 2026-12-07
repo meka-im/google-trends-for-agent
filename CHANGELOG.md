@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.68 — 2026-12-07
+
+### Unified verdict, multi-tier calibration & compact output contracts
+- **Unified `trends_ask` verdict onto `verdictFor` (PR #72, P1)**: Return `no_data` (`low` confidence) when related queries are empty and `gapRatio >= 0.5`; expose `ruleVersion = 2` and `basis` on `TermVerdict` / `verdictEnvelope`, enforce calibration status/confidence caps and invariant nulling of `anchor.traffic` / `anchor.ratio`, and avoid duplicating `verdict.warnings` into `meta.warnings` (`src/trends-snapshot.ts`, `src/snapshot-calibration.ts`, `src/validate.ts`, `src/tools.ts`, `src/ask-cli.ts`).
+- **Multi-tier batch calibration & completion accuracy (PR #72, P2/P3)**: Expose `baselineCatalogRevision` on `BatchResult`, isolate dominant mega-terms and retry lower-tier anchors across rounds, tighten `state.complete` to require every term to reach a terminal calibrated/unavailable state, and surface `Calibration incomplete (...)` warnings in `trends_compare` `meta.warnings` (`src/batch-types.ts`, `src/dashboard-batch.ts`, `src/tools.ts`).
+- **Compact `trends_now` & Actor cache projection (PR #72, P4)**: Add `relatedLimit` (default `5`, `0..100`) and `full` (default `false`) to `trends_now` with `relatedQueriesTotal` on truncation, fetch `full: true` upstream in the Apify client, and project compact envelopes locally (`src/tools.ts`, `src/actor-on-demand.ts`, `docs/mcp-api.md`).
+- **Scale-compression warning in `trends_compare` (PR #72, P5)**: Flag peers with `peak <= 5` alongside `maxPeak >= 50` as `<5% of peak (scale compressed)` in `summary` and emit a `Scale compression` warning in `meta.warnings` (`src/tools.ts`).
+- **Actor cache schema v4 & drift hint fix (PR #72, P6)**: Bump `ACTOR_CACHE_SCHEMA_VERSION = 4` and clarify the `plugin-behind` in-memory vs disk restart hint in `describeActorRuntimeDrift` (`src/actor-on-demand.ts`, `src/version-check.ts`).
+
 ## 0.2.67 — 2026-12-07
 
 ### Pre-launch zero preservation, cache freshness & verdict contract hardening
