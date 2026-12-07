@@ -846,7 +846,7 @@ describe('v67 verdict, gap launch, freshness, windowNote, and tables.note contra
       fetchedAt: '2026-11-18T12:00:00.000Z',
       status: 'ok',
       interest: { points, latest: 90, peak: 90, settledLatest: 90 },
-      popular: [],
+      popular: [{ rank: 1, query: 'gap-heavy app', value: 100 }],
       rising: [],
       regions: [],
     };
@@ -861,6 +861,12 @@ describe('v67 verdict, gap launch, freshness, windowNote, and tables.note contra
     expect(vGap.label).toBe('flat');
     expect(vGap.confidence).toBe('low');
     expect(vGap.reasons).toContain('More than half of settled buckets are sampling gaps; trend verdict suppressed');
+
+    const vGapEmpty = verdictFor({ ...snapGapHeavy, popular: [], rising: [] }, { average: 1000, settledLatest: 1000 });
+    expect(vGapEmpty.label).toBe('no_data');
+    expect(vGapEmpty.confidence).toBe('low');
+    expect(vGapEmpty.prioritize).toBe(false);
+    expect(vGapEmpty.reasons).toEqual(['No related queries and >=50% settled sampling gaps']);
 
     // High confidence steady/rising curve (>=12 settled points) drops to 'mid' when calibrationUnavailable
     const healthyPoints = Array.from({ length: 16 }, (_, i) => ({

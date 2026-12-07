@@ -140,6 +140,14 @@ CLI-only：`gtfa ask --validate --from` 的 JSON 结果会为每行加入 `input
     "label": "rising",
     "confidence": "mid",
     "reasons": ["Settled tail mean >= 1.5 × earlier mean"],
+    "ruleVersion": 2,
+    "basis": {
+      "source": "calibrated_traffic",
+      "settledPoints": 23,
+      "gapPoints": 0,
+      "gapRatio": 0,
+      "calibrationStatus": "ok"
+    },
     "traffic": {
       "unit": "searches/day",
       "average": 15120,
@@ -207,16 +215,18 @@ CLI-only：`gtfa ask --validate --from` 的 JSON 结果会为每行加入 `input
 | `tables.popular` | Top 相关查询（约 25 行量级，组内相对 0–100 分值，非绝对搜索量；如需子词日均搜索量估算，请调用 `trends_compare(..., calibrate: true)`） |
 | `tables.rising` | Rising 相关查询；`value` 为 Google Trends 原始百分比增幅数值（例如 `250` 表示 `+250%`，`>= 5000` 如 `282150` 在 `formattedValue` 显示为 `"Breakout"`），**不是**搜索量 |
 | `regions` | 分区兴趣，高到低；默认返回 Top 10（`full: true` 返回完整列表；截断时 `meta.regionsTotal` 记录原始条数） |
-| `verdict.label` | `spiking` · `rising` · `steady` · `flat` · `no_data` · `blocked` |
-| `verdict.traffic` | **searches/day**，字段与 `trends_snapshot.traffic` 相同；与 snapshot 共用 `traffic = score ÷ anchorLevel × dailySearches`。无标定或锚点可靠性门失败时数值字段为 `null` |
+| `verdict.label` | `spiking` · `rising` · `steady` · `flat` · `no_data` · `blocked`（与 `trends_snapshot` 共用 `verdictFor`；当 `gapRatio >= 0.5` 且 Popular/Rising 为空时判为 `no_data`、`confidence: "low"` 且流量置空；`gapRatio >= 0.5` 且存在相关词时压制为 `flat`、`confidence: "low"` 且流量置空） |
+| `verdict.ruleVersion` | 裁决规则版本号，当前为 `2` |
+| `verdict.basis` | `{ source: "calibrated_traffic" \| "interest_score_only", settledPoints, gapPoints, gapRatio, calibrationStatus?: "ok" \| "unavailable" }`；当 `no_data`、`gapRatio >= 0.5` 或 `anchor.ratio` 为 `null`/`<= 0` 时，`source` 为 `"interest_score_only"`、`calibrationStatus` 为 `"unavailable"`、置信度上限为 `"low"`；标定不可用但保留正向比值时置信度上限为 `"mid"` |
+| `verdict.traffic` | **searches/day**，字段与 `trends_snapshot.traffic` 相同；与 snapshot 共用 `traffic = score ÷ anchorLevel × dailySearches`。无标定、锚点可靠性门失败、`no_data`、`gapRatio >= 0.5` 或 `anchor.ratio` 为 `null`/`<= 0` 时数值字段与 `anchor.ratio` 均为 `null` |
 | `verdict.anchor` | 本窗口使用的锚点：`term` / `dailySearches`（基线，便于直接看到换算尺子）/ `ratio` / `band` / `note` |
-| `verdict.warnings` | 可选；锚点过稀/过弱时包含 `anchor too sparse/weak for calibration; traffic omitted`，短小时窗（`now *-H`）超过 50% settled 桶为零时包含 `Sparse short-window sampling (>50% zero buckets); spike detection suppressed` |
+| `verdict.warnings` | 可选；锚点过稀/过弱时包含 `anchor too sparse/weak for calibration; traffic omitted`，短小时窗（`now *-H`）超过 50% settled 桶为零时包含 `Sparse short-window sampling (>50% zero buckets); spike detection suppressed`；仅保留在 `verdict.warnings` 中，不再重复写入 `meta.warnings` |
 | `diff` | 相对同 term+filter 的最近一份可用成功快照；始终返回（或 `null`） |
 | `diff` 字段 | 有效快照对由库函数 `diffSnapshots(prev, next)` 返回：`term`、`filter{geo,time,category,property,hl?}`（快照内部 filter，web 搜索时 `property` 为 `""`，与顶层 `filter.property: "web"` 不同）、`from` / `to`（上一 / 本次快照 id）、`newPopular[]`（query 字符串）、`droppedPopular[]`、`newRising[{rank,query,value,breakout}]`、`risingUp[{query,from,to}]`、`regionMoves[{code,fromRank,toRank}]`（`trends_ask` 默认按 `\|fromRank - toRank\|` 降序、同幅按 `toRank` 升序截断为 Top 10，`full: true` 返回全量，截断时 `meta.regionMovesTotal` 记录原总数）、`interestDelta{latestFrom,latestTo,delta}`（基于 `settledLatest`） |
 | `interest` 一致性 | `peak` = 所有非缺口点最大值；`latest` = 最后一个非缺口点；`settledLatest` = 去掉未定型尾点并排除缺口后的最后一点（`now *` 窗口去掉 1 点）；`summary` 里的 latest 即 `settledLatest` |
 | `meta.cached` | `true` = 复用了本地快照 |
 | `meta.regionsTotal` / `regionMovesTotal` | 可选；仅当默认 `full: false` 发生截断时出现，分别记录 `regions` 与 `diff.regionMoves` 截断前的原始条数 |
-| `meta.warnings` | 上游 `partial` 响应会保留其 warnings；另有低样本缺口（`interest.gapCount > 0`）排除说明 |
+| `meta.warnings` | 上游 `partial` 响应会保留其 warnings；另有低样本缺口（`interest.gapCount > 0`）排除说明（不再重复 `verdict.warnings`） |
 
 **低样本缺口（gap）规则：** Google 在低样本曲线（尤其 `now` / 1 天与短小时窗）偶尔会把点标记为 `hasData: false` 或在中间返回 `0`。当省略 `filter`、处于分钟级短小时窗（`now *-H`）或整条曲线全为零时，任何 `hasData === false` 的点都会标记为 `gap: true`；在非小时窗（`now 1-d`、`now 7-d`、`today *`、`all`）且曲线存在非零点时，仅将**首个非零点之后**（`i > first`）的 `hasData === false` 标为 `gap: true`，保留上线前导零为真实零值以免新起量词被误判为 `flat`。此外当整条曲线**超过 50% 的点非零**，且某个 `0` 点位于**第一个非零点与最后一个非零点之间**时，该点也标记为 `gap: true`；其余结尾连续为 `0` 的区间保留为零，不标 gap。缺口点的原始 `value` 保持 `0`，但会从 `average`、`latest` / `settledLatest`、`peak` 以及裁决（verdict）计算中排除，并计入 `interest.gapCount`；`gapCount > 0` 时 `meta.warnings` 会提示。顶层 `filter.property` 在快照属性为空字符串时统一输出 `"web"`（MCP 与 CLI 相同）。另外在 `now 1-H` / `now 4-H` 等短小时窗中，若 settled 序列或基线超过 50% 为零桶（或尾点落回 0 且基线稀疏），会抑制误报的 `spiking` 裁决并附加警告；命中缓存且 `anchor`/`dailySearches`/`tolerance` 未变时，`trends_ask(validate: true)` 直接复用已保存的 `validation` 标定结果以保证同 `snapshotId` 下的可复现性。
 
@@ -388,7 +398,7 @@ ratio       = round2(mean(non-gap term scores) / anchorLevel)
 | `tables.rising[].estDaily` | 兼容字段，**始终为 `null`**。Rising 是组内相对增幅，与主词兴趣不共享可用于绝对量换算的标尺；如需子词日均搜索量估算，请调用 `trends_compare(..., calibrate: true)` |
 | `tables.note` | 可选；当 `tables.popular` 或 `tables.rising` 非空时出现，说明相关查询为组内相对分值（`estDaily` 为 `null`），提示改用 `trends_compare(..., calibrate: true)` 获取子词日均搜索量估算 |
 | `tables.rising[]` | `value` 是 Google Trends 原始百分比增幅数值（例如 `250` = `+250%`，`>= 5000` 如 `282150` 在 `formattedValue` 中显示为 `"Breakout"`，`breakout: true`），**不是** searches/day 搜索量 |
-| `verdict.label` | `spiking` · `rising` · `steady` · `flat` · `no_data` · `blocked`（当 `verdict.basis.gapRatio >= 0.5` 时强制压制为 `flat`、`confidence: "low"`） |
+| `verdict.label` | `spiking` · `rising` · `steady` · `flat` · `no_data` · `blocked`（当 `verdict.basis.gapRatio >= 0.5` 且 Popular/Rising 为空时判为 `no_data`、`confidence: "low"` 且流量置空；存在相关词时强制压制为 `flat`、`confidence: "low"` 且流量置空） |
 | `verdict.ruleVersion` | 裁决规则版本号，当前为 `2` |
 | `verdict.basis` | `{ source: "calibrated_traffic" \| "interest_score_only", settledPoints, gapPoints, gapRatio, calibrationStatus?: "ok" \| "unavailable" }`，自证裁决依据的数据来源、settled 桶与采样缺口比例 |
 | `verdict.prioritize` | `traffic.settledLatest >= 300`；无标定时为 `false` |
@@ -508,12 +518,13 @@ ratio         = round2(mean(non-gap term scores) / anchorLevel)
 | 字段 | 含义 |
 | --- | --- |
 | `status` | `ok` · `partial` · `error` |
-| `summary` | 单行摘要，列出每个词的 latest / peak |
+| `summary` | 单行摘要，列出每个词的 latest / peak；当多词对比中最高峰值 `>= 50` 且另有词峰值 `<= 5` 时，受压制词在摘要中标为 `<5% of peak (scale compressed)` |
 | `series` | 按入参顺序；同一次调用内数值相对 0–100 |
 | `series[].average` | 该词平均兴趣（有上游 averages 则用之） |
 | `series[].latest` / `peak` | gap-aware 的最后一个非缺口值 / 最大非缺口值 |
+| `batchVolume` | 可选（`calibrate: true` 时返回）：`{ requestId, baselineCatalogRevision?, rounds, series, runs, complete, error? }`；遇到大词压制小词时会在下一轮剥离已标定大词并继续尝试更低档位锚点（最多 3 轮）；仅当所有请求词都完成标定（或命中 `below` 下界）且无错误时 `complete` 为 `true` |
 | `error` | 失败时出现 |
-| `meta` | 请求元数据 |
+| `meta` | 请求元数据；`warnings` 会在尺度压缩时提示 `Scale compression: ...`，并在 `batchVolume.complete === false` 时列出已标定/未标定词数与原因（如 `Calibration incomplete (1/5 keywords calibrated; unavailable: ...)`） |
 
 ---
 
@@ -528,6 +539,8 @@ Google Trending Now（按国顺序拉取；遇 block 即停后续国家）。
 | `geos` | `string[]` · `"default"` · `"all"` | 否 | `"default"`（30 国） | 国家列表；显式列表按输入顺序大写、去重，最多 30 个 |
 | `hours` | `4` · `24` · `48` · `168` | 否 | `24` | **Trending 窗口（小时）**，勿与 Explore `time` 混淆 |
 | `limit` | integer ≥ 0 | 否 | `10` | 每国条数 |
+| `relatedLimit` | integer（0–100） | 否 | `5` | `full: false` 时每条热搜最多返回的 `relatedQueries` 数量（被截断条目会附带 `relatedQueriesTotal`） |
+| `full` | boolean | 否 | `false` | `true` 时返回每条热搜完整的 `relatedQueries`（忽略 `relatedLimit`） |
 | `timeoutMs` | integer（1000–60000） | 否 | 15000 | 本次 Trending Now 请求超时（毫秒） |
 
 ### 请求示例
@@ -612,6 +625,8 @@ Google Trending Now（按国顺序拉取；遇 block 即停后续国家）。
 | `status` | `ok` · `partial` · `error` |
 | `summary` | 请求国数 / 成功 / 失败 |
 | `byGeo[].items[].traffic` | 约略搜索量（桶），不是 Explore 的 0–100 |
+| `byGeo[].items[].relatedQueries` | 相关查询词列表；默认按 `relatedLimit`（5）截断，`full: true` 返回全量 |
+| `byGeo[].items[].relatedQueriesTotal` | 可选；仅当 `full: false` 且 `relatedQueries` 被截断时返回原始条数 |
 | `trafficLabel` | 如 `20K+` |
 | `link` | 构造的 Explore URL |
 

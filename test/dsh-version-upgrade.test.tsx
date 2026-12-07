@@ -57,7 +57,7 @@ describe('version-check helpers', () => {
       'actor-public',
     );
     expect(pluginOld.status).toBe('plugin-behind');
-    expect(pluginOld.warning).toContain('Client v0.2.40 is behind Apify Actor v0.2.41');
+    expect(pluginOld.warning).toContain('Running client v0.2.40 in memory is behind Apify Actor v0.2.41; upgrade or restart dsh to load the new version');
 
     const aligned = describeActorRuntimeDrift(
       { version: '0.2.40', baselineCatalogRevision: '2026-11-19' },
