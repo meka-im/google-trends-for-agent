@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runDoctor } from '../src/doctor.js';
+import { formatDoctor } from '../src/doctor-cli.js';
 import { queryTrends } from '../src/api.js';
 import { TrendsClient } from '../src/client.js';
 import type { TrendsResponse } from '../src/api.js';
@@ -71,7 +72,13 @@ describe('gtfa doctor', () => {
       query: input => queryTrends(input, { client }),
     });
     expect(result.ok).toBe(false);
-    expect(result.checks.find(check => check.name === 'fetch')?.detail).toContain('RATE_LIMITED');
+    const fetchResult = result.checks.find(check => check.name === 'fetch');
+    expect(fetchResult?.detail).toContain('RATE_LIMITED');
+    expect(fetchResult?.detail).not.toContain('Wait a few seconds');
+    expect(fetchResult).not.toHaveProperty('retryAfterSec');
+    expect(fetchResult?.hint).toContain('not provided');
+    expect(fetchResult?.hint).toContain('HTTPS_PROXY');
+    expect(formatDoctor(result)).not.toContain('Wait a few seconds');
     expect(requests).toEqual([
       'HEAD /trends/', // reachability succeeds; it does not prove widget access
       'HEAD /trends/', 'GET /trends/api/explore', 'GET /trends/api/widgetdata/multiline',
@@ -113,6 +120,50 @@ describe('gtfa doctor', () => {
       expect(result.checks.find(check => check.name === 'reachability')).toMatchObject({ retryAfterSec: seconds });
       expect(result.checks.find(check => check.name === 'fetch')).toMatchObject({ retryAfterSec: seconds });
     } finally { vi.restoreAllMocks(); }
+  });
+
+  it('retains Retry-After on reachability challenge (BLOCKED) responses and propagates it to skipped fetch', async () => {
+    const query = vi.fn(okQuery);
+    const result = await runDoctor({ env: {},
+      transport: async () => response(302, '', { location: 'https://www.google.com/sorry/index', 'Retry-After': '45' }), query });
+    expect(query).not.toHaveBeenCalled();
+    const reachability = result.checks.find(check => check.name === 'reachability');
+    const fetchResult = result.checks.find(check => check.name === 'fetch');
+    expect(reachability).toMatchObject({ ok: false, retryAfterSec: 45 });
+    expect(fetchResult).toMatchObject({ ok: false, retryAfterSec: 45 });
+    expect(reachability?.hint).toContain('45');
+    expect(fetchResult?.hint).toContain('45');
+  });
+
+  it.each([
+    ['explicit zero', '0', undefined],
+    ['elapsed HTTP date', 'Thu, 01 Jan 2026 00:00:00 GMT', '2026-01-01T00:01:00Z'],
+  ])('clamps %s Retry-After to 0 without omitting retryAfterSec', async (_label, value, clock) => {
+    if (clock) vi.spyOn(Date, 'now').mockReturnValue(Date.parse(clock));
+    try {
+      const query = vi.fn(okQuery);
+      const result = await runDoctor({ env: {},
+        transport: async () => response(429, '', { 'Retry-After': value }), query });
+      expect(query).not.toHaveBeenCalled();
+      const reachability = result.checks.find(check => check.name === 'reachability');
+      const fetchResult = result.checks.find(check => check.name === 'fetch');
+      expect(reachability).toMatchObject({ ok: false, retryAfterSec: 0 });
+      expect(fetchResult).toMatchObject({ ok: false, retryAfterSec: 0 });
+      expect(reachability?.hint).toContain('elapsed (0 seconds)');
+      expect(fetchResult?.hint).toContain('elapsed (0 seconds)');
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it.each(['-5', 'not-a-date'])('omits retryAfterSec for unparseable or negative Retry-After %s', async value => {
+    const query = vi.fn(okQuery);
+    const result = await runDoctor({ env: {},
+      transport: async () => response(429, '', { 'Retry-After': value }), query });
+    expect(query).not.toHaveBeenCalled();
+    const reachability = result.checks.find(check => check.name === 'reachability');
+    const fetchResult = result.checks.find(check => check.name === 'fetch');
+    expect(reachability).not.toHaveProperty('retryAfterSec');
+    expect(fetchResult).not.toHaveProperty('retryAfterSec');
+    expect(reachability?.hint).toContain('not provided');
   });
 
   it.each([

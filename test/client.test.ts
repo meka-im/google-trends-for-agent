@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi } from 'vitest';
 import { CHROME_USER_AGENT, TrendsClient } from '../src/client.js';
 import { GTrendsError } from '../src/core.js';
-import { RateLimiter, Session, createDefaultTransport, errorLabel, type Transport, type TransportRequest } from '../src/transport.js';
+import { RateLimiter, Session, createDefaultTransport, errorLabel, parseRetryAfter, type Transport, type TransportRequest } from '../src/transport.js';
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const response = (body = '', status = 200, headers: Record<string,string> = {}) => ({ body, status, headers });
 const json = (value: unknown) => ")]}'\n" + JSON.stringify(value);
@@ -256,6 +256,30 @@ describe('transport and request spacing', () => {
     await expect(session.request(req)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
     await expect(session.request(req)).rejects.toMatchObject({ code: 'BLOCKED' });
     expect(delays).toEqual([60000]);
+  });
+  it('clamps explicit zero and elapsed HTTP-date Retry-After to 0 in parseRetryAfter and Session errors', async () => {
+    const nowMs = Date.parse('2026-01-01T00:01:00Z');
+    expect(parseRetryAfter({ 'retry-after': '0' }, () => nowMs)).toEqual({ delayMs: 0, retryAfterSec: 0 });
+    expect(parseRetryAfter({ 'Retry-After': 'Thu, 01 Jan 2026 00:00:00 GMT' }, () => nowMs)).toEqual({ delayMs: 0, retryAfterSec: 0 });
+    expect(parseRetryAfter({}, () => nowMs)).toEqual({ delayMs: 0, retryAfterSec: undefined });
+    expect(parseRetryAfter({ 'retry-after': '-5' }, () => nowMs)).toEqual({ delayMs: 0, retryAfterSec: undefined });
+    expect(parseRetryAfter({ 'retry-after': 'not-a-date' }, () => nowMs)).toEqual({ delayMs: 0, retryAfterSec: undefined });
+
+    for (const value of ['0', 'Thu, 01 Jan 2026 00:00:00 GMT']) {
+      const session = new Session(
+        async () => response('', 429, { 'Retry-After': value }),
+        new RateLimiter({ minIntervalMs: 0, now: () => nowMs }),
+      );
+      await expect(session.request({ url: 'https://trends.google.com/trends/', headers: {}, timeoutMs: 1000 }))
+        .rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfterSec: 0 });
+    }
+    const invalidSession = new Session(
+      async () => response('', 429, { 'Retry-After': 'invalid' }),
+      new RateLimiter({ minIntervalMs: 0, now: () => nowMs }),
+    );
+    const err = await invalidSession.request({ url: 'https://trends.google.com/trends/', headers: {}, timeoutMs: 1000 }).catch(e => e);
+    expect(err).toMatchObject({ code: 'RATE_LIMITED' });
+    expect(err.retryAfterSec).toBeUndefined();
   });
   it('does not treat JSON query text as a challenge page', async () => {
     const body = json({ query: 'captcha unusual traffic /sorry/index' });

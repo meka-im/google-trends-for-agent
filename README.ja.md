@@ -267,7 +267,7 @@ dsh サイドバー（または **More**）から **Google Trends** を開くと
 | `gtfa compare <kw> [<kw> ...]` | 1–5個の異なるキーワードの相対関心度（`--query` モードも可）; `batchVolume` 向けのオプションの `--calibrate` と `--egress`。 |
 | `gtfa now --geo US` | 国別の Trending Now; `--hours` は Now ウィンドウです; `--egress` をサポート。 |
 | `gtfa baselines [--sync]` | アクティブな MEKA 較正ベースラインカタログを確認するか、`meka.im` から最新のカタログを手動で同期します。 |
-| `gtfa doctor` | Node、Google Trends への到達可能性、プロキシ、および1回の `gpts` US 24h 取得を確認します。`--timeout MS` は各ネットワークチェックを制限します; チャレンジまたは HTTP 429 ではライブ取得の前に停止します。機械向けには `--json`。 |
+| `gtfa doctor` | Node、Google Trends への到達可能性、プロキシ、および自動リトライなしの1回の `gpts` US 24h 取得を確認します。`--timeout MS` は各ネットワークチェックを制限します; 到達可能性チェックでチャレンジまたは HTTP 429 が返された場合、ライブ取得はスキップされます。アップストリームから提供された待機時間は `checks[].retryAfterSec` として保持されます。機械向けには `--json`。 |
 
 完全なフラグと例: [リファレンス](docs/reference.md#cli-surface).
 

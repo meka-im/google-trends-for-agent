@@ -96,6 +96,26 @@ export function isRateLimitResponse(res: Pick<TransportResponse, 'status'>): boo
   return res.status === 429;
 }
 
+/** Parse HTTP Retry-After (delta-seconds or HTTP-date). Clamps valid elapsed dates to 0; omits retryAfterSec when missing or unparseable. */
+export function parseRetryAfter(
+  headers: Record<string, string>,
+  now: () => number = Date.now,
+): { delayMs: number; retryAfterSec?: number } {
+  const raw = Object.entries(headers).find(([key]) => key.toLowerCase() === 'retry-after')?.[1]?.trim();
+  if (!raw) return { delayMs: 0, retryAfterSec: undefined };
+  if (/^\d+$/.test(raw)) {
+    const seconds = Number(raw);
+    if (!Number.isFinite(seconds)) return { delayMs: 0, retryAfterSec: undefined };
+    return { delayMs: seconds * 1000, retryAfterSec: seconds };
+  }
+  // RFC 9110 HTTP-date always includes weekday/month letters; reject numeric/negative strings before Date.parse.
+  if (!/[A-Za-z]/.test(raw)) return { delayMs: 0, retryAfterSec: undefined };
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) return { delayMs: 0, retryAfterSec: undefined };
+  const delayMs = Math.max(0, parsed - now());
+  return { delayMs, retryAfterSec: Math.ceil(delayMs / 1000) };
+}
+
 /** Uses global fetch directly, or HTTPS_PROXY/HTTP_PROXY when configured. Redirects are never followed. */
 export function createDefaultTransport(env: NodeJS.ProcessEnv = process.env): Transport {
   const proxy = getProxyConfig(env);
@@ -251,11 +271,8 @@ export class Session {
   }
 
   private rateLimitDetails(headers: Record<string, string>) {
-    const retry = headers['retry-after'];
-    const delay = retry ? (/^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - this.limiter.now()) : 0;
-    const finiteDelay = Number.isFinite(delay) ? delay : 0;
-    const retryAfterSec = finiteDelay > 0 ? Math.ceil(finiteDelay / 1000) : undefined;
-    return { delay: finiteDelay, retryAfterSec };
+    const { delayMs, retryAfterSec } = parseRetryAfter(headers, this.limiter.now);
+    return { delay: delayMs, retryAfterSec };
   }
 
   private throwRateOrBlock(
