@@ -64,14 +64,14 @@ export class OnDemandActorClient {
     this.retryDelaysMs = (options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS).slice(0, 2);
   }
 
-  private async fetchWithRetry(url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
+  private async fetchWithRetry(url: string, init: RequestInit, signal: AbortSignal, retry = true): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
       throwIfAborted(signal);
       const response = await this.fetch(url, {
         ...init,
         signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       });
-      if (!TRANSIENT_HTTP_STATUSES.has(response.status) || attempt >= this.retryDelaysMs.length) {
+      if (!retry || !TRANSIENT_HTTP_STATUSES.has(response.status) || attempt >= this.retryDelaysMs.length) {
         return response;
       }
       await response.body?.cancel();
@@ -79,12 +79,19 @@ export class OnDemandActorClient {
     }
   }
 
-  private async request(path: string, token: string, signal: AbortSignal, method = 'GET', body?: unknown): Promise<Record<string, unknown>> {
+  private async request(
+    path: string,
+    token: string,
+    signal: AbortSignal,
+    method = 'GET',
+    body?: unknown,
+    retry = method === 'GET',
+  ): Promise<Record<string, unknown>> {
     const response = await this.fetchWithRetry(`${API}${path}`, {
       method, redirect: 'error',
       headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    }, signal);
+    }, signal, retry);
     if (!response.ok) {
       await response.body?.cancel();
       throw new GTrendsError(response.status === 401 || response.status === 403 || response.status === 404 ? 'INVALID_INPUT' : 'NETWORK_ERROR',
@@ -177,8 +184,8 @@ export class OnDemandActorClient {
     let finalToolStatus: string | null = null;
     try {
       progress?.('starting');
-      // Never retry network errors on this POST: an ambiguous response must not duplicate paid work.
-      let run = row((await this.request(`/acts/${encodeURIComponent(actorId)}/runs?timeout=${ACTOR_RUN_TIMEOUT_SECS}&memory=${ACTOR_RUN_MEMORY_MB}&waitForFinish=0`, token, signal, 'POST', { toolRequest: input })).data);
+      // Never retry this POST (even on 502/503/504): an ambiguous response must not duplicate paid work.
+      let run = row((await this.request(`/acts/${encodeURIComponent(actorId)}/runs?timeout=${ACTOR_RUN_TIMEOUT_SECS}&memory=${ACTOR_RUN_MEMORY_MB}&waitForFinish=0`, token, signal, 'POST', { toolRequest: input }, false)).data);
       if (typeof run.id !== 'string') throw new GTrendsError('NETWORK_ERROR', 'Apify returned no run id.');
       runId = run.id;
       finalUsageUsd = parseUsage(run) ?? finalUsageUsd;
@@ -209,7 +216,7 @@ export class OnDemandActorClient {
       if (runId && !terminal) {
         // Cancellation also stops cloud billing. A separate cleanup signal is
         // essential because the caller's signal may already be aborted.
-        const aborted = await this.request(`/actor-runs/${encodeURIComponent(runId)}/abort?gracefully=false`, token, AbortSignal.timeout(10_000), 'POST')
+        const aborted = await this.request(`/actor-runs/${encodeURIComponent(runId)}/abort?gracefully=false`, token, AbortSignal.timeout(10_000), 'POST', undefined, true)
           .then(res => row(res.data))
           .catch((): Record<string, unknown> => ({}));
         finalUsageUsd = parseUsage(aborted) ?? finalUsageUsd;

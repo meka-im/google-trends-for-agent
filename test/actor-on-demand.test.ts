@@ -561,5 +561,35 @@ describe('own Actor updates and runtime metadata', () => {
       retryDelaysMs: [5_000, 5_000],
     }).check('secret', 'actor', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
     expect(fetchAbort).toHaveBeenCalledTimes(1);
+
+    // Never retries POST /runs on 502/503/504 so ambiguous responses cannot duplicate paid work
+    for (const status of [502, 503, 504]) {
+      const fetchRunStart = vi.fn(async () => transientResponse(status));
+      await expect(new OnDemandActorClient({
+        fetch: fetchRunStart as typeof globalThis.fetch,
+        pollIntervalMs: 0,
+        retryDelaysMs: [0, 0],
+      }).call('secret', 'actor', input)).rejects.toMatchObject({ code: 'NETWORK_ERROR', message: `Apify API returned HTTP ${status}.` });
+      expect(fetchRunStart).toHaveBeenCalledTimes(1);
+    }
+
+    // Retries GET output read on 502/503/504 and succeeds
+    let outputAttempts = 0;
+    const fetchOutputRetry = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes('/runs?')) return json({ data: { id: 'run-out', status: 'SUCCEEDED', defaultKeyValueStoreId: 'store-out' } });
+      if (String(url).endsWith('/records/TOOL_RESPONSE')) {
+        outputAttempts++;
+        if (outputAttempts === 1) return transientResponse(504);
+        return json({ protocol: 1, result: envelope(), snapshots: [] });
+      }
+      throw new Error('Unexpected request');
+    });
+    const outRes = await new OnDemandActorClient({
+      fetch: fetchOutputRetry as typeof globalThis.fetch,
+      pollIntervalMs: 0,
+      retryDelaysMs: [0, 0],
+    }).call('secret', 'actor', input);
+    expect(outRes.result).toMatchObject({ ok: true, term: 'ChatGPT' });
+    expect(outputAttempts).toBe(2);
   });
 });
