@@ -95,6 +95,7 @@ export async function snapshotTrafficTerm(term: string, opts: TrafficSnapshotOpt
     schema: 'term-snapshot/1', id: randomUUID(), term, filter, fetchedAt: r.meta.fetchedAt,
     status: ['BLOCKED', 'RATE_LIMITED'].includes(r.error?.code ?? '') ? 'blocked' : r.status === 'partial' ? 'partial' : r.status === 'error' ? 'error' : points.some(p => p.value > 0) ? 'ok' : 'no_data',
     ...(r.error ? { error: r.error } : {}),
+    ...(r.meta.stopError ? { stopError: r.meta.stopError } : {}),
     ...(r.meta.warnings.length ? { warnings: [...r.meta.warnings] } : {}),
     interest: { points, latest: points.at(-1)?.value ?? 0, peak: Math.max(0, ...points.map(p => p.value)), settledLatest: settledPoints(points, filter).at(-1)?.value ?? 0 },
     anchor: { term: anchorTerm, points: anchorPoints },
@@ -123,8 +124,8 @@ export async function fetchTrafficSnapshot(term: string, opts: TrafficSnapshotOp
   const weekAnchor = explicit || defaultAnchorFor('now 7-d', opts.baselines, filter.geo);
   const result = await fetchOne(term, opts, store, filter, anchorTerm);
   if (filter.time === 'now 7-d') return { ...result, week: result.snapshot };
-  if (result.snapshot.status === 'blocked') {
-    const code = result.snapshot.error?.code ?? 'BLOCKED';
+  if (result.snapshot.status === 'blocked' || result.snapshot.stopError) {
+    const code = result.snapshot.error?.code ?? result.snapshot.stopError?.code ?? 'BLOCKED';
     return { ...result, weekError: `Primary window ${code}; 7-day window skipped` };
   }
   let weekError: string | undefined;
@@ -238,7 +239,8 @@ export async function trafficSnapshotEnvelope(snap: TermSnapshot, opts: TrafficE
   const primary = calibrate(snap, chartOptions);
   // Primary now 7-d is already the week curve: reuse it and avoid a duplicate upstream call.
   const weekSnap = snap.filter.time === 'now 7-d' ? snap : opts.week;
-  const week = weekSnap ? (weekSnap === snap ? primary : calibrate(weekSnap, chartOptions)) : undefined;
+  const weekUsable = weekSnap === snap || Boolean(weekSnap && weekSnap.status !== 'error' && weekSnap.status !== 'blocked' && weekSnap.interest.points.length > 0);
+  const week = weekSnap && weekUsable ? (weekSnap === snap ? primary : calibrate(weekSnap, chartOptions)) : undefined;
   const filter = snap.filter, anchorTerm = primary.anchorTerm, traffic = primary.traffic;
   // A blocked/rate-limited secondary window still means the upstream stopped us;
   // surface its code so one-off batches halt while keeping the primary data.

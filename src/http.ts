@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { GTrendsError } from './core.js';
 import type { GtfaTool } from './tools.js';
-import { abortError, errorLabel, isAbortError, type Transport } from './transport.js';
+import { abortError, errorLabel, isAbortError, raceAbort, type Transport } from './transport.js';
 import { runWithRequestSignal } from './request-context.js';
 import { VERSION } from './version.js';
 
@@ -160,6 +160,7 @@ export interface HttpMcpServer {
 interface SessionEntry {
   mcp: McpServer;
   transport: StreamableHTTPServerTransport;
+  activeControllers: Set<AbortController>;
 }
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -204,18 +205,27 @@ function loopbackOrigin(value: string | undefined): boolean {
   } catch { return false; }
 }
 
-/** Abort a tool call when the response closes early or the overall deadline expires. */
-async function withAbortSignal<T>(res: ServerResponse, deadlineMs: number, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+/** Abort a tool call when the response closes early, the MCP session closes, or the overall deadline expires. */
+async function withAbortSignal<T>(
+  res: ServerResponse,
+  deadlineMs: number,
+  fn: (signal: AbortSignal) => Promise<T>,
+  opts: { activeControllers?: Set<AbortController>; raceOnAbort?: boolean } = {},
+): Promise<T> {
   const controller = new AbortController();
+  opts.activeControllers?.add(controller);
   const timer = setTimeout(() => controller.abort(new Error('tool deadline exceeded')), deadlineMs);
   let finished = false;
   const onClose = () => { if (!finished) controller.abort(new Error('client disconnected')); };
   res.once('close', onClose);
-  try { return await fn(controller.signal); }
-  finally {
+  try {
+    const promise = fn(controller.signal);
+    return await (opts.raceOnAbort ? raceAbort(promise, controller.signal) : promise);
+  } finally {
     finished = true;
     clearTimeout(timer);
     res.off('close', onClose);
+    opts.activeControllers?.delete(controller);
   }
 }
 
@@ -281,11 +291,19 @@ export async function startHttpMcpServer(options: HttpMcpServerOptions): Promise
       } : {}),
     });
     const mcp = options.createMcpServer();
-    const entry: SessionEntry = { mcp, transport };
+    const activeControllers = new Set<AbortController>();
+    const entry: SessionEntry = { mcp, transport, activeControllers };
     let closed = false;
+    const abortInFlight = () => {
+      for (const controller of activeControllers) {
+        if (!controller.signal.aborted) controller.abort(new Error('MCP session closed'));
+      }
+      activeControllers.clear();
+    };
     transport.onclose = () => {
       if (closed) return;
       closed = true;
+      abortInFlight();
       const id = transport.sessionId;
       if (id) sessions.delete(id);
       void mcp.close().catch(() => {});
@@ -516,7 +534,12 @@ export async function startHttpMcpServer(options: HttpMcpServerOptions): Promise
 
     let failed = false;
     try {
-      await withAbortSignal(res, deadlineMs, signal => runWithRequestSignal(signal, () => entry!.transport.handleRequest(req, res, body)));
+      await withAbortSignal(
+        res,
+        deadlineMs,
+        signal => runWithRequestSignal(signal, () => entry!.transport.handleRequest(req, res, body)),
+        { activeControllers: entry.activeControllers, raceOnAbort: true },
+      );
       const assigned = entry.transport.sessionId;
       if (assigned && !sessions.has(assigned)) sessions.set(assigned, entry);
     } catch (error) {
@@ -524,7 +547,11 @@ export async function startHttpMcpServer(options: HttpMcpServerOptions): Promise
       if (res.destroyed) return;
       if (isAbortError(error)) {
         if (!res.headersSent) {
-          writeJsonRpcError(res, 504, `The MCP request exceeded the ${Math.round(deadlineMs / 1000)} s deadline.`, -32603);
+          if (error instanceof Error && error.message === 'MCP session closed') {
+            writeJsonRpcError(res, 410, 'MCP session closed.', -32001);
+          } else {
+            writeJsonRpcError(res, 504, `The MCP request exceeded the ${Math.round(deadlineMs / 1000)} s deadline.`, -32603);
+          }
         } else if (!res.writableEnded) {
           res.end();
         }

@@ -365,14 +365,16 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
     const pin = snapshot && typeof input.anchor === 'string' ? { ...current, anchor: input.anchor } : current;
     const refs = calibrates ? volumeReferences(filter, pin, referenceTime) : undefined;
     const automatic = refs ? mekaDefaultAnchor(filter.geo, referenceTime) : undefined;
-    const reference = refs && (refs.pinned ? refs.lookup(refs.pinned)
+    const pinnedAnchor = refs?.pinned;
+    const reference = refs && (pinnedAnchor ? refs.lookup(pinnedAnchor)
       : refs.lookup(automatic?.term ?? '') ?? refs.available.at(Math.floor((refs.available.length - 1) / 2)));
     const relative = calibrates && !reference;
-    // Comparing a term with itself preserves its raw series on older Actors.
-    const anchor = refs ? reference?.term ?? refs.pinned ?? String(input.term) : current.anchor;
-    const queryInput = snapshot ? { ...input, anchor, ...(!input.tz && process.env.GTFA_TZ ? { tz: process.env.GTFA_TZ } : {}) } : input;
-    const executionSettings = { defaultGeo: current.geo, anchor,
-      baselines: reference ? { version: 2 as const, anchors: [reference] } : current.baselines,
+    // Comparing a term with itself preserves its raw series on unsupported geos,
+    // while leaving automatic snapshots unpinned preserves server-side multi-tier calibration.
+    const anchor = relative ? String(input.term) : pinnedAnchor ? (reference?.term ?? pinnedAnchor) : undefined;
+    const queryInput = snapshot ? { ...input, ...(anchor !== undefined ? { anchor } : {}), ...(!input.tz && process.env.GTFA_TZ ? { tz: process.env.GTFA_TZ } : {}) } : input;
+    const executionSettings = { defaultGeo: current.geo, ...(anchor !== undefined ? { anchor } : {}),
+      baselines: pinnedAnchor && reference ? { version: 2 as const, anchors: [reference] } : current.baselines,
       cache: current.cache, snapshotDir: current.snapshotDir, chartDir: relative ? null : current.chartDir,
     };
     let result: Record<string, unknown>;
@@ -397,7 +399,8 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
               : String(input.geo ?? current.geo),
             time: tool.name === 'trends_now' ? `${input.hours ?? 24}h` : String(input.time ?? 'now 1-d'),
           };
-          const recordedAnchor = ctxMeta.anchor ?? (calibrates && anchor && anchor !== input.term ? anchor : undefined);
+          const effectiveAnchor = anchor ?? reference?.term;
+          const recordedAnchor = ctxMeta.anchor ?? (calibrates && effectiveAnchor && effectiveAnchor !== input.term ? effectiveAnchor : undefined);
           await new ActorRunStore(current.snapshotDir).record({
             runId: outcome.runId,
             actorId: outcome.actorId || actorId || null,

@@ -264,7 +264,7 @@ Errors contain `{ "code": string, "message": string, "retryAfterSec"?: number }`
 | `TRENDS_TEMPORARILY_UNAVAILABLE` | `1` | Upstream server failure. |
 | `NETWORK_ERROR` | `1` | Transport connection failure. |
 
-Batch exit precedence for compare/default mode and `now` is blocked/rate-limited, invalid input, partial success, then other errors. `ask --validate --from` instead takes the maximum per-item exit code, so one success plus one upstream failure exits 1 (not 2); any blocked verdict still short-circuits to 3.
+Batch exit precedence for compare/default mode, `now`, and `ask --validate --from` is blocked/rate-limited (3), invalid input (4), partial success (2), then other errors (1). For example, one success plus one upstream failure exits 2 (partial success), while any blocked verdict short-circuits to 3.
 
 ## Calibration and the anchor
 

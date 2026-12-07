@@ -50,7 +50,7 @@ For self-deployment, keep Server / Standby disabled. This Actor runs queries on 
 - `window`: a supported Trends time window, default `now 7-d`.
 - `anchor`: automatic multi-tier MEKA calibration by query region and window when blank; built-in terms come from the MEKA Google Ads Keyword Planner catalog.
 - `timeoutMs`: optional 1000–60000 ms per upstream request.
-- `proxyConfiguration`: defaults to Apify Proxy with per-request IP rotation and automatic hybrid datacenter/residential failover.
+- `proxyConfiguration`: defaults to sticky Apify Proxy sessions with automatic session rotation and hybrid datacenter/residential failover on HTTP 429, challenge, or failed proxy connections.
 
 Ordinary input executes one tool, writes Dataset v1 rows and an `OUTPUT` record, then exits. Now writes at most 25 rows. Later ask/snapshot terms are skipped after a block or rate limit. A failed or partial run still has real platform costs.
 
@@ -87,6 +87,6 @@ Inspect each finished run's `usageTotalUsd` for its measured cost; see [cost det
 
 ## Data boundaries
 
-Searches/day are anchor-calibrated estimates, not measured Google volume. Sparse or unavailable calibration returns null with a warning. Snapshot related-query `estDaily` remains null in native envelopes. Built-in baselines cover the US, Canada, UK, Australia, Germany, France, Japan, India and Worldwide. New regional estimates use ±75% assumption bands, not statistical confidence intervals. See [regional values, source periods and validation](https://github.com/meka-im/google-trends-for-agent/blob/main/docs/baselines.md). Other regions still return relative interest without an absolute volume estimate. On `BLOCKED`, stop. On `RATE_LIMITED`, respect the indicated backoff and keep retries bounded. Use this for light interactive research.
+Searches/day are anchor-calibrated estimates, not measured Google volume. Sparse or unavailable calibration returns null with a warning. Snapshot related-query `estDaily` remains null in native envelopes. Built-in baselines cover the US, Canada, UK, Germany, France, Japan, and Worldwide with ±50% default tolerance bands (not statistical confidence intervals). See [regional values, source periods and validation](https://github.com/meka-im/google-trends-for-agent/blob/main/docs/baselines.md). Other regions still return relative interest without an absolute volume estimate. On `BLOCKED`, stop. On `RATE_LIMITED`, respect the indicated backoff and keep retries bounded. Use this for light interactive research.
 
 The project is unofficial and is not affiliated with Google. [Source and local usage](../README.md), [MCP field guide](../docs/mcp-api.md), [reference](../docs/reference.md).

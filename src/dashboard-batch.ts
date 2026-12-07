@@ -149,14 +149,19 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
     } catch (error) {
       if (!(error instanceof GTrendsError)) throw error;
       info.error = state.error = error.code;
+      state.errorMessage = error.message;
+      if (error.retryAfterSec !== undefined) state.retryAfterSec = error.retryAfterSec;
       break;
     }
     const meta = row(output.meta);
     if (typeof meta.actorRunId === 'string') state.runs.push({ actorRunId: meta.actorRunId, costUsd: typeof meta.actorUsageUsd === 'number' ? meta.actorUsageUsd : null, createdAt: new Date().toISOString() });
     if (!output.ok || output.status === 'blocked') {
-      const code = String(row(output.error).code ?? 'NETWORK_ERROR');
+      const errObj = row(output.error);
+      const code = String(errObj.code ?? 'NETWORK_ERROR');
       info.error = code;
       state.error = code;
+      if (typeof errObj.message === 'string') state.errorMessage = errObj.message;
+      if (typeof errObj.retryAfterSec === 'number') state.retryAfterSec = errObj.retryAfterSec;
       break;
     }
     let byTerm = new Map(rows(output.series).map(s => [normalizeTerm(String(s.keyword)), pointsOf(s.points)]));
@@ -170,14 +175,19 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
       } catch (error) {
         if (!(error instanceof GTrendsError)) throw error;
         info.error = state.error = error.code;
+        state.errorMessage = error.message;
+        if (error.retryAfterSec !== undefined) state.retryAfterSec = error.retryAfterSec;
         break;
       }
       const freshMeta = row(output.meta);
       if (typeof freshMeta.actorRunId === 'string') state.runs.push({ actorRunId: freshMeta.actorRunId, costUsd: typeof freshMeta.actorUsageUsd === 'number' ? freshMeta.actorUsageUsd : null, createdAt: new Date().toISOString() });
       if (!output.ok || output.status === 'blocked') {
-        const code = String(row(output.error).code ?? 'NETWORK_ERROR');
+        const errObj = row(output.error);
+        const code = String(errObj.code ?? 'NETWORK_ERROR');
         info.error = code;
         state.error = code;
+        if (typeof errObj.message === 'string') state.errorMessage = errObj.message;
+        if (typeof errObj.retryAfterSec === 'number') state.retryAfterSec = errObj.retryAfterSec;
         break;
       }
       byTerm = new Map(rows(output.series).map(s => [normalizeTerm(String(s.keyword)), pointsOf(s.points)]));

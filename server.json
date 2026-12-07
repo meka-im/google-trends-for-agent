@@ -27,10 +27,17 @@
       "environmentVariables": [
         {
           "name": "APIFY_TOKEN",
-          "description": "Optional Apify API token for residential proxy egress when local IP hits HTTP 429.",
+          "description": "Optional Apify API token used when cloud egress is enabled via GTFA_EGRESS=actor-public|actor-own or --egress.",
           "isRequired": false,
           "format": "string",
           "isSecret": true
+        },
+        {
+          "name": "GTFA_EGRESS",
+          "description": "Optional default egress mode: local (default), actor-public, or actor-own.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
         }
       ]
     }

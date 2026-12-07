@@ -96,6 +96,7 @@ export async function applySnapshotMultiTierCalibration(
   let estimate = estimateVolume(term, targetPts, used ? [{ anchor: used, points: refPts }] : [], volFilter, 'baseline');
   const rounds: string[][] = [typeof actualAnchor === 'string' ? [actualAnchor] : []];
   let retryError: string | undefined;
+  let followStopError: { code: 'BLOCKED' | 'RATE_LIMITED'; message: string; retryAfterSec?: number } | undefined;
   let second: CalibrationPoint[] = [];
   let secondBatch = new Map<string, CalibrationPoint[]>();
   let hasRound2Settled = false;
@@ -121,6 +122,16 @@ export async function applySnapshotMultiTierCalibration(
       } catch (error) {
         if (isAbortError(error)) throw error;
       }
+      const rawStop = follow?.error && ['BLOCKED', 'RATE_LIMITED'].includes(follow.error.code)
+        ? follow.error
+        : follow?.meta?.stopError;
+      if (rawStop) {
+        followStopError = {
+          code: rawStop.code as 'BLOCKED' | 'RATE_LIMITED',
+          message: rawStop.message,
+          ...(rawStop.retryAfterSec !== undefined ? { retryAfterSec: rawStop.retryAfterSec } : {}),
+        };
+      }
       if (!follow || follow.status === 'error') {
         retryError = follow?.error?.code ?? 'NETWORK_ERROR';
       } else {
@@ -134,7 +145,7 @@ export async function applySnapshotMultiTierCalibration(
             points: secondBatch.get(normalizeTerm(candidate.term)) ?? [],
           })), volFilter);
         } else {
-          retryError = 'WINDOW_MISMATCH';
+          retryError = followStopError?.code ?? 'WINDOW_MISMATCH';
         }
       }
     }
@@ -146,13 +157,24 @@ export async function applySnapshotMultiTierCalibration(
     Boolean(estimate.anchor);
 
   if (!rescuedByMultiTier || !estimate.anchor) {
+    const elevatedError = env.error
+      ? undefined
+      : followStopError
+        ? {
+            ok: false as const,
+            status: 'blocked' as const,
+            error: followStopError,
+          }
+        : undefined;
     return {
       ...env,
+      ...elevatedError,
       calibration: {
         ...calibration,
         status: estimate.range ? 'ok' : calibration.status,
         rounds,
         ...(retryError ? { retryError } : {}),
+        ...(followStopError?.retryAfterSec !== undefined ? { retryAfterSec: followStopError.retryAfterSec } : {}),
       },
     };
   }

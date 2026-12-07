@@ -284,4 +284,47 @@ describe("trends_now converter", () => {
     expect(geos.code).toBe(0);
     expect(geos.stdout).toContain('"SG","Singapore"');
   });
+
+  it('returns the same per-geo exit code and stderr for Actor egress across JSON and CSV', async () => {
+    const origFetch = globalThis.fetch;
+    const prevToken = process.env.APIFY_TOKEN;
+    const prevEgress = process.env.GTFA_EGRESS;
+    globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.includes('/runs?')) return Response.json({ data: { id: 'now-run-1', status: 'SUCCEEDED', defaultKeyValueStoreId: 'now-store-1' } });
+      if (u.includes('/records/TOOL_RESPONSE')) {
+        return Response.json({
+          protocol: 1,
+          snapshots: [],
+          result: {
+            ok: true,
+            schemaVersion: 1,
+            status: 'partial',
+            hours: 24,
+            geos: ['US', 'SG'],
+            byGeo: [
+              { geo: 'US', ok: true, fetchedAt: '2026-12-07T00:00:00.000Z', items: [] },
+              { geo: 'SG', ok: false, fetchedAt: '2026-12-07T00:00:00.000Z', items: [], error: { code: 'RATE_LIMITED', message: 'limited SG', retryAfterSec: 60 } },
+            ],
+            error: { code: 'RATE_LIMITED', message: 'limited SG', retryAfterSec: 60 },
+          },
+        });
+      }
+      throw new Error(`unexpected ${u}`);
+    }) as unknown as typeof fetch;
+    try {
+      process.env.APIFY_TOKEN = 'apify_api_test';
+      delete process.env.GTFA_EGRESS;
+      const jsonOut = await runTrendingCli(['--geo', 'US,SG', '--egress', 'actor-public', '--json']);
+      const csvOut = await runTrendingCli(['--geo', 'US,SG', '--egress', 'actor-public', '--format', 'csv']);
+      expect(jsonOut.code).toBe(3);
+      expect(csvOut.code).toBe(3);
+      expect(jsonOut.stderr).toContain('RATE_LIMITED: limited SG');
+      expect(csvOut.stderr).toContain('RATE_LIMITED: limited SG');
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevToken === undefined) delete process.env.APIFY_TOKEN; else process.env.APIFY_TOKEN = prevToken;
+      if (prevEgress === undefined) delete process.env.GTFA_EGRESS; else process.env.GTFA_EGRESS = prevEgress;
+    }
+  });
 });

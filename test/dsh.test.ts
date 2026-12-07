@@ -374,4 +374,26 @@ describe('dsh plugin execution', () => {
     expect(exploreCalls).toBe(3);
     expect(headCalls).toBe(3);
   });
+
+  it('leaves automatic Actor snapshots unpinned so cloud round-2 calibration remains active', async () => {
+    let forwardedRequest: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/runs?')) {
+        forwardedRequest = (JSON.parse(String(init?.body)) as { toolRequest: Record<string, unknown> }).toolRequest;
+        return Response.json({ data: { id: 'run-1', status: 'SUCCEEDED', defaultKeyValueStoreId: 'store-1' } });
+      }
+      if (target.endsWith('/records/TOOL_RESPONSE')) {
+        return Response.json({ protocol: 1, snapshots: [], result: { ok: true, status: 'ok' } });
+      }
+      throw new Error(`unexpected ${target}`);
+    });
+    const { ctx, tools } = fakeCtx(credentialsWithToken('oauth'));
+    await register(ctx, config({ egress: 'actor-public', anchor: '' }), { onDemand: { fetch: fetchMock as unknown as typeof fetch } });
+    await tools.get('trends_snapshot')!.execute({ term: 'ai upscaler', geo: 'US', time: 'now 1-d', fresh: true }, {});
+    const req = forwardedRequest as { input: Record<string, unknown>; settings: { anchor?: string; baselines?: { anchors?: unknown[] } } };
+    expect(req.input).not.toHaveProperty('anchor');
+    expect(req.settings.anchor).toBeUndefined();
+    expect((req.settings.baselines?.anchors ?? []).length).toBeGreaterThan(1);
+  });
 });

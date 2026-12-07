@@ -43,7 +43,11 @@ export function isAbortError(error: unknown): boolean {
 /** Race a promise against a caller abort signal so waits and sleeps stop promptly. */
 export function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(abortError(signal));
+  if (signal.aborted) {
+    // Attach a rejection handler so callers that started `promise` before calling raceAbort never trigger unhandledRejection.
+    void promise.catch(() => {});
+    return Promise.reject(abortError(signal));
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => { signal.removeEventListener('abort', onAbort); reject(abortError(signal)); };
     signal.addEventListener('abort', onAbort, { once: true });
@@ -67,13 +71,12 @@ export function getProxyConfig(env: NodeJS.ProcessEnv = process.env): ProxyConfi
   return { source: 'none', url: null };
 }
 
-/** Never print proxy credentials in diagnostics. */
+/** Never print proxy credentials, query tokens, or URL fragments in diagnostics. */
 export function redactProxyUrl(raw: string): string {
   try {
     const url = new URL(raw);
-    if (url.username) url.username = '***';
-    if (url.password) url.password = '***';
-    return url.toString().replace(/\/$/, '');
+    if (!url.host) return '<invalid URL>';
+    return `${url.protocol}//${url.host}`;
   } catch { return '<invalid URL>'; }
 }
 
@@ -96,7 +99,10 @@ export function isRateLimitResponse(res: Pick<TransportResponse, 'status'>): boo
   return res.status === 429;
 }
 
-/** Parse HTTP Retry-After (delta-seconds or HTTP-date). Clamps valid elapsed dates to 0; omits retryAfterSec when missing or unparseable. */
+const HTTP_DATE_RE = /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4})$/;
+const MAX_RETRY_AFTER_SEC = Math.floor(Number.MAX_SAFE_INTEGER / 1000);
+
+/** Parse HTTP Retry-After (delta-seconds or RFC 9110 HTTP-date). Clamps valid elapsed dates to 0; omits retryAfterSec when missing or unparseable. */
 export function parseRetryAfter(
   headers: Record<string, string>,
   now: () => number = Date.now,
@@ -105,11 +111,10 @@ export function parseRetryAfter(
   if (!raw) return { delayMs: 0, retryAfterSec: undefined };
   if (/^\d+$/.test(raw)) {
     const seconds = Number(raw);
-    if (!Number.isFinite(seconds)) return { delayMs: 0, retryAfterSec: undefined };
+    if (!Number.isSafeInteger(seconds) || seconds > MAX_RETRY_AFTER_SEC) return { delayMs: 0, retryAfterSec: undefined };
     return { delayMs: seconds * 1000, retryAfterSec: seconds };
   }
-  // RFC 9110 HTTP-date always includes weekday/month letters; reject numeric/negative strings before Date.parse.
-  if (!/[A-Za-z]/.test(raw)) return { delayMs: 0, retryAfterSec: undefined };
+  if (!HTTP_DATE_RE.test(raw)) return { delayMs: 0, retryAfterSec: undefined };
   const parsed = Date.parse(raw);
   if (!Number.isFinite(parsed)) return { delayMs: 0, retryAfterSec: undefined };
   const delayMs = Math.max(0, parsed - now());
@@ -329,13 +334,13 @@ export class Session {
    * Set-Cookie minted alongside HTTP 429 so subsequent API calls can proceed, while
    * still stopping immediately on CAPTCHA challenges or rate limits with no cookies.
    */
-  async bootstrap(req: TransportRequest): Promise<{ status: number; hasCookies: boolean }> {
+  async bootstrap(req: TransportRequest, options?: { strictRateLimit?: boolean }): Promise<{ status: number; hasCookies: boolean }> {
     const { res, headers } = await this.send(req);
     const blocked = isChallengeResponse(res);
     if (blocked) this.throwRateOrBlock(true, res, headers);
     const hasCookies = await this.hasCookies(req.url);
     if (isRateLimitResponse(res)) {
-      if (hasCookies) {
+      if (hasCookies && !options?.strictRateLimit) {
         this.bootstrapped = true;
         return { status: res.status, hasCookies: true };
       }

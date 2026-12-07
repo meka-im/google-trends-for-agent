@@ -35,6 +35,17 @@ export async function runBaselinesCli(args: string[], options: { fetch?: typeof 
     });
     if (v.sync) {
       const result = await boundary.sync();
+      if (result.ok && result.persisted === false) {
+        const message = `Failed to persist MEKA baselines cache${result.persistError ? `: ${result.persistError}` : ''}.`;
+        if (v.json) {
+          return {
+            code: 1,
+            stdout: formatJson({ ...result, ok: false, code: 'persist', message }),
+            stderr: message,
+          };
+        }
+        return { code: 1, stdout: '', stderr: message };
+      }
       if (v.json) return { code: result.ok ? 0 : 1, stdout: formatJson(result), stderr: result.ok ? '' : (result.message ?? 'Sync failed') };
       if (!result.ok) return { code: 1, stdout: '', stderr: result.message ?? 'Failed to sync MEKA baselines.' };
       const note = result.updated ? 'Updated' : 'Already up to date';

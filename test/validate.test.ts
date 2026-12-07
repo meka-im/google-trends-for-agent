@@ -609,3 +609,27 @@ it('ask CLI --validate --from returns exit code 2 (partial) when ok and upstream
   expect(out[0].ok).toBe(true);
   expect(out[1].ok).toBe(false);
 });
+
+it('validateTerms stops subsequent anchor comparison and leads when optional widgets hit RATE_LIMITED (stopError)', async () => {
+  const s = await store();
+  const query = vi.fn<typeof queryTrends>(async input => ({
+    status: 'partial',
+    input,
+    data: {
+      interestOverTime: { timeline: [10, 12, 14, 16, 18].map((v, i) => ({ time: new Date(Date.UTC(2026, 0, 1, i)).toISOString(), values: [v] })) },
+      relatedQueries: null,
+      interestBySubregion: null,
+    },
+    meta: {
+      fetchedAt: new Date().toISOString(),
+      upstreamRequests: 4,
+      durationMs: 1,
+      warnings: ['relatedQueries: RATE_LIMITED'],
+      stopError: { code: 'RATE_LIMITED', message: 'rate limited', retryAfterSec: 120 },
+    },
+  }));
+  const rows = await validateTerms(['alpha', 'beta'], { store: s, query });
+  expect(query).toHaveBeenCalledTimes(1); // beta and shared anchor comparison skipped cleanly
+  expect(rows[0]).toMatchObject({ term: 'alpha', verdict: 'steady', retryAfterSec: 120 });
+  expect(rows[1]).toMatchObject({ term: 'beta', verdict: 'blocked', retryAfterSec: 120 });
+});

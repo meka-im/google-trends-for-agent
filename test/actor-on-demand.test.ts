@@ -299,4 +299,27 @@ describe('own Actor updates and runtime metadata', () => {
     expect((rewritten.error as { message: string }).message).not.toContain('HTTPS_PROXY');
     expect((rewritten.error as { message: string }).message).toContain('Apify Actor');
   });
+
+  it('uses deployment defaultBaselines in runToolRequest when request omits baselines, and lets explicit baselines override', async () => {
+    const seen: unknown[] = [];
+    const defaultBaselines = { version: 2 as const, anchors: [{ term: 'env-anchor', geo: 'US', dailySearches: 5555 }] };
+    const requestBaselines = { version: 2 as const, anchors: [{ term: 'req-anchor', geo: 'US', dailySearches: 7777 }] };
+
+    await runToolRequest({ protocol: 1, name: 'trends_compare', input: {}, settings: {} }, {
+      snapshotDir: '/unused', chartDir: '/unused', defaultBaselines,
+      create: settings => {
+        seen.push(settings.baselines);
+        return [{ name: 'trends_compare', execute: async () => ({ ok: true }) } as unknown as GtfaTool];
+      },
+    });
+    await runToolRequest({ protocol: 1, name: 'trends_compare', input: {}, settings: { baselines: requestBaselines } }, {
+      snapshotDir: '/unused', chartDir: '/unused', defaultBaselines,
+      create: settings => {
+        seen.push(settings.baselines);
+        return [{ name: 'trends_compare', execute: async () => ({ ok: true }) } as unknown as GtfaTool];
+      },
+    });
+    expect(seen[0]).toEqual(defaultBaselines);
+    expect(seen[1]).toMatchObject({ anchors: [{ term: 'req-anchor', dailySearches: 7777 }] });
+  });
 });

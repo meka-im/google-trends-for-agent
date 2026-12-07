@@ -15,7 +15,7 @@ import {
   type ActorRelayTransport,
   type ApifyActorClientOptions,
 } from './apify-actor.js';
-import { abortError, createDefaultTransport, isChallengeResponse, raceAbort, type Transport } from './transport.js';
+import { abortError, createDefaultTransport, isChallengeResponse, raceAbort, throwIfAborted, type Transport } from './transport.js';
 import { GTFA_PUBLIC_ACTOR_ID, type EgressMode } from './options.js';
 import { GTrendsError } from './core.js';
 import { VERSION } from './version.js';
@@ -174,8 +174,9 @@ export async function testConnection(options: {
 
   if (options.egress === 'local') {
     const startedAt = clock();
-    const transport = options.localTransport ?? createDefaultTransport();
     try {
+      throwIfAborted(options.signal);
+      const transport = options.localTransport ?? createDefaultTransport();
       const response = await raceAbort(transport({
         url: TRENDS_URL,
         method: 'HEAD',
@@ -222,6 +223,7 @@ export async function testConnection(options: {
     return failure(options.egress, 'no-actor', 'Select or deploy your google-trends-for-agent Actor in Plugins → Google Trends.', 0);
   }
   const startedAt = clock();
+  if (options.signal?.aborted) throw abortError(options.signal);
   if (!options.relayTransport) {
     try {
       await new OnDemandActorClient(options.fetch ? { fetch: options.fetch } : {}).check(resolved.token, actorId, options.signal);
@@ -298,8 +300,10 @@ export async function diagnoseConnection(options: Parameters<typeof testConnecti
   const deadline = AbortSignal.timeout(options.diagnosticTimeoutMs ?? 120_000);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   let network: TestConnectionResult;
-  try { network = await raceAbort(testConnection({ ...options, signal }), signal); }
-  catch {
+  try {
+    throwIfAborted(signal);
+    network = await raceAbort(testConnection({ ...options, signal }), signal);
+  } catch {
     network = failure(options.egress, options.signal?.aborted ? 'cancelled' : deadline.aborted ? 'timeout' : 'network', 'Connection preflight did not complete.', elapsed(clock, startedAt));
   }
   if (!network.ok) return { ...network, network, data: emptyDataCheck(network.code ?? 'network', 0, true), checkedAt: new Date().toISOString() };
@@ -309,11 +313,12 @@ export async function diagnoseConnection(options: Parameters<typeof testConnecti
   let costUsd: number | null | undefined;
   let data;
   try {
+    throwIfAborted(signal);
     const input = { keywords: [...CONNECTION_KEYWORDS], ...CONNECTION_FILTER, timeoutMs: 30_000 };
     let result: unknown;
     if (options.connectionProbe) result = await raceAbort(options.connectionProbe(signal), signal);
     else if (options.egress === 'local') {
-      const tool = createTools({ transport: options.localTransport, chartDir: null }).find(tool => tool.name === 'trends_compare')!;
+      const tool = createTools({ transport: options.localTransport, chartDir: null, strictBootstrapRateLimit: true }).find(tool => tool.name === 'trends_compare')!;
       result = await tool.execute(input, { signal, maxRetries: 0 });
     } else {
       const resolved = options.oauth ? await raceAbort(options.oauth.resolveToken(options.apifyToken), signal) : resolveApifyApiToken(options.apifyToken);

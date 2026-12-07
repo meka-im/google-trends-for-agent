@@ -194,4 +194,25 @@ describe('MEKA baselines sync lifecycle', () => {
     expect(status.source).toBe('bundled');
     expect(status.version).toBe(MEKA_BASELINE_VERSION);
   });
+
+  it('reports persisted=false when cache write fails and causes gtfa baselines --sync to exit non-zero', async () => {
+    const dir = await makeTempDir();
+    // Create a file at the snapshot directory path so mkdir/write fails reliably without relying on root/chmod semantics.
+    const blockedPath = join(dir, 'not-a-directory');
+    await writeFile(blockedPath, 'occupied');
+    const fetchMock = vi.fn(async () => Response.json(samplePayload('2026-12-06', 88000)));
+    const sync = createMekaBaselinesSync({
+      getSnapshotDir: () => blockedPath,
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    const res = await sync.sync();
+    expect(res.ok).toBe(true);
+    expect(res.persisted).toBe(false);
+    expect(res.persistError).toBeTruthy();
+
+    const { runBaselinesCli } = await import('../src/baselines-cli.js');
+    const cli = await runBaselinesCli(['--sync', '--store', blockedPath], { fetch: fetchMock as unknown as typeof fetch });
+    expect(cli.code).toBe(1);
+    expect(cli.stderr).toContain('Failed to persist MEKA baselines cache');
+  });
 });

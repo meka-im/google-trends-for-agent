@@ -125,12 +125,13 @@ export function wrapToolsWithEgress(tools: GtfaTool[], options: EgressOptions = 
       const activeBaselines = live.baselines ?? options.baselines;
       const refs = calibrates ? volumeReferences(filter, { geo: filter.geo, anchor: anchorPin, baselines: activeBaselines }, referenceTime) : undefined;
       const automatic = refs ? mekaDefaultAnchor(filter.geo, referenceTime) : undefined;
-      const reference = refs && (refs.pinned ? refs.lookup(refs.pinned)
+      const pinnedAnchor = refs?.pinned;
+      const reference = refs && (pinnedAnchor ? refs.lookup(pinnedAnchor)
         : refs.lookup(automatic?.term ?? '') ?? refs.available.at(Math.floor((refs.available.length - 1) / 2)));
       const relative = calibrates && !reference;
-      const anchor = refs ? reference?.term ?? refs.pinned ?? String(input.term) : anchorPin;
+      const anchor = relative ? String(input.term) : pinnedAnchor ? (reference?.term ?? pinnedAnchor) : undefined;
       const queryInput = snapshot
-        ? { ...input, anchor, ...(!input.tz && process.env.GTFA_TZ ? { tz: process.env.GTFA_TZ } : {}) }
+        ? { ...input, ...(anchor !== undefined ? { anchor } : {}), ...(!input.tz && process.env.GTFA_TZ ? { tz: process.env.GTFA_TZ } : {}) }
         : input;
       const result = await callActorTool(onDemand, {
         token,
@@ -139,8 +140,8 @@ export function wrapToolsWithEgress(tools: GtfaTool[], options: EgressOptions = 
         input: queryInput,
         settings: {
           defaultGeo: geo,
-          anchor,
-          baselines: reference ? { version: 2 as const, anchors: [reference] } : activeBaselines,
+          ...(anchor !== undefined ? { anchor } : {}),
+          baselines: pinnedAnchor && reference ? { version: 2 as const, anchors: [reference] } : activeBaselines,
           cache: live.cache ?? cache,
           snapshotDir: live.snapshotDir ?? snapshotDir,
           chartDir: relative ? null : (live.chartDir !== undefined ? live.chartDir : chartDir),

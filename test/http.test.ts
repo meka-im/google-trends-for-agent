@@ -592,6 +592,68 @@ describe('Streamable HTTP MCP transport', () => {
     expect(mcpCloses.length).toBeGreaterThanOrEqual(1);
     expect(logs.join('\n')).not.toContain('HTTP request failed');
   });
+
+  it('settles an in-flight POST /mcp promptly when the session is closed with DELETE', async () => {
+    let postStarted!: () => void;
+    const postStartedPromise = new Promise<void>(resolve => { postStarted = resolve; });
+    let call = 0;
+    const http = await startHttpMcpServer({
+      port: 0,
+      createMcpServer: () => {
+        const mcp = createServer({ minIntervalMs: 0, transport: async () => ({ status: 200, headers: {}, body: '' }) });
+        const origConnect = mcp.connect.bind(mcp);
+        mcp.connect = async transport => {
+          await origConnect(transport);
+          const t = transport as unknown as {
+            handleRequest: (req: unknown, res: unknown, body: unknown) => Promise<void>;
+          };
+          const origHandle = t.handleRequest.bind(t);
+          t.handleRequest = (req, res, body) => {
+            call++;
+            if (call === 1) return origHandle(req, res, body);
+            // Simulate SDK JSON response map clearing on close without settling the POST promise.
+            postStarted();
+            return new Promise<void>(() => {});
+          };
+        };
+        return mcp;
+      },
+    });
+    cleanups.push(() => http.close());
+
+    const initRes = await realFetch(`http://127.0.0.1:${http.port}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+      }),
+    });
+    expect(initRes.status).toBe(200);
+    const sessionId = initRes.headers.get('mcp-session-id')!;
+    expect(sessionId).toBeTruthy();
+
+    const inFlight = realFetch(`http://127.0.0.1:${http.port}/mcp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-session-id': sessionId,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    });
+    await postStartedPromise;
+
+    const delRes = await realFetch(`http://127.0.0.1:${http.port}/mcp`, {
+      method: 'DELETE',
+      headers: { 'mcp-session-id': sessionId },
+    });
+    expect(delRes.status).toBe(200);
+    const postRes = await inFlight;
+    expect(postRes.status).toBe(410);
+  });
 });
 
 describe('run mode', () => {

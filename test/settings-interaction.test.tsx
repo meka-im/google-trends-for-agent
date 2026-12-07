@@ -909,4 +909,43 @@ describe('OAuth page lifecycle', () => {
       windowAnchors: { short: 'synced-custom-anchor' },
     }));
   });
+
+  it('loads MEKA baselines when switching from Actor Manual Token tab back to Local egress', async () => {
+    const backend = host({ egress: 'actor-public', geo: 'US' });
+    const network = api();
+    const user = userEvent.setup();
+    let baselineCalls = 0;
+    let firstSignal: AbortSignal | undefined;
+    let resolveAborted!: (res: Response) => void;
+    const original = network.fetch.getMockImplementation()!;
+    network.fetch.mockImplementation((url, init) => {
+      if (String(url) === 'api/gtfa.baselines') {
+        baselineCalls++;
+        if (baselineCalls === 1) {
+          firstSignal = init?.signal ?? undefined;
+          return new Promise(resolve => { resolveAborted = resolve; });
+        }
+        return Promise.resolve(Response.json({
+          ...summarizeMekaCatalog(),
+          source: 'synced',
+          version: '2026-12-07',
+          syncedAt: '2026-12-07T00:00:00.000Z',
+        }));
+      }
+      return original(url, init);
+    });
+
+    render(<ConfigPage ctx={backend.ctx} t={t} />);
+    await user.click(screen.getByText(t('advanced'), { exact: true }));
+    await waitFor(() => expect(baselineCalls).toBe(1));
+    // Switch to Manual Token before the first baselines fetch resolves (so it aborts and baselinesLoaded stays false).
+    await user.click(screen.getByRole('tab', { name: t('advancedToken') }));
+    await waitFor(() => expect(firstSignal?.aborted).toBe(true));
+    resolveAborted(Response.json(summarizeMekaCatalog()));
+
+    // Switch egress to Local while advancedTab state is still 'token': visible Anchors tab must load baselines.
+    await user.click(screen.getByRole('tab', { name: t('egressLocal') }));
+    await waitFor(() => expect(baselineCalls).toBe(2));
+    expect(await screen.findByText('Synced · 2026-12-07')).toBeTruthy();
+  });
 });

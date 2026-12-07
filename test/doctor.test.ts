@@ -208,4 +208,38 @@ describe('gtfa doctor', () => {
     expect((await runDoctorCli(['--timeout', '999', '--json'])).code).toBe(4);
     expect((await runDoctorCli(['--timeout', '60001', '--json'])).code).toBe(4);
   });
+
+  it('fails fetch immediately on bootstrap 429 even when Set-Cookie is present', async () => {
+    const requests: string[] = [];
+    const transport: Transport = async request => {
+      const path = new URL(request.url).pathname;
+      requests.push(`${request.method ?? 'GET'} ${path}`);
+      if (requests.length === 1) return response(200); // reachability passes
+      if (requests.length === 2) return response(429, '', { 'set-cookie': 'NID=ratelimit; Path=/', 'retry-after': '120' }); // query bootstrap 429 + cookie
+      throw new Error(`Unexpected follow-up request: ${path}`);
+    };
+    const result = await runDoctor({ env: {}, nodeVersion: 'v20.0.0', transport });
+    expect(result.ok).toBe(false);
+    const fetchResult = result.checks.find(check => check.name === 'fetch');
+    expect(fetchResult).toMatchObject({ ok: false, retryAfterSec: 120 });
+    expect(fetchResult?.detail).toContain('RATE_LIMITED');
+    expect(fetchResult?.hint).toContain('120');
+    expect(requests).toEqual(['HEAD /trends/', 'HEAD /trends/']);
+  });
+
+  it('redacts proxy URL query tokens and fragments in diagnostics', async () => {
+    const result = await runDoctor({
+      env: { HTTPS_PROXY: 'http://alice:secret@proxy.example.test:8080/path?token=topsecret#frag' },
+      nodeVersion: 'v20.0.0',
+      transport: okTransport,
+      query: okQuery,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.proxy).toEqual({ source: 'HTTPS_PROXY', url: 'http://proxy.example.test:8080', direct: false });
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain('alice');
+    expect(serialized).not.toContain('secret');
+    expect(serialized).not.toContain('topsecret');
+    expect(serialized).not.toContain('frag');
+  });
 });
