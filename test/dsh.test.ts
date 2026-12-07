@@ -265,7 +265,14 @@ describe('dsh plugin execution', () => {
       }, snapshots: [] });
     });
     await register(ctx, config({ egress: 'actor-public' }), { onDemand: { fetch: actor as typeof fetch } });
-    const result = await tools.get('trends_snapshot')!.execute({ term: 'sudoku', geo: 'AU', time: 'now 7-d' }, {});
+    const compact = await tools.get('trends_snapshot')!.execute({ term: 'sudoku', geo: 'AU', time: 'now 7-d' }, {});
+    expect(compact).toMatchObject({
+      ok: true, traffic: { average: null }, traffic7d: { average: null },
+      chart: { svg: '', path: null }, verdict: { label: 'steady', prioritize: false },
+      series: { pointCount: 1, anchorPointCount: 0 },
+    });
+    expect((compact.series as Record<string, unknown>).points).toBeUndefined();
+    const result = await tools.get('trends_snapshot')!.execute({ term: 'sudoku', geo: 'AU', time: 'now 7-d', points: true }, {});
     expect(result).toMatchObject({
       ok: true, traffic: { average: null }, traffic7d: { average: null },
       chart: { svg: '', path: null }, verdict: { label: 'steady', prioritize: false },

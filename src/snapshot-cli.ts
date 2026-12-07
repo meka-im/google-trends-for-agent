@@ -28,6 +28,7 @@ export const snapshotHelp = `Usage: gtfa snapshot <term> [options]
   --actor ID                        Apify Actor id for actor-own (or GTFA_APIFY_ACTOR)
   --tz <IANA>                       Chart time zone (default GTFA_TZ, then UTC)
   --svg                             Embed inline SVG text (default: svg is "", path is kept)
+  --points                          Include full series.points, anchorPoints, and calibration points (default: omitted)
   --json                            Agent envelope JSON (same as trends_snapshot)
   --pretty                          Indent JSON
   Environment: GTFA_BASELINES=/path/baselines.json overrides anchor baselines;
@@ -53,7 +54,7 @@ function maxAgeValue(raw: string | undefined): number {
   return value;
 }
 
-function formatSnapshotText(envelope: Awaited<ReturnType<typeof trafficSnapshotEnvelope>>): string {
+function formatSnapshotText(envelope: Omit<Awaited<ReturnType<typeof trafficSnapshotEnvelope>>, 'series'> & { series?: unknown }): string {
   const weekTraffic = envelope.traffic7d, weekChart = envelope.chart7d;
   const lines = [
     envelope.summary,
@@ -89,7 +90,7 @@ export async function runSnapshotCli(args: string[], options: { query?: typeof q
       geo: { type: 'string' }, time: { type: 'string' }, anchor: { type: 'string' }, 'max-age': { type: 'string' },
       store: { type: 'string' }, 'chart-dir': { type: 'string' }, egress: { type: 'string' }, actor: { type: 'string' },
       tz: { type: 'string' }, json: { type: 'boolean' }, pretty: { type: 'boolean' }, svg: { type: 'boolean' },
-      fresh: { type: 'boolean' }, timeout: { type: 'string' }, help: { type: 'boolean' },
+      points: { type: 'boolean' }, fresh: { type: 'boolean' }, timeout: { type: 'string' }, help: { type: 'boolean' },
     } });
     json = v.json ?? false; pretty = v.pretty ?? false;
     if (v.help) return { code: 0, stdout: process.stdout.isTTY && !v.json ? snapshotHelp : JSON.stringify({ help: snapshotHelp }), stderr: '' };
@@ -136,9 +137,10 @@ export async function runSnapshotCli(args: string[], options: { query?: typeof q
         ...(v.anchor ? { anchor: v.anchor.trim() } : {}),
         fresh: Boolean(v.fresh),
         svg: v.svg === true,
+        points: v.points === true,
         ...(v.tz ? { tz: v.tz } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      }) as Awaited<ReturnType<typeof trafficSnapshotEnvelope>> & { error?: { code?: string; message?: string } };
+      }) as Omit<Awaited<ReturnType<typeof trafficSnapshotEnvelope>>, 'series'> & { series?: unknown; error?: { code?: string; message?: string } };
       const code = !envelope.ok
         ? (['BLOCKED', 'RATE_LIMITED'].includes(envelope.error?.code ?? '') ? 3 : envelope.error?.code === 'INVALID_INPUT' ? 4 : 1)
         : envelope.status === 'partial' ? 2 : 0;
@@ -161,6 +163,8 @@ export async function runSnapshotCli(args: string[], options: { query?: typeof q
     const envelope = await applySnapshotMultiTierCalibration(result.snapshot, baseEnvelope, {
       ...(v.anchor ? { anchor: v.anchor.trim() } : {}),
       ...(baselines ? { baselines } : {}),
+      svg: v.svg === true,
+      points: v.points === true,
       runCompare: keywords => query({
         queries: keywords,
         geo: volFilter.geo,

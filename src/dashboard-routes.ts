@@ -91,7 +91,12 @@ export function dashboardRoute(boundary: DashboardBoundary, reject: (request: Re
       try {
         const signal = AbortSignal.any([request.signal, deadline]);
         if (operation.action === 'query') {
-          const result = await boundary.execute(operation.name, operation.input, signal, report);
+          const queryInput = operation.name === 'trends_snapshot'
+            ? { ...operation.input, points: operation.input.points ?? true }
+            : operation.name === 'trends_ask'
+              ? { ...operation.input, points: operation.input.points ?? true, full: operation.input.full ?? true }
+              : operation.input;
+          const result = await boundary.execute(operation.name, queryInput, signal, report);
           return json({ ok: true, result });
         }
         const saved = await history.get(operation.id);

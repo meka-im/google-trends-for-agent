@@ -251,8 +251,8 @@ dsh サイドバー（または **More**）から **Google Trends** を開くと
 
 | ツール | 機能 |
 | --- | --- |
-| `trends_ask` | 関心度、Popular/Rising クエリ、地域、オプションの判定と diff（デフォルト: `US`、`now 7-d`）。 |
-| `trends_snapshot` | 複数ティアの MEKA 自動較正（範囲外の場合は自動で2回目のティア再試行）による較正済み searches/day、アンカー/トラフィック/較正ブロック、判定、`chart7d` / `traffic7d`。 |
+| `trends_ask` | 関心度、Popular/Rising クエリ（`rising[].value` は増加率、`>= 5000` は `"Breakout"` 表示で検索量ではない）、上位10件の地域/`regionMoves`（`full: true` で全件）、オプションの判定と diff（デフォルト: `US`、`now 7-d`）。 |
+| `trends_snapshot` | 複数ティアの MEKA 自動較正（範囲外の場合は自動で2回目のティア再試行）による較正済み searches/day、アンカー/トラフィック/`calibration` 要約（`points: true` で全点、`svg: true` でインライン SVG）、判定、`chart7d` / `traffic7d`。 |
 | `trends_compare` | 1つの共有スケール上での、1–5個の異なるキーワードの相対 0–100 関心度; オプションの `calibrate: true` で複数ティアの `batchVolume` 推定値を添付。 |
 | `trends_now` | 国別の Trending Now（順位、成長、カテゴリ、リンク付き）。 |
 
@@ -262,8 +262,8 @@ dsh サイドバー（または **More**）から **Google Trends** を開くと
 
 | コマンド | 機能 |
 | --- | --- |
-| `gtfa ask <term>` | 1つの語句（デフォルト `US`、`now 7-d`）。オプションの `--validate`、`--diff`、`--points`、バッチ `--from`、`--egress`、リクエストごとの `--timeout MS`、`--pretty` を利用可能。 |
-| `gtfa snapshot <term>` | 複数ティアの較正済みトラフィック、関連クエリ、判定、SVG チャート、`--egress`、リクエストごとの `--timeout MS`。 |
+| `gtfa ask <term>` | 1つの語句（デフォルト `US`、`now 7-d`）。オプションの `--validate`、`--diff`、`--points`、`--full`、バッチ `--from`、`--egress`、リクエストごとの `--timeout MS`、`--pretty` を利用可能。 |
+| `gtfa snapshot <term>` | 複数ティアの較正済みトラフィック、関連クエリ、判定、SVG チャートパス（`--svg` インライン、`--points` 全点配列）、`--egress`、リクエストごとの `--timeout MS`。 |
 | `gtfa compare <kw> [<kw> ...]` | 1–5個の異なるキーワードの相対関心度（`--query` モードも可）; `batchVolume` 向けのオプションの `--calibrate` と `--egress`。 |
 | `gtfa now --geo US` | 国別の Trending Now; `--hours` は Now ウィンドウです; `--egress` をサポート。 |
 | `gtfa baselines [--sync]` | アクティブな MEKA 較正ベースラインカタログを確認するか、`meka.im` から最新のカタログを手動で同期します。 |
@@ -279,7 +279,7 @@ dsh サイドバー（または **More**）から **Google Trends** を開くと
 
 すべての提供形態（Library API、CLI、MCP、Apify Actor、dsh）は、同じ **MEKA v1 ベースラインカタログ**（7地域にわたる59個の Google Ads Keyword Planner アンカー、リビジョン `2026-11-19`、初回インストール/初回起動時に一度同期され、`gtfa baselines --sync` または dsh Settings 経由で手動更新）を共有します。`trends_snapshot` がピン留めされたアンカーなしで実行され、1回目が範囲外の場合、自動で2回目の複数ティア MEKA 再試行を行い、救済された場合は `anchor` / `traffic` をアップグレードします。
 
-較正ベースライン（バージョン2ファイルとユーザーが提供したアンカー行を含む）は、**カテゴリ 0 の Web 検索**にのみ適用されます。別のプロパティやカテゴリを使用する CLI フィルターでも相対関心度は返せますが、`traffic` / `traffic7d` オブジェクトは searches/day フィールドが `null` に設定され、説明付きで残ります; バージョン2形式は変更されません。スナップショットの Popular/Rising 行だけがスキーマ互換性のために `estDaily` を保持し、それは常に `null` です: それらの関連リストはプライマリ語句のスケールを共有しません。Ask テーブルには `estDaily` は含まれません。
+較正ベースライン（バージョン2ファイルとユーザーが提供したアンカー行を含む）は、**カテゴリ 0 の Web 検索**にのみ適用されます。別のプロパティやカテゴリを使用する CLI フィルターでも相対関心度は返せますが、`traffic` / `traffic7d` オブジェクトは searches/day フィールドが `null` に設定され、説明付きで残ります; バージョン2形式は変更されません。スナップショットの Popular/Rising 行だけがスキーマ互換性のために `estDaily` を保持し、それは常に `null` です: 関連リストはグループ内の相対スコアでありプライマリ語句のスケールを共有しないためです（関連語句の1日あたり検索数推定には `trends_compare(..., calibrate: true)` を使用してください）。`rising[].value` は Google Trends の増加率数値（`>= 5000` は `"Breakout"` 表示）であり検索ボリュームではありません。Ask テーブルには `estDaily` は含まれません。
 
 スナップショットはデフォルトで `now 7-d` です（追加リクエストなしでプライマリ系列を `chart7d` / `traffic7d` に再利用）。プライマリウィンドウが `now 7-d` 以外の場合、プライマリの試行が完了した後に、別の7日間リクエストを逐次試行します。ただしプライマリが `BLOCKED` または `RATE_LIMITED` で終了した場合は除きます; `NETWORK_ERROR` のような他のエラーは、それ自体ではその試行を妨げません。試行がスキップされた場合、空のチャート、null のトラフィック、ベースラインメタデータが警告とともに返されます。呼び出し元のキャンセルや全体の期限はスナップショット全体に伝播し、それらの通常のフォールバックフィールドには変換されません。
 

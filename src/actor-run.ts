@@ -453,7 +453,7 @@ export async function runOnce(input: ActorRunInput, deps: ActorRunDeps): Promise
       if (halt) { await push(skipped(term, halt)); continue; }
       try {
         const envelope = tool === 'snapshot'
-          ? await execute(name, { term, geo, time: window, ...(anchor ? { anchor } : {}), ...timeout })
+          ? await execute(name, { term, geo, time: window, points: true, ...(anchor ? { anchor } : {}), ...timeout })
           : await execute(name, { term, geo, time: window, validate: true, ...(anchor ? { anchor } : {}), ...timeout });
         const row = tool === 'snapshot'
           ? mapSnapshot(term, envelope, geo, window, fallbackFetchedAt)

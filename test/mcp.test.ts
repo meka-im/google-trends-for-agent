@@ -29,9 +29,12 @@ describe('MCP offline', () => {
     const client = await connect();
     const { tools } = await client.listTools();
     const props = Object.fromEntries(tools.map(t => [t.name, Object.keys((t.inputSchema as { properties: object }).properties).sort()]));
-    expect(props).toEqual({ trends_ask: ['fresh', 'geo', 'points', 'term', 'time', 'timeoutMs', 'validate'], trends_compare: ['calibrate', 'fresh', 'geo', 'keywords', 'time', 'timeoutMs'], trends_now: ['geos', 'hours', 'limit', 'timeoutMs'], trends_snapshot: ['anchor', 'fresh', 'geo', 'svg', 'term', 'time', 'timeoutMs', 'tz'] });
+    expect(props).toEqual({ trends_ask: ['fresh', 'full', 'geo', 'points', 'term', 'time', 'timeoutMs', 'validate'], trends_compare: ['calibrate', 'fresh', 'geo', 'keywords', 'time', 'timeoutMs'], trends_now: ['geos', 'hours', 'limit', 'timeoutMs'], trends_snapshot: ['anchor', 'fresh', 'geo', 'points', 'svg', 'term', 'time', 'timeoutMs', 'tz'] });
     for (const t of tools) expect((t.inputSchema.properties as Record<string, Record<string, unknown>>).timeoutMs).toMatchObject({ type: 'integer', minimum: 1000, maximum: 60000 });
     for (const t of tools) expect(t.description).toMatch(/Output: ok, schemaVersion/);
+    expect(tools.find(t => t.name === 'trends_ask')!.description).toMatch(/Breakout.*full=true/s);
+    expect(tools.find(t => t.name === 'trends_snapshot')!.description).toMatch(/svg=true.*points=true.*estDaily is always null.*trends_compare\(\.\.\., calibrate: true\)/s);
+    expect(tools.find(t => t.name === 'trends_compare')!.description).toMatch(/estDaily is null/);
     expect(tools.find(t => t.name === 'trends_now')!.description).toMatch(/Supported geos: .*SG/);
     const compare = tools.find(t => t.name === 'trends_compare')!;
     expect((compare.inputSchema.properties as Record<string, unknown>).keywords).toMatchObject({ minItems: 1, maxItems: 5 });
@@ -361,5 +364,100 @@ describe('trends_ask history regressions over MCP', () => {
       error: { code: 'RATE_LIMITED', retryAfterSec: 120 },
       batchVolume: { error: 'RATE_LIMITED', retryAfterSec: 120 },
     });
+  });
+
+  it('caps trends_ask regions and diff.regionMoves to top 10 by default and returns complete lists with full: true / --full', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { SnapshotStore, diffSnapshots } = await import('../src/snapshot.js');
+    const { runAskCli } = await import('../src/ask-cli.js');
+    const dir = mkdtempSync(join(tmpdir(), 'gtfa-ask-full-'));
+    try {
+      const prevRegions = Array.from({ length: 15 }, (_, i) => ({ rank: i + 1, code: `R${i + 1}`, name: `Region ${i + 1}`, value: 100 - i * 3 }));
+      // Construct nextRegions so all 15 shift ranks with distinct deltas and tie-breaks on toRank.
+      const nextOrder = [
+        { code: 'R14', fromRank: 14 }, // toRank 1 -> |13|
+        { code: 'R12', fromRank: 12 }, // toRank 2 -> |10|
+        { code: 'R5', fromRank: 5 },   // toRank 3 -> |2|
+        { code: 'R13', fromRank: 13 }, // toRank 4 -> |9|
+        { code: 'R1', fromRank: 1 },   // toRank 5 -> |4|
+        { code: 'R15', fromRank: 15 }, // toRank 6 -> |9| (ties R13 delta=9, R13 wins tie-break toRank=4 < 6)
+        { code: 'R2', fromRank: 2 },   // toRank 7 -> |5|
+        { code: 'R3', fromRank: 3 },   // toRank 8 -> |5| (ties R2 delta=5, R2 wins toRank=7 < 8)
+        { code: 'R4', fromRank: 4 },   // toRank 9 -> |5|
+        { code: 'R6', fromRank: 6 },   // toRank 10 -> |4|
+        { code: 'R7', fromRank: 7 },   // toRank 11 -> |4|
+        { code: 'R8', fromRank: 8 },   // toRank 12 -> |4|
+        { code: 'R9', fromRank: 9 },   // toRank 13 -> |4|
+        { code: 'R10', fromRank: 10 }, // toRank 14 -> |4|
+        { code: 'R11', fromRank: 11 }, // toRank 15 -> |4|
+      ];
+      const nextRegions = nextOrder.map((r, i) => ({ rank: i + 1, code: r.code, name: `Region ${r.code}`, value: 100 - i * 3 }));
+      const baseSnap: TermSnapshot = {
+        schema: 'term-snapshot/1',
+        id: 'snap-prev',
+        term: 'widgets',
+        filter: { geo: 'US', time: 'now 7-d', category: 0, property: '' },
+        fetchedAt: new Date(Date.now() - 60_000).toISOString(),
+        status: 'ok',
+        interest: { points: [{ time: '2026-11-01T00:00:00Z', value: 40 }, { time: '2026-11-02T00:00:00Z', value: 50 }], latest: 50, peak: 50, settledLatest: 40 },
+        popular: [{ rank: 1, query: 'widgets app', value: 100 }],
+        rising: [{ rank: 1, query: 'widgets ai', value: 250, breakout: false }],
+        regions: prevRegions,
+      };
+      const nextSnap: TermSnapshot = { ...baseSnap, id: 'snap-next', fetchedAt: new Date().toISOString(), regions: nextRegions };
+      const diff = diffSnapshots(baseSnap, nextSnap)!;
+      expect(diff.regionMoves).toHaveLength(15);
+
+      const compact = askEnvelope(nextSnap, { cached: false, ageMin: 0, diff });
+      expect(compact.regions).toHaveLength(10);
+      expect(compact.regions[0]).toEqual({ geo: 'R14', name: 'Region R14', value: 100 });
+      expect((compact.diff as { regionMoves: Array<{ code: string; fromRank: number; toRank: number }> }).regionMoves).toEqual([
+        { code: 'R14', fromRank: 14, toRank: 1 },
+        { code: 'R12', fromRank: 12, toRank: 2 },
+        { code: 'R13', fromRank: 13, toRank: 4 },
+        { code: 'R15', fromRank: 15, toRank: 6 },
+        { code: 'R2', fromRank: 2, toRank: 7 },
+        { code: 'R3', fromRank: 3, toRank: 8 },
+        { code: 'R4', fromRank: 4, toRank: 9 },
+        { code: 'R1', fromRank: 1, toRank: 5 },
+        { code: 'R6', fromRank: 6, toRank: 10 },
+        { code: 'R7', fromRank: 7, toRank: 11 },
+      ]);
+      expect(compact.meta).toMatchObject({ regionsTotal: 15, regionMovesTotal: 15 });
+
+      const fullEnv = askEnvelope(nextSnap, { cached: false, ageMin: 0, diff, full: true });
+      expect(fullEnv.regions).toHaveLength(15);
+      expect((fullEnv.diff as { regionMoves: unknown[] }).regionMoves).toHaveLength(15);
+      expect(fullEnv.meta).not.toHaveProperty('regionsTotal');
+      expect(fullEnv.meta).not.toHaveProperty('regionMovesTotal');
+      expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(fullEnv).length);
+
+      // No truncation hints when <= 10 items.
+      const smallSnap = { ...nextSnap, regions: nextRegions.slice(0, 10) };
+      const smallDiff = { ...diff, regionMoves: diff.regionMoves.slice(0, 10) };
+      const smallEnv = askEnvelope(smallSnap, { cached: false, ageMin: 0, diff: smallDiff });
+      expect(smallEnv.regions).toHaveLength(10);
+      expect((smallEnv.diff as { regionMoves: unknown[] }).regionMoves).toHaveLength(10);
+      expect(smallEnv.meta).not.toHaveProperty('regionsTotal');
+      expect(smallEnv.meta).not.toHaveProperty('regionMovesTotal');
+
+      // CLI --full vs default with SnapshotStore.
+      const store = new SnapshotStore(dir);
+      await store.save(baseSnap);
+      await store.save(nextSnap);
+      const cliCompact = JSON.parse((await runAskCli(['widgets', '--json', '--refresh', 'never', '--store', dir])).stdout);
+      const cliFull = JSON.parse((await runAskCli(['widgets', '--json', '--full', '--refresh', 'never', '--store', dir])).stdout);
+      expect(cliCompact.regions).toHaveLength(10);
+      expect(cliCompact.diff.regionMoves).toHaveLength(10);
+      expect(cliCompact.meta).toMatchObject({ regionsTotal: 15, regionMovesTotal: 15 });
+      expect(cliFull.regions).toHaveLength(15);
+      expect(cliFull.diff.regionMoves).toHaveLength(15);
+      expect(cliFull.meta).not.toHaveProperty('regionsTotal');
+      expect(cliFull.meta).not.toHaveProperty('regionMovesTotal');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
