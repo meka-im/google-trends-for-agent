@@ -592,4 +592,64 @@ describe('own Actor updates and runtime metadata', () => {
     expect(outRes.result).toMatchObject({ ok: true, term: 'ChatGPT' });
     expect(outputAttempts).toBe(2);
   });
+
+  it('injects and rewrites live cache age suffix inside result.summary on local Actor cache hits', async () => {
+    const fetchedAt = new Date(Date.now() - 216 * 60_000).toISOString(); // 3.6h ago
+    const snapshotEnvelope = {
+      ok: true,
+      schemaVersion: 1,
+      status: 'ok',
+      term: 'gemini 4',
+      summary: 'gemini 4 ≈ 107.5k searches/day (US·7d, cached 10m ago), 0.67× stopwatch; rising',
+      filter: { geo: 'US', time: 'now 7-d', category: 0, property: 'web' },
+      series: {
+        points: [{ t: '2026-11-01T00:00:00Z', score: 20, traffic: 5000 }],
+        anchorPoints: [{ t: '2026-11-01T00:00:00Z', score: 80 }],
+      },
+      chart: { path: '/remote/chart.svg', svg: '<svg xmlns="http://www.w3.org/2000/svg"/>' },
+      chart7d: { path: '/remote/chart.svg', svg: '<svg xmlns="http://www.w3.org/2000/svg"/>' },
+      meta: { cached: false, ageMin: 0, fetchedAt },
+    };
+    const askFullEnvelope = {
+      ok: true,
+      schemaVersion: 1,
+      status: 'ok',
+      term: 'gemini 4',
+      summary: 'gemini 4: latest 50, peak 80; 1 popular, 1 rising; top rising "gemini 4 api"',
+      filter: { geo: 'US', time: 'now 7-d', category: 0, property: 'web' },
+      interest: {
+        points: [{ t: '2026-11-01T00:00:00Z', value: 50 }],
+        average: 50, latest: 50, settledLatest: 50, peak: 80, gapCount: 0,
+      },
+      tables: { popular: [], rising: [] },
+      regions: [],
+      diff: null,
+      meta: { cached: false, ageMin: 0, fetchedAt },
+    };
+    const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).includes('/runs?')) {
+        const name = JSON.parse(String(init!.body)).toolRequest.name;
+        return json({ data: { id: `run-${name}`, status: 'SUCCEEDED', defaultKeyValueStoreId: `store-${name}` } });
+      }
+      if (String(url).endsWith('/store-trends_snapshot/records/TOOL_RESPONSE')) {
+        return json({ protocol: 1, result: snapshotEnvelope, snapshots: [] });
+      }
+      if (String(url).endsWith('/store-trends_ask/records/TOOL_RESPONSE')) {
+        return json({ protocol: 1, result: askFullEnvelope, snapshots: [] });
+      }
+      throw new Error(`Unexpected request: ${String(url)}`);
+    });
+    const client = new OnDemandActorClient({ fetch: fetch as typeof globalThis.fetch, pollIntervalMs: 0 });
+    const settings = { snapshotDir: await directory(), chartDir: null, cache: true };
+
+    await callActorTool(client, { token: 'secret', actorId: 'actor', name: 'trends_snapshot', input: { term: 'gemini 4' }, settings });
+    const cachedSnap = await callActorTool(client, { token: 'secret', actorId: 'actor', name: 'trends_snapshot', input: { term: 'gemini 4' }, settings });
+    expect(cachedSnap.meta).toMatchObject({ cached: true });
+    expect(cachedSnap.summary).toBe('gemini 4 ≈ 107.5k searches/day (US·7d, cached 3.6h ago), 0.67× stopwatch; rising');
+
+    await callActorTool(client, { token: 'secret', actorId: 'actor', name: 'trends_ask', input: { term: 'gemini 4' }, settings });
+    const cachedAsk = await callActorTool(client, { token: 'secret', actorId: 'actor', name: 'trends_ask', input: { term: 'gemini 4' }, settings });
+    expect(cachedAsk.meta).toMatchObject({ cached: true });
+    expect(cachedAsk.summary).toBe('gemini 4: latest 50, peak 80; 1 popular, 1 rising; top rising "gemini 4 api", cached 3.6h ago');
+  });
 });

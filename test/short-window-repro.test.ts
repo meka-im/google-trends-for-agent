@@ -5,11 +5,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { queryTrends } from '../src/api.js';
 import { storedSnapshotSchema } from '../src/actor-request.js';
 import { pointsOf } from '../src/dashboard-volume.js';
-import { detectFreshSpike, detectGaps, SPARSE_SHORT_WINDOW_WARNING } from '../src/gaps.js';
+import { detectFreshSpike, detectGaps, markGaps, SPARSE_SHORT_WINDOW_WARNING } from '../src/gaps.js';
 import { SnapshotStore, snapshotTerm, type TermSnapshot } from '../src/snapshot.js';
 import { applySnapshotMultiTierCalibration } from '../src/snapshot-calibration.js';
-import { compareEnvelope, createTools } from '../src/tools.js';
-import { snapshotTrafficTerm, trafficSnapshotEnvelope, verdictFor } from '../src/trends-snapshot.js';
+import { askEnvelope, compareEnvelope, createTools } from '../src/tools.js';
+import { formatCacheAgeSuffix, snapshotTrafficTerm, trafficSnapshotEnvelope, VERDICT_RULE_VERSION, verdictFor } from '../src/trends-snapshot.js';
 import { validateTerms } from '../src/validate.js';
 import type { Transport } from '../src/transport.js';
 
@@ -167,7 +167,8 @@ describe('Fix 1: short-window hasData:false gaps & false spiking suppression', (
     expect(vFor.warnings).toContain(SPARSE_SHORT_WINDOW_WARNING);
     const tEnv = await trafficSnapshotEnvelope(tSnap, { cached: false, ageMin: 0, chartDir: null });
     expect(tEnv.verdict.label).not.toBe('spiking');
-    expect(tEnv.meta.warnings).toContain(SPARSE_SHORT_WINDOW_WARNING);
+    expect(tEnv.verdict.warnings).toContain(SPARSE_SHORT_WINDOW_WARNING);
+    expect(tEnv.meta.warnings ?? []).not.toContain(SPARSE_SHORT_WINDOW_WARNING);
 
     // Case B: 58 points with 48 hasData:false zero buckets + 9 nonzero settled + 1 partial
     const mixedValues = [...Array(48).fill(0), ...Array(7).fill(10), 100, 100, 0];
@@ -655,5 +656,247 @@ describe('Fix 5: graceful EPERM/EACCES/EROFS fallback in SnapshotStore.save()', 
     };
     await expect(store.save(snap)).rejects.toThrow(/EEXIST|ENOTDIR/);
     await expect(store.history('err-term')).rejects.toThrow(/ENOTDIR/);
+  });
+});
+
+describe('v67 verdict, gap launch, freshness, windowNote, and tables.note contracts', () => {
+  it('preserves pre-launch leading hasData:false zeros on non-hourly windows so launching terms classify as rising', async () => {
+    const start = Date.parse('2026-11-11T00:00:00.000Z');
+    // 14 points on now 7-d: 9 pre-launch leading zeros with hasData:false, 4 active points (with 1 interior gap after launch), 1 unsettled
+    const values = [0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 80, 100, 90];
+    const hasData = [false, false, false, false, false, false, false, false, false, true, false, true, true, true];
+    const points = values.map((value, i) => ({
+      time: new Date(start + i * 3_600_000).toISOString(),
+      value,
+      ...(hasData[i] === false ? { hasData: false } : {}),
+    }));
+    const anchorPoints = values.map((_, i) => ({
+      time: new Date(start + i * 3_600_000).toISOString(),
+      value: 80,
+    }));
+
+    // Non-hourly window keeps i < first (0..8) as real zeros and only marks i > first (index 10) as gap
+    expect(detectGaps(points, { time: 'now 7-d' })).toEqual([
+      false, false, false, false, false, false, false, false, false, false, true, false, false, false,
+    ]);
+    // Short hourly window, omitted filter, and all-zero still mark every hasData:false as gap
+    expect(detectGaps(points, { time: 'now 1-H' })).toEqual(hasData.map(h => h === false));
+    expect(detectGaps(points)).toEqual(hasData.map(h => h === false));
+    expect(detectGaps(points.slice(0, 5), { time: 'now 7-d' })).toEqual([true, true, true, true, true]);
+    expect(markGaps(points, { time: 'now 7-d' })[10]?.gap).toBe(true);
+    expect(markGaps(points, { time: 'now 7-d' })[0]?.gap).toBeUndefined();
+
+    const snap: TermSnapshot = {
+      schema: 'term-snapshot/1',
+      id: 'gemini-4-launch',
+      term: 'gemini 4',
+      filter: { geo: 'US', time: 'now 7-d', category: 0, property: '' },
+      fetchedAt: '2026-11-18T00:00:00.000Z',
+      status: 'ok',
+      interest: { points, latest: 90, peak: 100, settledLatest: 100 },
+      anchor: { term: 'sudoku', points: anchorPoints },
+      popular: [{ rank: 1, query: 'gemini 4 release', value: 100 }],
+      rising: [{ rank: 1, query: 'gemini 4 model', value: 5000, breakout: true }],
+      regions: [],
+    };
+    const env = await trafficSnapshotEnvelope(snap, { cached: false, ageMin: 0, chartDir: null });
+    expect(env.traffic.gapCount).toBe(1);
+    expect(env.verdict.label).toBe('rising');
+    expect(env.verdict.ruleVersion).toBe(VERDICT_RULE_VERSION);
+    expect(env.verdict.basis).toEqual({
+      source: 'calibrated_traffic',
+      settledPoints: 13,
+      gapPoints: 1,
+      gapRatio: 0.08,
+    });
+
+    const cmp7d = compareEnvelope(['gemini 4'], {
+      status: 'ok',
+      input: {},
+      data: {
+        interestOverTime: {
+          timeline: points.map(p => ({
+            time: p.time,
+            formattedTime: p.time,
+            values: [p.value],
+            formattedValues: [String(p.value)],
+            hasData: [p.hasData !== false],
+          })),
+          averages: null,
+        },
+      },
+      meta: { fetchedAt: '2026-11-18T00:00:00.000Z', upstreamRequests: 1, durationMs: 1, warnings: [] },
+    }, { geo: 'US', time: 'now 7-d' });
+    expect(cmp7d.series[0]!.points[0]).not.toHaveProperty('gap');
+    expect(cmp7d.series[0]!.points[10]).toMatchObject({ gap: true });
+  });
+
+  it('surfaces cache freshness in summary for formatCacheAgeSuffix, trafficSnapshotEnvelope, askEnvelope, and multi-tier calibration', async () => {
+    expect(formatCacheAgeSuffix(false, 216)).toBe('');
+    expect(formatCacheAgeSuffix(true, undefined)).toBe('');
+    expect(formatCacheAgeSuffix(true, Number.NaN)).toBe('');
+    expect(formatCacheAgeSuffix(true, 4.9)).toBe('');
+    expect(formatCacheAgeSuffix(true, 12.4)).toBe(', cached 12m ago');
+    expect(formatCacheAgeSuffix(true, 180)).toBe(', cached 3h ago');
+    expect(formatCacheAgeSuffix(true, 216)).toBe(', cached 3.6h ago');
+
+    const start = Date.parse('2026-11-11T00:00:00.000Z');
+    const points = Array.from({ length: 14 }, (_, i) => ({
+      time: new Date(start + i * 3_600_000).toISOString(),
+      value: i < 7 ? 10 : 60,
+    }));
+    const anchorPoints = Array.from({ length: 14 }, (_, i) => ({
+      time: new Date(start + i * 3_600_000).toISOString(),
+      value: 50,
+    }));
+    const snap: TermSnapshot = {
+      schema: 'term-snapshot/1',
+      id: 'cached-summary-id',
+      term: 'gemini 4',
+      filter: { geo: 'US', time: 'now 7-d', category: 0, property: '' },
+      fetchedAt: '2026-11-18T00:00:00.000Z',
+      status: 'ok',
+      interest: { points, latest: 60, peak: 60, settledLatest: 60 },
+      anchor: { term: 'sudoku', points: anchorPoints },
+      popular: [],
+      rising: [],
+      regions: [],
+    };
+    const env = await trafficSnapshotEnvelope(snap, { cached: true, ageMin: 216, chartDir: null });
+    expect(env.summary).toContain('(US·7d, cached 3.6h ago)');
+    expect(env.summary).toMatch(/; rising$/);
+
+    const calibrated = await applySnapshotMultiTierCalibration(snap, env, {
+      runCompare: async () => undefined,
+    });
+    expect(calibrated.summary).toContain('(US·7d, cached 3.6h ago)');
+    expect(calibrated.verdict.basis).toMatchObject({
+      source: 'calibrated_traffic',
+      calibrationStatus: 'ok',
+    });
+
+    const askFresh = askEnvelope(snap, { cached: true, ageMin: 4, diff: null });
+    expect(askFresh.summary).not.toContain(', cached');
+    const askAged = askEnvelope(snap, { cached: true, ageMin: 216, diff: null });
+    expect(askAged.summary).toContain(', cached 3.6h ago');
+  });
+
+  it('adds windowNote on short hourly windows and tables.note when related queries are present', async () => {
+    const start = Date.parse('2026-11-18T00:00:00.000Z');
+    const points = Array.from({ length: 14 }, (_, i) => ({
+      time: new Date(start + i * 60_000).toISOString(),
+      value: 40,
+    }));
+    const anchorPoints = Array.from({ length: 14 }, (_, i) => ({
+      time: new Date(start + i * 60_000).toISOString(),
+      value: 80,
+    }));
+    const snap1h: TermSnapshot = {
+      schema: 'term-snapshot/1',
+      id: 'window-note-1h',
+      term: 'Astra',
+      filter: { geo: 'US', time: 'now 1-H', category: 0, property: '' },
+      fetchedAt: '2026-11-18T01:00:00.000Z',
+      status: 'ok',
+      interest: { points, latest: 40, peak: 40, settledLatest: 40 },
+      anchor: { term: 'sudoku', points: anchorPoints },
+      popular: [{ rank: 1, query: 'astra app', value: 100 }],
+      rising: [],
+      regions: [],
+    };
+    const env1h = await trafficSnapshotEnvelope(snap1h, { cached: false, ageMin: 0, chartDir: null });
+    expect(env1h.windowNote).toBe(
+      'Minute-level short windows (now 1-H / now 4-H) frequently have sparse sampling gaps; prefer traffic7d (now 7-d) for reliable daily volume and trend baselines.',
+    );
+    expect(env1h.tables.note).toBe(
+      'Related queries use intra-group relative scores (estDaily is null); call trends_compare(..., calibrate: true) for sub-term daily search estimates.',
+    );
+    const calibrated1h = await applySnapshotMultiTierCalibration(snap1h, env1h, {
+      runCompare: async () => undefined,
+    });
+    expect(calibrated1h.windowNote).toBe(env1h.windowNote);
+
+    const snap7d: TermSnapshot = {
+      ...snap1h,
+      id: 'no-window-note-7d',
+      filter: { ...snap1h.filter, time: 'now 7-d' },
+      popular: [],
+      rising: [],
+    };
+    const env7d = await trafficSnapshotEnvelope(snap7d, { cached: false, ageMin: 0, chartDir: null });
+    expect(env7d).not.toHaveProperty('windowNote');
+    expect(env7d.tables).not.toHaveProperty('note');
+  });
+
+  it('forces flat with low confidence when gapRatio >= 0.5 and caps confidence at mid on calibrationUnavailable', async () => {
+    const start = Date.parse('2026-11-18T00:00:00.000Z');
+    // 10 settled points: 5 interior/trailing hasData:false gaps (gapRatio = 0.5) and 5 rising non-gap points
+    const values = [20, 20, 0, 0, 0, 0, 0, 60, 80, 90, 90];
+    const hasData = [true, true, false, false, false, false, false, true, true, true, true];
+    const points = values.map((value, i) => ({
+      time: new Date(start + i * 3_600_000).toISOString(),
+      value,
+      ...(hasData[i] === false ? { hasData: false } : {}),
+    }));
+    const snapGapHeavy: TermSnapshot = {
+      schema: 'term-snapshot/1',
+      id: 'gap-ratio-half',
+      term: 'gap-heavy',
+      filter: { geo: 'US', time: 'now 7-d', category: 0, property: '' },
+      fetchedAt: '2026-11-18T12:00:00.000Z',
+      status: 'ok',
+      interest: { points, latest: 90, peak: 90, settledLatest: 90 },
+      popular: [],
+      rising: [],
+      regions: [],
+    };
+    const vGap = verdictFor(snapGapHeavy, { average: 1000, settledLatest: 1000 });
+    expect(vGap.ruleVersion).toBe(VERDICT_RULE_VERSION);
+    expect(vGap.basis).toEqual({
+      source: 'calibrated_traffic',
+      settledPoints: 10,
+      gapPoints: 5,
+      gapRatio: 0.5,
+    });
+    expect(vGap.label).toBe('flat');
+    expect(vGap.confidence).toBe('low');
+    expect(vGap.reasons).toContain('More than half of settled buckets are sampling gaps; trend verdict suppressed');
+
+    // High confidence steady/rising curve (>=12 settled points) drops to 'mid' when calibrationUnavailable
+    const healthyPoints = Array.from({ length: 16 }, (_, i) => ({
+      time: new Date(start + i * 3_600_000).toISOString(),
+      value: i < 8 ? 20 : 60,
+    }));
+    const weakAnchor = Array.from({ length: 16 }, (_, i) => ({
+      time: new Date(start + i * 3_600_000).toISOString(),
+      value: i % 2 === 0 ? 2 : 0,
+    }));
+    const snapHighConf: TermSnapshot = {
+      schema: 'term-snapshot/1',
+      id: 'cal-unavail-cap',
+      term: 'cap-term',
+      filter: { geo: 'US', time: 'now 7-d', category: 0, property: '' },
+      fetchedAt: '2026-11-18T12:00:00.000Z',
+      status: 'ok',
+      interest: { points: healthyPoints, latest: 60, peak: 60, settledLatest: 60 },
+      anchor: { term: 'sudoku', points: weakAnchor },
+      popular: [],
+      rising: [],
+      regions: [],
+    };
+    const baseEnv = await trafficSnapshotEnvelope(snapHighConf, { cached: false, ageMin: 0, chartDir: null });
+    expect(baseEnv.verdict.confidence).toBe('high');
+    const unavail = await applySnapshotMultiTierCalibration(snapHighConf, baseEnv, {
+      runCompare: async () => undefined,
+    });
+    expect(unavail.verdict.confidence).toBe('mid');
+    expect(unavail.verdict.prioritize).toBe(false);
+    expect(unavail.verdict.basis).toEqual({
+      source: 'interest_score_only',
+      settledPoints: 15,
+      gapPoints: 0,
+      gapRatio: 0,
+      calibrationStatus: 'unavailable',
+    });
   });
 });

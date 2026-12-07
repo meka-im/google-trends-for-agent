@@ -68,7 +68,7 @@ CLI-only：`gtfa ask --validate --from` 的 JSON 结果会为每行加入 `input
 | --- | --- | --- | --- | --- |
 | `term` | string（1–100，trim） | 是 | — | 要查的词 |
 | `geo` | string | 否 | `US` | 国家 / 地区（如 `US-CA`） |
-| `time` | 上表枚举 | 否 | `now 7-d` | Explore 时间窗 |
+| `time` | 上表枚举 | 否 | `now 7-d` | Explore 时间窗（`now 1-H` / `now 4-H` 等分钟级短窗口常存在稀疏采样空洞，建议优先用 `now 7-d` 获取稳定趋势基线） |
 | `fresh` | boolean | 否 | `false` | `false`：复用 &lt;360 分钟的快照；`true`：强制现拉 |
 | `validate` | boolean | 否 | `false` | `true`：附加裁决；锚点按地区与窗口自动，见[地区基准](baselines.md) |
 | `points` | boolean | 否 | `false` | `true`：返回完整 `interest.points`；默认省略以控制 Agent 上下文 |
@@ -200,6 +200,7 @@ CLI-only：`gtfa ask --validate --from` 的 JSON 结果会为每行加入 `input
 | 字段 | 含义 |
 | --- | --- |
 | `status` | `ok` · `no_data` · `partial` · `blocked` · `error`（`no_data` / `partial` 仍可 `ok: true`） |
+| `summary` | 单行摘要；命中本地缓存且 `meta.ageMin >= 5` 时在末尾附加 `, cached <N>m ago` 或 `, cached <N>h ago` |
 | `interest.points[]` | 可选；默认省略。`points: true` / `--points` 时返回相对兴趣 0–100；低样本缺口点额外带 `gap: true`，原始 `value` 仍为 `0` |
 | `interest.gapCount` | 被识别为缺口的点数；没有缺口时为 `0` |
 | `interest.average` / `latest` / `settledLatest` / `peak` | 均排除 `gap: true` 的点；`settledLatest` 还会去掉未 settle 的尾点 |
@@ -217,7 +218,7 @@ CLI-only：`gtfa ask --validate --from` 的 JSON 结果会为每行加入 `input
 | `meta.regionsTotal` / `regionMovesTotal` | 可选；仅当默认 `full: false` 发生截断时出现，分别记录 `regions` 与 `diff.regionMoves` 截断前的原始条数 |
 | `meta.warnings` | 上游 `partial` 响应会保留其 warnings；另有低样本缺口（`interest.gapCount > 0`）排除说明 |
 
-**低样本缺口（gap）规则：** Google 在低样本曲线（尤其 `now` / 1 天与短小时窗）偶尔会把点标记为 `hasData: false` 或在中间返回 `0`。任何 `hasData === false` 的点都会无条件标记为 `gap: true`；此外当整条曲线**超过 50% 的点非零**，且某个 `0` 点位于**第一个非零点与最后一个非零点之间**时，该点也标记为 `gap: true`；其余开头/结尾连续为 `0` 的区间保留为零，不标 gap。缺口点的原始 `value` 保持 `0`，但会从 `average`、`latest` / `settledLatest`、`peak` 以及裁决（verdict）计算中排除，并计入 `interest.gapCount`；`gapCount > 0` 时 `meta.warnings` 会提示。顶层 `filter.property` 在快照属性为空字符串时统一输出 `"web"`（MCP 与 CLI 相同）。另外在 `now 1-H` / `now 4-H` 等短小时窗中，若 settled 序列或基线超过 50% 为零桶（或尾点落回 0 且基线稀疏），会抑制误报的 `spiking` 裁决并附加警告；命中缓存且 `anchor`/`dailySearches`/`tolerance` 未变时，`trends_ask(validate: true)` 直接复用已保存的 `validation` 标定结果以保证同 `snapshotId` 下的可复现性。
+**低样本缺口（gap）规则：** Google 在低样本曲线（尤其 `now` / 1 天与短小时窗）偶尔会把点标记为 `hasData: false` 或在中间返回 `0`。当省略 `filter`、处于分钟级短小时窗（`now *-H`）或整条曲线全为零时，任何 `hasData === false` 的点都会标记为 `gap: true`；在非小时窗（`now 1-d`、`now 7-d`、`today *`、`all`）且曲线存在非零点时，仅将**首个非零点之后**（`i > first`）的 `hasData === false` 标为 `gap: true`，保留上线前导零为真实零值以免新起量词被误判为 `flat`。此外当整条曲线**超过 50% 的点非零**，且某个 `0` 点位于**第一个非零点与最后一个非零点之间**时，该点也标记为 `gap: true`；其余结尾连续为 `0` 的区间保留为零，不标 gap。缺口点的原始 `value` 保持 `0`，但会从 `average`、`latest` / `settledLatest`、`peak` 以及裁决（verdict）计算中排除，并计入 `interest.gapCount`；`gapCount > 0` 时 `meta.warnings` 会提示。顶层 `filter.property` 在快照属性为空字符串时统一输出 `"web"`（MCP 与 CLI 相同）。另外在 `now 1-H` / `now 4-H` 等短小时窗中，若 settled 序列或基线超过 50% 为零桶（或尾点落回 0 且基线稀疏），会抑制误报的 `spiking` 裁决并附加警告；命中缓存且 `anchor`/`dailySearches`/`tolerance` 未变时，`trends_ask(validate: true)` 直接复用已保存的 `validation` 标定结果以保证同 `snapshotId` 下的可复现性。
 
 在 `now 1-d` 窗口中，曲线尾部的点可能为 0 或偏低，这是 Google 回填尚未完成。应使用已 settle 的值和窗口平均值，不要把末尾单独一个 0 当成真实下跌。`settledLatest` 在 `now *` 窗口会先去掉 1 个尾点，再排除 gap；若连续多个尾零，仍可能剩在结果里。非 `now`、按日间隔的序列去掉 2 个尾点，其余序列去掉 1 个。平均值排除 gap，但包含尚未 settle 的尾点。该规则同时适用于兴趣值和标定后的流量；计算方式没有改动。
 
@@ -249,7 +250,7 @@ ratio       = round2(mean(non-gap term scores) / anchorLevel)
 | --- | --- | --- | --- | --- |
 | `term` | string（1–100，trim） | 是 | — | 要估算的词 |
 | `geo` | string | 否 | `US` | 国家 / 地区（如 `US-CA`） |
-| `time` | 上表枚举 | 否 | `now 7-d` | Explore 时间窗；与 `trends_ask` 相同 |
+| `time` | 上表枚举 | 否 | `now 7-d` | Explore 时间窗；与 `trends_ask` 相同（`now 1-H` / `now 4-H` 分钟级短窗口常存在稀疏采样空洞，信封会附带 `windowNote`，建议优先参考 `now 7-d` / `traffic7d`） |
 | `anchor` | string（1–100，trim） | 否 | 自动 | 共享尺度锚点词。省略时按地区自动选择并允许二轮多档位重试，见[地区基准](baselines.md)；显式指定会锁定锚点并同时用于主窗口和额外 7d 窗口。内建 MEKA 标定覆盖 US、CA、GB、DE、FR、JP 和 Worldwide 的 Web/category 0 |
 | `fresh` | boolean | 否 | `false` | `false`：复用 &lt;360 分钟的同类快照；`true`：强制现拉 |
 | `svg` | boolean | 否 | `false` | `true`：内联 `chart.svg` / `chart7d.svg` 文本（需直接读取内联 SVG 时使用，替代读取 `chart.path` 文件）；默认 `svg: ""`，`path` 仍会写入 |
@@ -340,13 +341,22 @@ ratio       = round2(mean(non-gap term scores) / anchorLevel)
     "rising": [
       { "rank": 1, "query": "astra ai", "value": 250, "formattedValue": "+250%", "breakout": false, "estDaily": null },
       { "rank": 2, "query": "astra new", "value": 5000, "formattedValue": "Breakout", "breakout": true, "estDaily": null }
-    ]
+    ],
+    "note": "Related queries use intra-group relative scores (estDaily is null); call trends_compare(..., calibrate: true) for sub-term daily search estimates."
   },
   "verdict": {
     "label": "rising",
     "confidence": "mid",
     "reasons": ["Breakout related queries"],
-    "prioritize": true
+    "prioritize": true,
+    "ruleVersion": 2,
+    "basis": {
+      "source": "calibrated_traffic",
+      "settledPoints": 2,
+      "gapPoints": 0,
+      "gapRatio": 0,
+      "calibrationStatus": "ok"
+    }
   },
   "meta": {
     "cached": false,
@@ -363,7 +373,8 @@ ratio       = round2(mean(non-gap term scores) / anchorLevel)
 | 字段 | 含义 |
 | --- | --- |
 | `status` | `ok` · `no_data` · `partial` · `blocked` · `error`（`no_data` / `partial` 仍可 `ok: true`） |
-| `summary` | 单行摘要；无标定时写明 `no calibrated traffic` |
+| `summary` | 单行摘要；无标定时写明 `no calibrated traffic`；命中缓存且 `meta.ageMin >= 5` 时会在地区·窗口标签内嵌入 `, cached <N>m ago` 或 `, cached <N>h ago`（例如 `(US·7d, cached 3.6h ago)`） |
+| `windowNote` | 可选；仅当主窗口为 `now 1-H` / `now 4-H` 时返回，提示分钟级短窗口常见稀疏采样空洞并建议优先使用 `traffic7d`（`now 7-d`） |
 | `anchor` | 主窗口使用的锚点：`term` / `dailySearches` / `tolerance` / `level`（锚点窗口均值，已排除 gap；保留 2 位小数，稀疏时例如 `0.18` 而不是 `0`）/ `ratio`（term 均值 ÷ 锚点均值，2 位小数；锚点可靠性门失败或 `calibration.status: "unavailable"`（`reasonCode` 为 `"samples"` 或 `"anchor"`）时为 `null`）/ `source: "baseline"` / `note` |
 | `anchor7d` | 7d 窗口使用的锚点，形状与 `anchor` 相同；主窗口已经是 `now 7-d` 时复用主快照；普通 7d 错误导致没有快照，或因主窗口 `BLOCKED` / `RATE_LIMITED` 而跳过时，只返回基线信息（`level` / `ratio` 为 `null`）。调用方取消或整体 deadline 不进入该兜底 |
 | `traffic` | `unit: "searches/day"`；`average` / `latest` / `settledLatest` / `peak` 排除 gap；`low` / `high` 由 `average × (1±tolerance)` 取整；`gapCount`。无标定、锚点可靠性门失败、`calibration.status: "unavailable"`（`reasonCode` 为 `"samples"` 或 `"anchor"`）或低样本 `no_data` 时数值字段为 `null` |
@@ -372,13 +383,17 @@ ratio       = round2(mean(non-gap term scores) / anchorLevel)
 | `chart.path` | 写入 `.gtfa/charts/<snapshotId>-<tz-slug>-<sha1-8>.svg` 的路径（时区 slug 如 `utc-bdfd4d8d`、`asia-shanghai-b485a3cf`；短 SHA-1 后缀基于规范化 IANA 名称并避免不同时区碰撞）；`null` 表示文件写入被禁用/失败 |
 | `chart7d` | 正常返回时固定存在的 7d 曲线字段，形状为 `{ svg, path, reason? }`；主窗口不是 `now 7-d` 时，在主尝试结束后只要不是 `BLOCKED` / `RATE_LIMITED` 就尝试拉取。当 `path` 为 `null`（如 7d 不可用、请求失败、禁用写图或写图失败）时附带 `reason` 说明原因，并在 `meta.warnings` 说明；调用方取消/整体 deadline 不承诺返回该字段 |
 | `traffic7d` | 正常返回时固定存在的 7d 流量块，字段与 `traffic` 完全相同；主窗口已是 `now 7-d` 时直接复用主结果；其他窗口成功拉取时用 `anchor7d` 的基线（美国默认 MEKA `sudoku` 88,000 次/日，±50%；其他地区见[地区基准](baselines.md)）和同一 gap 排除规则标定；普通 7d 错误或跳过时数值字段为 `null`、`gapCount: 0`。调用方取消/整体 deadline 不进入该兜底 |
-| `calibration` | 多档位 MEKA 校准详情：`status`、`reasonCode`、`catalogVersion`、`settledOnly`、`anchor`、`rounds`（每一轮使用的锚点列表；超量程自动二轮换锚时长度为 2）、`series` 及可选 `retryError`。默认省略 `calibration.series[*].points`（及 `range.points`），保留 `keyword`、`anchor`、`traffic`、`period`、`range`（`low`、`high`、`anchors`）、`reason` 等汇总；传 `points: true` 时保留完整数组。若二轮重试成功，顶层 `anchor` / `traffic` 同步升级为更精确的档位结果；若 `status: "unavailable"` 且 `reasonCode` 为 `"samples"`（settled 目标样本不足）或 `"anchor"`（锚点稀疏/过弱或超出量程导致校准不可靠），顶层 `traffic` 与 `series.points[*].traffic` 统一置为 `null`、`anchor.ratio` 置为 `null`、`verdict.prioritize` 置为 `false`（主窗口为 `now 7-d` 时同步置空 `anchor7d` / `traffic7d`，非 `now 7-d` 时保留），重算 `summary` 并附带对应 `meta.warnings` |
+| `calibration` | 多档位 MEKA 校准详情：`status`、`reasonCode`、`catalogVersion`、`settledOnly`、`anchor`、`rounds`（每一轮使用的锚点列表；超量程自动二轮换锚时长度为 2）、`series` 及可选 `retryError`。默认省略 `calibration.series[*].points`（及 `range.points`），保留 `keyword`、`anchor`、`traffic`、`period`、`range`（`low`、`high`、`anchors`）、`reason` 等汇总；传 `points: true` 时保留完整数组。若二轮重试成功，顶层 `anchor` / `traffic` 同步升级为更精确的档位结果；若 `status: "unavailable"` 且 `reasonCode` 为 `"samples"`（settled 目标样本不足）或 `"anchor"`（锚点稀疏/过弱或超出量程导致校准不可靠），顶层 `traffic` 与 `series.points[*].traffic` 统一置为 `null`、`anchor.ratio` 置为 `null`、`verdict.prioritize` 置为 `false`、`verdict.confidence` 上限压低为 `"mid"`（已为 `"low"` 则保持），并将 `verdict.basis` 置为 `source: "interest_score_only"` / `calibrationStatus: "unavailable"`（主窗口为 `now 7-d` 时同步置空 `anchor7d` / `traffic7d`，非 `now 7-d` 时保留），重算 `summary` 并附带对应 `meta.warnings` |
 | `tables.popular[].estDaily` | 兼容字段，**始终为 `null`**。Popular 的 `value` 是组内相对 0–100 分值（不与主词共享标定锚点尺度），不能据此推导每日搜索量；如需子词日均搜索量估算，请调用 `trends_compare(..., calibrate: true)` |
 | `tables.rising[].estDaily` | 兼容字段，**始终为 `null`**。Rising 是组内相对增幅，与主词兴趣不共享可用于绝对量换算的标尺；如需子词日均搜索量估算，请调用 `trends_compare(..., calibrate: true)` |
+| `tables.note` | 可选；当 `tables.popular` 或 `tables.rising` 非空时出现，说明相关查询为组内相对分值（`estDaily` 为 `null`），提示改用 `trends_compare(..., calibrate: true)` 获取子词日均搜索量估算 |
 | `tables.rising[]` | `value` 是 Google Trends 原始百分比增幅数值（例如 `250` = `+250%`，`>= 5000` 如 `282150` 在 `formattedValue` 中显示为 `"Breakout"`，`breakout: true`），**不是** searches/day 搜索量 |
-| `verdict.label` | `spiking` · `rising` · `steady` · `flat` · `no_data` · `blocked` |
+| `verdict.label` | `spiking` · `rising` · `steady` · `flat` · `no_data` · `blocked`（当 `verdict.basis.gapRatio >= 0.5` 时强制压制为 `flat`、`confidence: "low"`） |
+| `verdict.ruleVersion` | 裁决规则版本号，当前为 `2` |
+| `verdict.basis` | `{ source: "calibrated_traffic" \| "interest_score_only", settledPoints, gapPoints, gapRatio, calibrationStatus?: "ok" \| "unavailable" }`，自证裁决依据的数据来源、settled 桶与采样缺口比例 |
 | `verdict.prioritize` | `traffic.settledLatest >= 300`；无标定时为 `false` |
-| `meta` | `cached` / `ageMin` / `fetchedAt` / `snapshotId` / `exploreUrl` / 可选 `warnings`（上游 partial、7d 不可用、gap 排除等） |
+| `verdict.warnings` | 可选；短小时窗稀疏警告等裁决级提示只保留在 `verdict.warnings` 中，不再重复写入 `meta.warnings` |
+| `meta` | `cached` / `ageMin` / `fetchedAt` / `snapshotId` / `exploreUrl` / 可选 `warnings`（上游 partial、7d 不可用、gap 排除、校准不可用等，不再重复 `verdict.warnings`） |
 
 **换算公式**（所有流量取整）：
 

@@ -5,7 +5,7 @@ import { queryTrends, type TrendsResponse } from './api.js';
 import { isAbortError } from './transport.js';
 import { renderTrafficChart, type TrafficChartPoint } from './chart.js';
 import { filterInput, resolveFilter, settledPoints, type TrendsFilter } from './filter.js';
-import { detectFreshSpike, isSparseShortWindow, settledNonGapPoints, SPARSE_SHORT_WINDOW_WARNING } from './gaps.js';
+import { detectFreshSpike, isSparseShortWindow, markGaps, SPARSE_SHORT_WINDOW_WARNING } from './gaps.js';
 import { gateLowSample, isLowSample, LOW_SAMPLE_WARNING, normalizeKeyword, SnapshotStore, type TermSnapshot } from './snapshot.js';
 import { anchorDailySearches, baselineScopeMismatch, defaultAnchorFor, findAnchor, type Baselines } from './traffic.js';
 import { calibrateTraffic, nullTraffic, round2, toCalibrationPoint } from './calibration.js';
@@ -186,25 +186,61 @@ function calibrate(snap: TermSnapshot, opts: TrafficEnvelopeOptions) {
   };
 }
 
-export function verdictFor(snap: TermSnapshot, traffic: { settledLatest: number | null }): {
+export const VERDICT_RULE_VERSION = 2;
+export const SHORT_HOURLY_WINDOW_NOTE = 'Minute-level short windows (now 1-H / now 4-H) frequently have sparse sampling gaps; prefer traffic7d (now 7-d) for reliable daily volume and trend baselines.';
+export const RELATED_TABLES_NOTE = 'Related queries use intra-group relative scores (estDaily is null); call trends_compare(..., calibrate: true) for sub-term daily search estimates.';
+
+export interface VerdictBasis {
+  source: 'calibrated_traffic' | 'interest_score_only';
+  settledPoints: number;
+  gapPoints: number;
+  gapRatio: number;
+  calibrationStatus?: 'ok' | 'unavailable';
+}
+
+/** Format a compact cache freshness suffix when cached and at least 5 minutes old. */
+export function formatCacheAgeSuffix(cached?: boolean, ageMin?: number): string {
+  if (!cached || typeof ageMin !== 'number' || !Number.isFinite(ageMin) || ageMin < 5) return '';
+  if (ageMin < 60) return `, cached ${Math.round(ageMin)}m ago`;
+  return `, cached ${(Math.round((ageMin / 60) * 10) / 10).toFixed(1).replace(/\.0$/, '')}h ago`;
+}
+
+export function verdictFor(snap: TermSnapshot, traffic: { average?: number | null; settledLatest: number | null }): {
   label: 'blocked' | 'no_data' | 'rising' | 'spiking' | 'steady' | 'flat';
   confidence: 'low' | 'mid' | 'high';
   reasons: string[];
   prioritize: boolean;
+  ruleVersion: number;
+  basis: VerdictBasis;
   warnings?: string[];
 } {
-  const values = settledNonGapPoints(snap.interest.points, snap.filter).map(p => p.value);
+  const settledAll = settledPoints(markGaps(snap.interest.points, snap.filter), snap.filter);
+  const settledCount = settledAll.length;
+  const gapPoints = settledAll.filter(p => p.gap).length;
+  const gapRatio = settledCount ? round2(gapPoints / settledCount) : 0;
+  const basis: VerdictBasis = {
+    source: typeof traffic.average === 'number' ? 'calibrated_traffic' : 'interest_score_only',
+    settledPoints: settledCount,
+    gapPoints,
+    gapRatio,
+  };
+  const values = settledAll.filter(p => !p.gap).map(p => p.value);
   const reasons: string[] = [];
-  if (snap.status === 'blocked') { reasons.push(snap.error?.code ?? 'BLOCKED'); return { label: 'blocked' as const, confidence: 'low' as const, reasons, prioritize: false }; }
-  if (snap.status === 'error' || snap.status === 'no_data' || isLowSample(snap) || !values.some(v => v > 0)) { reasons.push(snap.error?.message ?? (isLowSample(snap) ? LOW_SAMPLE_WARNING : 'No settled search interest')); return { label: 'no_data' as const, confidence: 'low' as const, reasons, prioritize: false }; }
+  if (snap.status === 'blocked') { reasons.push(snap.error?.code ?? 'BLOCKED'); return { label: 'blocked' as const, confidence: 'low' as const, reasons, prioritize: false, ruleVersion: VERDICT_RULE_VERSION, basis }; }
+  if (snap.status === 'error' || snap.status === 'no_data' || isLowSample(snap) || !values.some(v => v > 0)) { reasons.push(snap.error?.message ?? (isLowSample(snap) ? LOW_SAMPLE_WARNING : 'No settled search interest')); return { label: 'no_data' as const, confidence: 'low' as const, reasons, prioritize: false, ruleVersion: VERDICT_RULE_VERSION, basis }; }
   const sparseShortWindow = isSparseShortWindow(snap.interest.points, values, snap.filter);
   const shortHourly = /^now \d+-H$/.test(snap.filter.time);
   const zeroFraction = values.length ? values.filter(v => v === 0).length / values.length : 0;
   const trailingZero = values.length > 0 && (values.at(-1) === 0 || traffic.settledLatest === 0);
-  const spike = sparseShortWindow ? undefined : detectFreshSpike(values, snap.filter);
+  const spike = sparseShortWindow || gapRatio >= 0.5 ? undefined : detectFreshSpike(values, snap.filter);
   let label: 'rising' | 'spiking' | 'steady' | 'flat' = 'flat';
-  if (spike) { label = 'spiking'; reasons.push(`Fresh spike: last points avg ${spike.recent.toFixed(0)} vs earlier avg ${spike.baseline.toFixed(1)} (${spike.ratio.toFixed(1)}×)`); }
-  else {
+  if (gapRatio >= 0.5) {
+    label = 'flat';
+    reasons.push('More than half of settled buckets are sampling gaps; trend verdict suppressed');
+  } else if (spike) {
+    label = 'spiking';
+    reasons.push(`Fresh spike: last points avg ${spike.recent.toFixed(0)} vs earlier avg ${spike.baseline.toFixed(1)} (${spike.ratio.toFixed(1)}×)`);
+  } else {
     const split = Math.ceil(values.length / 2), early = mean(values.slice(0, split)), tail = mean(values.slice(split));
     if (snap.rising.some(r => r.breakout)) { label = 'rising'; reasons.push('Breakout related queries'); }
     else if (values.length >= 2 && tail >= 1.5 * early) { label = 'rising'; reasons.push('Settled tail mean >= 1.5 × earlier mean'); }
@@ -216,13 +252,15 @@ export function verdictFor(snap: TermSnapshot, traffic: { settledLatest: number 
     else reasons.push('Insufficient sustained rise or decline');
   }
   const baseConfidence: 'low' | 'mid' | 'high' = label === 'spiking' ? 'mid' : values.length >= 12 ? 'high' : values.length >= 4 ? 'mid' : 'low';
-  const confidence: 'low' | 'mid' | 'high' = trailingZero || sparseShortWindow || (shortHourly && zeroFraction >= 0.3) ? 'low' : baseConfidence;
+  const confidence: 'low' | 'mid' | 'high' = gapRatio >= 0.5 || trailingZero || sparseShortWindow || (shortHourly && zeroFraction >= 0.3) ? 'low' : baseConfidence;
   const warnings = sparseShortWindow || (trailingZero && shortHourly) ? [SPARSE_SHORT_WINDOW_WARNING] : undefined;
   return {
     label,
     confidence,
     reasons,
     prioritize: typeof traffic.settledLatest === 'number' && traffic.settledLatest >= 300,
+    ruleVersion: VERDICT_RULE_VERSION,
+    basis,
     ...(warnings ? { warnings } : {}),
   };
 }
@@ -235,12 +273,14 @@ export function formatSnapshotSummary(
   anchorRatio: number | null,
   anchorTerm: string,
   verdictLabel: string,
+  freshness?: { cached?: boolean; ageMin?: number },
 ) {
   const ok = ['ok', 'no_data', 'partial'].includes(status);
   if (!ok) return `${term}: ${status}`;
   const dailyLabel = trafficAverage === null ? 'no calibrated traffic' : `≈ ${compact(trafficAverage)} searches/day`;
   const ratioLabel = anchorRatio === null ? '' : `, ${anchorRatio}× ${anchorTerm}`;
-  return `${term} ${dailyLabel} (${filter.geo}·${shortTime(filter.time)})${ratioLabel}; ${verdictLabel}`;
+  const ageLabel = formatCacheAgeSuffix(freshness?.cached, freshness?.ageMin);
+  return `${term} ${dailyLabel} (${filter.geo}·${shortTime(filter.time)}${ageLabel})${ratioLabel}; ${verdictLabel}`;
 }
 
 /** Convert the shared-scale comparison into an agent-facing traffic envelope and write the SVG copies. */
@@ -285,9 +325,9 @@ export async function trafficSnapshotEnvelope(snap: TermSnapshot, opts: TrafficE
       const formatted = r.formattedValue ?? (r.breakout ? 'Breakout' : `+${r.value}%`);
       return { rank: r.rank, query: r.query, value: r.value, formattedValue: formatted, breakout: r.breakout, estDaily: null };
     }),
+    ...(snap.popular.length > 0 || snap.rising.length > 0 ? { note: RELATED_TABLES_NOTE } : {}),
   };
   const verdict = verdictFor(blockError ? { ...snap, status: 'blocked', error: blockError } : snap, traffic);
-  if (verdict.warnings?.length) warnings.push(...verdict.warnings);
   let chartWarning = false;
   const writeChart = async (svg: string, id: string): Promise<{ path: string | null; reason?: string }> => {
     if (opts.chartDir === null) return { path: null, reason: 'chart output disabled (chartDir=null)' };
@@ -327,10 +367,11 @@ export async function trafficSnapshotEnvelope(snap: TermSnapshot, opts: TrafficE
     : { svg: '', path: null, reason: weekChartWrite.reason ?? '7-day window unavailable' };
   const traffic7d = week ? week.traffic : nullTraffic();
   const ok = ['ok', 'no_data', 'partial'].includes(status);
-  const summary = formatSnapshotSummary(snap.term, status, filter, primary.trafficAverage, primary.anchor.ratio, anchorTerm, verdict.label);
+  const summary = formatSnapshotSummary(snap.term, status, filter, primary.trafficAverage, primary.anchor.ratio, anchorTerm, verdict.label, { cached: opts.cached, ageMin: opts.ageMin });
   return {
     ok, schemaVersion: 1 as const, status, term: snap.term, summary,
     filter: { geo: filter.geo, time: filter.time, category: filter.category, property: filter.property || 'web' },
+    ...(/^now \d+-H$/.test(filter.time) ? { windowNote: SHORT_HOURLY_WINDOW_NOTE } : {}),
     anchor: primary.anchor, anchor7d, traffic,
     series: {
       points: primary.termMarked.map((p, i) => ({ t: p.time, score: p.value, traffic: primary.seriesTraffic[i], ...(p.gap ? { gap: true } : {}) })),

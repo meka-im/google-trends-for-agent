@@ -84,8 +84,8 @@ export function nullTraffic(gapCount = 0): TrafficEstimate {
  * nonzero. Sparse/near-zero anchors produce null ratio/traffic plus a warning.
  */
 export function calibrateTraffic(termPoints: readonly CalibrationPoint[], anchorPoints: readonly CalibrationPoint[], opts: CalibrationOptions): CalibrationResult {
-  const termMarked = markGaps(termPoints);
-  const anchorMarked = markGaps(anchorPoints);
+  const termMarked = markGaps(termPoints, opts.filter);
+  const anchorMarked = markGaps(anchorPoints, opts.filter);
   const anchorKept = anchorMarked.filter(p => !p.gap);
   const kept = termMarked.filter(p => !p.gap);
   const anchorLevel = anchorKept.length ? mean(anchorKept.map(p => p.value)) : 0;

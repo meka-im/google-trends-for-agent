@@ -1162,4 +1162,44 @@ describe('trends_snapshot schema and CLI', () => {
     const help = await runSnapshotCli(['--help']);
     expect(JSON.parse(help.stdout).help).toContain('--points');
   });
+
+  it('exposes verdict.ruleVersion, verdict.basis, tables.note, and schema caveats via MCP', async () => {
+    const storeDir = temp(), chartDir = temp();
+    const snap = fixture(), week = weekFixture(), now = new Date().toISOString();
+    snap.fetchedAt = now; week.fetchedAt = now;
+    await new SnapshotStore(storeDir).save(snap);
+    await new SnapshotStore(storeDir).save(week);
+    const client = await connect({ snapshotDir: storeDir, chartDir });
+    const { tools } = await client.listTools();
+    const snapshotDesc = tools.find(t => t.name === 'trends_snapshot')!.description!;
+    const askDesc = tools.find(t => t.name === 'trends_ask')!.description!;
+    expect(snapshotDesc).toContain('windowNote');
+    expect(snapshotDesc).toContain('ruleVersion');
+    expect(snapshotDesc).toContain('tables.note');
+    expect(snapshotDesc).toContain('now 1-H / now 4-H');
+    expect(askDesc).toContain('now 1-H / now 4-H');
+    expect(askDesc).toContain('cached');
+
+    const res = await client.callTool({ name: 'trends_snapshot', arguments: { term: 'Astra', time: 'now 1-d' } });
+    const body = res.structuredContent as Record<string, any>;
+    expect(body.verdict.ruleVersion).toBe(2);
+    expect(body.verdict.basis).toEqual({
+      source: 'calibrated_traffic',
+      settledPoints: 5,
+      gapPoints: 1,
+      gapRatio: 0.2,
+    });
+    expect(body.tables.note).toContain('trends_compare(..., calibrate: true)');
+
+    const res7d = await client.callTool({ name: 'trends_snapshot', arguments: { term: 'Astra', time: 'now 7-d' } });
+    const body7d = res7d.structuredContent as Record<string, any>;
+    expect(body7d.verdict.ruleVersion).toBe(2);
+    expect(body7d.verdict.basis).toEqual({
+      source: 'calibrated_traffic',
+      settledPoints: 6,
+      gapPoints: 1,
+      gapRatio: 0.17,
+      calibrationStatus: 'ok',
+    });
+  });
 });

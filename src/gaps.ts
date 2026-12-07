@@ -12,13 +12,21 @@ export interface GapSummary<T extends { time: string; value: number }> {
 }
 
 /** Google sometimes emits isolated zero points between healthy values on low-sample
- * curves, or explicit `hasData: false` buckets on short hourly windows. Mark any point
- * with `hasData === false` as a gap unconditionally, and treat interior zeros between
- * the first and last nonzero point as gaps when >50% of all points are nonzero. */
-export function detectGaps(points: readonly { value: number; hasData?: boolean }[]): boolean[] {
-  const flags = points.map(p => p.hasData === false);
-  if (!points.length || points.filter(p => p.value !== 0).length * 2 <= points.length) return flags;
+ * curves, or explicit `hasData: false` buckets. Mark every `hasData === false` point
+ * as a gap when `filter` is omitted, on short hourly windows (`now *-H`), or when the
+ * series is all zero (`first === -1`); on non-hourly windows (`now 1-d`, `now 7-d`,
+ * `today *`, `all`) keep pre-launch leading zeros (`i < first`) as real zeroes and
+ * only mark interior/trailing `hasData === false` (`i > first`). Also treat interior
+ * zeros between the first and last nonzero point as gaps when >50% of all points are nonzero. */
+export function detectGaps(
+  points: readonly { value: number; hasData?: boolean }[],
+  filter?: Pick<TrendsFilter, 'time'>,
+): boolean[] {
+  const shortHourly = Boolean(filter && /^now \d+-H$/.test(filter.time));
   const first = points.findIndex(p => p.value !== 0);
+  const markAllHasDataFalse = !filter || shortHourly || first === -1;
+  const flags = points.map((p, i) => p.hasData === false && (markAllHasDataFalse || i > first));
+  if (!points.length || points.filter(p => p.value !== 0).length * 2 <= points.length) return flags;
   const last = points.length - 1 - [...points].reverse().findIndex(p => p.value !== 0);
   for (let i = first + 1; i < last; i++) {
     if (points[i].value === 0) flags[i] = true;
@@ -27,14 +35,17 @@ export function detectGaps(points: readonly { value: number; hasData?: boolean }
 }
 
 /** Copy points and add `gap: true` to detected gaps; raw values are left untouched. */
-export function markGaps<T extends { time: string; value: number; hasData?: boolean }>(points: readonly T[]): (T & GapPoint)[] {
-  const flags = detectGaps(points);
+export function markGaps<T extends { time: string; value: number; hasData?: boolean }>(
+  points: readonly T[],
+  filter?: Pick<TrendsFilter, 'time'>,
+): (T & GapPoint)[] {
+  const flags = detectGaps(points, filter);
   return points.map((point, i) => flags[i] ? { ...point, gap: true } : { ...point });
 }
 
 /** Settled points with gap points removed (used by verdict calculations). */
 export function settledNonGapPoints<T extends { time: string; value: number; hasData?: boolean }>(points: readonly T[], filter: TrendsFilter): (T & GapPoint)[] {
-  return settledPoints(markGaps(points), filter).filter(point => !point.gap);
+  return settledPoints(markGaps(points, filter), filter).filter(point => !point.gap);
 }
 
 const avg = (xs: number[]) => xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length * 10) / 10 : null;
@@ -78,7 +89,7 @@ export function detectFreshSpike(
 
 /** Envelope-facing interest statistics. Gap points are excluded from every aggregate. */
 export function summarizeInterest<T extends { time: string; value: number; hasData?: boolean }>(points: readonly T[], filter: TrendsFilter): GapSummary<T> {
-  const marked = markGaps(points);
+  const marked = markGaps(points, filter);
   const kept = marked.filter(point => !point.gap);
   const settled = settledPoints(marked, filter).filter(point => !point.gap);
   return {
