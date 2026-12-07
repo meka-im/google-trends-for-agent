@@ -252,8 +252,26 @@ export async function applySnapshotMultiTierCalibration(
       ? { ...env.anchor, ratio: null, note: unavailableNote }
       : env.anchor;
     const nextVerdict = calibrationUnavailable
-      ? { ...env.verdict, prioritize: false }
-      : env.verdict;
+      ? {
+          ...env.verdict,
+          prioritize: false,
+          confidence: env.verdict.confidence === 'high' ? 'mid' as const : env.verdict.confidence,
+          basis: {
+            ...env.verdict.basis,
+            source: 'interest_score_only' as const,
+            calibrationStatus: 'unavailable' as const,
+          },
+        }
+      : calibration.status === 'ok'
+        ? {
+            ...env.verdict,
+            basis: {
+              ...env.verdict.basis,
+              source: 'calibrated_traffic' as const,
+              calibrationStatus: 'ok' as const,
+            },
+          }
+        : env.verdict;
     const effectiveStatus = elevatedError ? elevatedError.status : env.status;
     const nextSummary = calibrationUnavailable
       ? formatSnapshotSummary(
@@ -264,6 +282,7 @@ export async function applySnapshotMultiTierCalibration(
           nextAnchor.ratio,
           nextAnchor.term,
           nextVerdict.label,
+          { cached: env.meta.cached, ageMin: env.meta.ageMin },
         )
       : env.summary;
     const nextSeries = calibrationUnavailable && Array.isArray(env.series?.points)
@@ -276,13 +295,13 @@ export async function applySnapshotMultiTierCalibration(
     return projectSnapshotPoints({
       ...env,
       ...elevatedError,
+      ...(nextVerdict !== env.verdict ? { verdict: nextVerdict } : {}),
       ...(calibrationUnavailable ? {
         summary: nextSummary,
         anchor: nextAnchor,
         traffic: nextTraffic,
         ...(filter.time === 'now 7-d' ? { anchor7d: nextAnchor, traffic7d: nextTraffic } : {}),
         series: nextSeries,
-        verdict: nextVerdict,
         meta: nextMeta,
       } : {}),
       calibration: {
@@ -298,8 +317,8 @@ export async function applySnapshotMultiTierCalibration(
   const upgradedTraffic = estimate.traffic;
   const anchorPts = rounds.length > 1 ? (secondBatch.get(normalizeTerm(estimate.anchor.term)) ?? []) : [];
   const rescuedWithRound2 = rounds.length > 1 && hasRound2Settled;
-  const termMarked = rescuedWithRound2 ? markGaps(second) : [];
-  const anchorMarked = rescuedWithRound2 ? markGaps(anchorPts) : [];
+  const termMarked = rescuedWithRound2 ? markGaps(second, volFilter) : [];
+  const anchorMarked = rescuedWithRound2 ? markGaps(anchorPts, volFilter) : [];
   const settledTerm = rescuedWithRound2 ? settledPoints(termMarked, volFilter) : [];
   const settledAnchorByTime = rescuedWithRound2
     ? new Map(settledPoints(anchorMarked, volFilter).map(p => [Date.parse(p.time), p]))
@@ -334,9 +353,17 @@ export async function applySnapshotMultiTierCalibration(
   };
 
   const upgradedStatus = rescuedWithRound2 && env.status === 'no_data' ? 'ok' as const : env.status;
-  const upgradedVerdict = rescuedWithRound2
+  const baseVerdict = rescuedWithRound2
     ? verdictFor({ ...snap, status: upgradedStatus, interest: { ...snap.interest, points: second } }, upgradedTraffic)
     : env.verdict;
+  const upgradedVerdict = {
+    ...baseVerdict,
+    basis: {
+      ...baseVerdict.basis,
+      source: 'calibrated_traffic' as const,
+      calibrationStatus: 'ok' as const,
+    },
+  };
   const upgradedSeries = rescuedWithRound2
     ? {
         points: termMarked.map((p, i) => ({
@@ -356,6 +383,7 @@ export async function applySnapshotMultiTierCalibration(
     upgradedAnchor.ratio,
     upgradedAnchor.term,
     upgradedVerdict.label,
+    { cached: env.meta.cached, ageMin: env.meta.ageMin },
   );
 
   let upgradedChart = env.chart;
@@ -406,10 +434,8 @@ export async function applySnapshotMultiTierCalibration(
     ? new Set([LOW_SAMPLE_WARNING, ANCHOR_WEAK_WARNING])
     : new Set<string>();
   const rawWarnings = Array.isArray(env.meta.warnings) ? env.meta.warnings : [];
-  const verdictWarnings = rescuedWithRound2 && Array.isArray(upgradedVerdict.warnings) ? upgradedVerdict.warnings : [];
   const filteredWarnings = [...new Set([
     ...rawWarnings.filter(w => !staleWarnings.has(w)),
-    ...verdictWarnings,
     ...(writeFailed ? [CHART_WRITE_WARNING] : []),
   ])];
   const { warnings: _ignoredWarnings, ...metaRest } = env.meta;

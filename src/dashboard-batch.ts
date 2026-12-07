@@ -25,7 +25,7 @@ function projectToDisplayCurve(
 ): BatchReading {
   const avg = estimate.traffic.average;
   if (avg === null || !displayPoints.length) return estimate;
-  const marked = markGaps(displayPoints);
+  const marked = markGaps(displayPoints, filter);
   const settledAll = settledPoints(marked, filter);
   const settledDisplay = settledAll.filter(p => !p.gap);
   // Skip projection if the initial display curve was crushed near zero by a giant peer

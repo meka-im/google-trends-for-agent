@@ -10,6 +10,7 @@ import { BASELINE_CATALOG_REVISION } from './baseline-catalog.js';
 import { currentMekaBaselineVersion } from './dsh-baselines.js';
 import { projectAskEnvelope, type GtfaTool, type ToolLiveSettings } from './tools.js';
 import { projectSnapshotPoints } from './snapshot-calibration.js';
+import { formatCacheAgeSuffix } from './trends-snapshot.js';
 import { parseActorRuntime } from './actor-runtime.js';
 import { VERSION } from './version.js';
 import { describeActorRuntimeDrift } from './version-check.js';
@@ -294,6 +295,20 @@ function hasPrimaryTimeline(name: GtfaTool['name'], envelope: Record<string, unk
   return true;
 }
 
+function injectCachedSummaryFreshness(name: GtfaTool['name'], envelope: Record<string, unknown>, ageMin: number): Record<string, unknown> {
+  if (typeof envelope.summary !== 'string' || !['ok', 'no_data', 'partial'].includes(String(envelope.status))) {
+    return envelope;
+  }
+  const stripped = envelope.summary.replace(/, cached \d+(?:\.\d+)?[mh] ago/g, '');
+  const suffix = formatCacheAgeSuffix(true, ageMin);
+  if (!suffix) return stripped === envelope.summary ? envelope : { ...envelope, summary: stripped };
+  if (name === 'trends_snapshot') {
+    const injected = stripped.replace(/\(([^()]*·[^()]*)\)(?=(?:, [^;]+)?; [a-z_]+$)/, `($1${suffix})`);
+    return { ...envelope, summary: injected !== stripped ? injected : `${stripped}${suffix}` };
+  }
+  return { ...envelope, summary: `${stripped}${suffix}` };
+}
+
 function remapCachedLabels(name: GtfaTool['name'], envelope: Record<string, unknown>, input: Record<string, unknown>): Record<string, unknown> {
   if ((name === 'trends_ask' || name === 'trends_snapshot') && typeof input.term === 'string') {
     return { ...envelope, term: input.term };
@@ -364,7 +379,9 @@ export async function callActorTool(client: OnDemandActorClient, options: {
       const age = Date.now() - Date.parse(String(meta.fetchedAt));
       if (age >= 0 && age < 360 * 60_000 && reusableEnvelope(envelope) && hasRequestedDetail(envelope)) {
         options.progress?.('cache');
-        result = remapCachedLabels(name, { ...envelope, meta: { ...meta, cached: true, ageMin: Math.round(age / 6000) / 10 } }, input);
+        const ageMin = Math.round(age / 6000) / 10;
+        const withFreshness = injectCachedSummaryFreshness(name, { ...envelope, meta: { ...meta, cached: true, ageMin } }, ageMin);
+        result = remapCachedLabels(name, withFreshness, input);
       }
     } catch { /* A missing or damaged local cache is fetched again. */ }
   }

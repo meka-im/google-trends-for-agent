@@ -74,7 +74,7 @@ function estimateAgainst(
   filter: TrendsFilter,
 ) {
   // Both means use the same settled timestamps. A gap in either curve excludes that pair.
-  const anchorByTime = new Map(settledPoints(markGaps(anchorPoints), filter).map(point => [Date.parse(point.time), point]));
+  const anchorByTime = new Map(settledPoints(markGaps(anchorPoints, filter), filter).map(point => [Date.parse(point.time), point]));
   const pairs = points.flatMap(term => {
     const reference = anchorByTime.get(Date.parse(term.time));
     return reference && reference.value > 0 && !term.gap && !reference.gap ? [{ term, reference }] : [];
@@ -124,7 +124,7 @@ export function estimateVolume(
   references: { anchor: Anchor; points: CalibrationPoint[] }[], filter: TrendsFilter,
   missingReference: VolumeReason = 'anchor',
 ): VolumeSeries {
-  const allMarked = markGaps(termPoints);
+  const allMarked = markGaps(termPoints, filter);
   const settled = settledPoints(allMarked, filter);
   const period = settled.length ? { from: settled[0]!.time, to: settled.at(-1)!.time } : undefined;
   const unavailable = { keyword, traffic: nullTraffic(), points: [], period };
