@@ -400,6 +400,171 @@ describe('Fix 3: eliminate split-brain on calibration.reasonCode === "samples"',
     expect(result.calibration.status).toBe('unavailable');
     expect(result.calibration.series[0]!.traffic.average).toBeNull();
   });
+
+  it('unifies calibration.reasonCode === "anchor" on now 4-H without clobbering 7d fields, and nulls 7d fields on now 7-d', async () => {
+    const start = Date.parse('2026-11-18T00:00:00.000Z');
+    // Target has strong signal, but round-1 anchor has low mean (< 3) and peak (< 10)
+    // so calibrateTraffic still computes a bogus scaled estimate while estimateVolume returns reason: 'anchor'.
+    const points = Array.from({ length: 16 }, (_, i) => ({
+      time: new Date(start + i * 60_000).toISOString(),
+      value: i === 14 ? 100 : 20,
+    }));
+    const weakAnchorPoints = Array.from({ length: 16 }, (_, i) => ({
+      time: new Date(start + i * 60_000).toISOString(),
+      value: i % 2 === 0 ? 2 : 0,
+    }));
+    const weekSnap: TermSnapshot = {
+      schema: 'term-snapshot/1',
+      id: 'healthy-week-7d',
+      term: 'noisy-anchor-term',
+      filter: { geo: 'US', time: 'now 7-d', category: 0, property: '' },
+      fetchedAt: '2026-11-18T01:00:00.000Z',
+      status: 'ok',
+      interest: {
+        points: Array.from({ length: 16 }, (_, i) => ({
+          time: new Date(start + i * 3_600_000).toISOString(),
+          value: 40,
+        })),
+        latest: 40,
+        peak: 40,
+        settledLatest: 40,
+      },
+      anchor: {
+        term: 'sudoku',
+        points: Array.from({ length: 16 }, (_, i) => ({
+          time: new Date(start + i * 3_600_000).toISOString(),
+          value: 80,
+        })),
+      },
+      popular: [{ rank: 1, query: 'noisy top', value: 100 }],
+      rising: [],
+      regions: [],
+    };
+    const snap4h: TermSnapshot = {
+      schema: 'term-snapshot/1',
+      id: 'weak-anchor-4h',
+      term: 'noisy-anchor-term',
+      filter: { geo: 'US', time: 'now 4-H', category: 0, property: '' },
+      fetchedAt: '2026-11-18T01:00:00.000Z',
+      status: 'ok',
+      interest: { points, latest: 20, peak: 100, settledLatest: 20 },
+      anchor: { term: 'sudoku', points: weakAnchorPoints },
+      popular: [{ rank: 1, query: 'noisy top', value: 100 }],
+      rising: [],
+      regions: [],
+    };
+    const base4h = await trafficSnapshotEnvelope(snap4h, { cached: false, ageMin: 0, chartDir: null, week: weekSnap });
+    // Before multi-tier calibration gate, round-1 single-anchor produced an inflated peak.
+    expect(base4h.traffic.peak).not.toBeNull();
+    const res4h = await applySnapshotMultiTierCalibration(snap4h, base4h, {
+      points: true,
+      runCompare: async () => undefined,
+    });
+    const expectedNote = 'Anchor calibration unreliable for this window (sparse/weak or out-of-range anchor); traffic omitted';
+    expect(res4h.calibration.status).toBe('unavailable');
+    expect(res4h.calibration.reasonCode).toBe('anchor');
+    expect(res4h.traffic).toEqual({
+      unit: 'searches/day',
+      average: null,
+      latest: null,
+      settledLatest: null,
+      peak: null,
+      low: null,
+      high: null,
+      gapCount: base4h.traffic.gapCount,
+    });
+    expect(res4h.anchor.ratio).toBeNull();
+    expect(res4h.anchor.note).toBe(expectedNote);
+    expect(res4h.verdict.prioritize).toBe(false);
+    expect(res4h.summary).toContain('no calibrated traffic');
+    expect(res4h.meta.warnings).toContain(expectedNote);
+    expect((res4h.series as { points: Array<{ traffic: number | null }> }).points.every(p => p.traffic === null)).toBe(true);
+    // 7d fields stay untouched when primary window !== 'now 7-d'
+    expect(res4h.traffic7d).toEqual(base4h.traffic7d);
+    expect(res4h.anchor7d).toEqual(base4h.anchor7d);
+
+    // When primary window IS 'now 7-d', anchor7d and traffic7d are also nulled
+    const snap7d: TermSnapshot = { ...snap4h, id: 'weak-anchor-7d', filter: { ...snap4h.filter, time: 'now 7-d' } };
+    const base7d = await trafficSnapshotEnvelope(snap7d, { cached: false, ageMin: 0, chartDir: null });
+    const res7d = await applySnapshotMultiTierCalibration(snap7d, base7d, {
+      runCompare: async () => undefined,
+    });
+    expect(res7d.calibration.status).toBe('unavailable');
+    expect(res7d.calibration.reasonCode).toBe('anchor');
+    expect(res7d.traffic7d).toEqual(res7d.traffic);
+    expect(res7d.anchor7d.ratio).toBeNull();
+    expect(res7d.anchor7d.note).toBe(expectedNote);
+  });
+});
+
+describe('Fix 2 (DSH retest): reconcile verdict with trailing zero and sparse short windows', () => {
+  const snapshotPoints = (values: number[]) => {
+    const start = Date.parse('2026-11-18T00:00:00.000Z');
+    return values.map((value, i) => ({
+      time: new Date(start + i * 60_000).toISOString(),
+      value,
+    }));
+  };
+
+  it('suppresses steady -> flat, caps confidence at low, and attaches warning on short hourly trailingZero', () => {
+    const values = [20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 30, 30, 0, 10]; // last point (10) is unsettled
+    const snap4h: TermSnapshot = {
+      schema: 'term-snapshot/1',
+      id: 'trailing-zero-4h',
+      term: 'trailing-zero',
+      filter: { geo: 'US', time: 'now 4-H', category: 0, property: '' },
+      fetchedAt: '2026-11-18T01:00:00.000Z',
+      status: 'ok',
+      interest: { points: snapshotPoints(values), latest: 10, peak: 30, settledLatest: 0 },
+      popular: [{ rank: 1, query: 'tz top', value: 100 }],
+      rising: [],
+      regions: [],
+    };
+    const v4h = verdictFor(snap4h, { settledLatest: 0 });
+    expect(v4h.label).toBe('flat');
+    expect(v4h.confidence).toBe('low');
+    expect(v4h.reasons).toContain('Latest settled bucket is 0; steady verdict suppressed');
+    expect(v4h.warnings).toContain(SPARSE_SHORT_WINDOW_WARNING);
+
+    // Non-hourly window still suppresses steady and caps confidence at low without short-window warning
+    const snap7d: TermSnapshot = { ...snap4h, id: 'trailing-zero-7d', filter: { ...snap4h.filter, time: 'now 7-d' } };
+    const v7d = verdictFor(snap7d, { settledLatest: 0 });
+    expect(v7d.label).toBe('flat');
+    expect(v7d.confidence).toBe('low');
+    expect(v7d.reasons).toContain('Latest settled bucket is 0; steady verdict suppressed');
+    expect(v7d.warnings).toBeUndefined();
+  });
+
+  it('caps confidence at low when short hourly zeroFraction >= 0.3 even with nonzero latest, while keeping normal steady high', () => {
+    // 4 zeros out of 13 settled points (30.8% zeros), nonzero tail
+    const sparseishValues = [0, 0, 0, 0, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20];
+    const snap1h: TermSnapshot = {
+      schema: 'term-snapshot/1',
+      id: 'zero-frac-1h',
+      term: 'zero-frac',
+      filter: { geo: 'US', time: 'now 1-H', category: 0, property: '' },
+      fetchedAt: '2026-11-18T01:00:00.000Z',
+      status: 'ok',
+      interest: { points: snapshotPoints(sparseishValues), latest: 20, peak: 20, settledLatest: 20 },
+      popular: [{ rank: 1, query: 'zf top', value: 100 }],
+      rising: [],
+      regions: [],
+    };
+    const v1h = verdictFor(snap1h, { settledLatest: 500 });
+    expect(v1h.confidence).toBe('low');
+
+    // Healthy steady curve on now 7-d still stays steady with high confidence
+    const healthyValues = Array.from({ length: 16 }, () => 25);
+    const snapHealthy7d: TermSnapshot = {
+      ...snap1h,
+      id: 'healthy-7d',
+      filter: { ...snap1h.filter, time: 'now 7-d' },
+      interest: { points: snapshotPoints(healthyValues), latest: 25, peak: 25, settledLatest: 25 },
+    };
+    const vHealthy = verdictFor(snapHealthy7d, { settledLatest: 500 });
+    expect(vHealthy.label).toBe('steady');
+    expect(vHealthy.confidence).toBe('high');
+  });
 });
 
 describe('Fix 4: explicit chart7d.reason when chart7d.path === null', () => {

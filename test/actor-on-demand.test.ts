@@ -483,4 +483,83 @@ describe('own Actor updates and runtime metadata', () => {
     expect(expanded.meta).not.toHaveProperty('regionsTotal');
     expect(expanded.meta).not.toHaveProperty('regionMovesTotal');
   });
+
+  it('retries transient HTTP 502/503/504 up to 2 times in request() and check(), cancelling failed bodies and respecting AbortSignal', async () => {
+    const cancelledBodies: number[] = [];
+    const transientResponse = (status: number) => new Response(
+      new ReadableStream({ cancel() { cancelledBodies.push(status); } }),
+      { status },
+    );
+
+    // Succeeds on 3rd attempt (502 -> 503 -> 200) in request() via call()
+    let pollAttempts = 0;
+    const fetchRecover = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes('/runs?')) return json({ data: { id: 'run-retry', status: 'RUNNING' } });
+      if (String(url).endsWith('/actor-runs/run-retry')) {
+        pollAttempts++;
+        if (pollAttempts === 1) return transientResponse(502);
+        if (pollAttempts === 2) return transientResponse(503);
+        return json({ data: { id: 'run-retry', status: 'SUCCEEDED', defaultKeyValueStoreId: 'store-retry' } });
+      }
+      if (String(url).endsWith('/records/TOOL_RESPONSE')) return json({ protocol: 1, result: envelope(), snapshots: [] });
+      throw new Error('Unexpected request');
+    });
+    const client = new OnDemandActorClient({
+      fetch: fetchRecover as typeof globalThis.fetch,
+      pollIntervalMs: 0,
+      retryDelaysMs: [0, 0],
+    });
+    const ok = await client.call('secret', 'actor', input);
+    expect(ok.result).toMatchObject({ ok: true, term: 'ChatGPT' });
+    expect(pollAttempts).toBe(3);
+    expect(cancelledBodies).toEqual([502, 503]);
+
+    // Exhausts 3 attempts on persistent 504
+    let exhaustCalls = 0;
+    const fetchExhaust = vi.fn(async () => {
+      exhaustCalls++;
+      return transientResponse(504);
+    });
+    await expect(new OnDemandActorClient({
+      fetch: fetchExhaust as typeof globalThis.fetch,
+      retryDelaysMs: [0, 0],
+    }).check('secret', 'actor')).rejects.toMatchObject({ code: 'NETWORK_ERROR', message: 'Apify API returned HTTP 504.' });
+    expect(exhaustCalls).toBe(3);
+
+    // check() recovers after transient 503 -> 504 -> 200
+    let checkAttempts = 0;
+    const fetchCheckRecover = vi.fn(async () => {
+      checkAttempts++;
+      if (checkAttempts === 1) return transientResponse(503);
+      if (checkAttempts === 2) return transientResponse(504);
+      return json({ data: { taggedBuilds: { latest: { buildId: 'build' } } } });
+    });
+    await new OnDemandActorClient({
+      fetch: fetchCheckRecover as typeof globalThis.fetch,
+      retryDelaysMs: [0, 0],
+    }).check('secret', 'actor');
+    expect(checkAttempts).toBe(3);
+
+    // 401/403/404 stay non-retriable INVALID_INPUT
+    for (const status of [401, 403, 404]) {
+      const fetchAuth = vi.fn(async () => json({ error: 'nope' }, status));
+      await expect(new OnDemandActorClient({
+        fetch: fetchAuth as typeof globalThis.fetch,
+        retryDelaysMs: [0, 0],
+      }).check('secret', 'actor')).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+      expect(fetchAuth).toHaveBeenCalledTimes(1);
+    }
+
+    // Respects AbortSignal during retry backoff delay
+    const controller = new AbortController();
+    const fetchAbort = vi.fn(async () => {
+      queueMicrotask(() => controller.abort());
+      return transientResponse(503);
+    });
+    await expect(new OnDemandActorClient({
+      fetch: fetchAbort as typeof globalThis.fetch,
+      retryDelaysMs: [5_000, 5_000],
+    }).check('secret', 'actor', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchAbort).toHaveBeenCalledTimes(1);
+  });
 });

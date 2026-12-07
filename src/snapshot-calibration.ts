@@ -115,6 +115,7 @@ async function resolveChartTimeZone(explicit: string | undefined, chart: { svg: 
 }
 
 const SAMPLES_UNAVAILABLE_NOTE = 'Insufficient settled target samples for reliable calibration; traffic omitted';
+const ANCHOR_UNAVAILABLE_NOTE = 'Anchor calibration unreliable for this window (sparse/weak or out-of-range anchor); traffic omitted';
 
 function withSnapshotHasData(
   pts: CalibrationPoint[],
@@ -237,21 +238,24 @@ export async function applySnapshotMultiTierCalibration(
             error: followStopError,
           }
         : undefined;
-    const samplesUnavailable = !rescuedByMultiTier &&
+    const calibrationUnavailable = !rescuedByMultiTier &&
       !estimate.anchor &&
       !estimate.range &&
       calibration.status === 'unavailable' &&
-      calibration.reasonCode === 'samples' &&
+      (calibration.reasonCode === 'samples' || calibration.reasonCode === 'anchor') &&
       !cachedUsableCalibration;
-    const nextTraffic = samplesUnavailable ? nullTraffic(env.traffic.gapCount) : env.traffic;
-    const nextAnchor = samplesUnavailable
-      ? { ...env.anchor, ratio: null, note: SAMPLES_UNAVAILABLE_NOTE }
+    const unavailableNote = calibration.reasonCode === 'anchor'
+      ? ANCHOR_UNAVAILABLE_NOTE
+      : SAMPLES_UNAVAILABLE_NOTE;
+    const nextTraffic = calibrationUnavailable ? nullTraffic(env.traffic.gapCount) : env.traffic;
+    const nextAnchor = calibrationUnavailable
+      ? { ...env.anchor, ratio: null, note: unavailableNote }
       : env.anchor;
-    const nextVerdict = samplesUnavailable
+    const nextVerdict = calibrationUnavailable
       ? { ...env.verdict, prioritize: false }
       : env.verdict;
     const effectiveStatus = elevatedError ? elevatedError.status : env.status;
-    const nextSummary = samplesUnavailable
+    const nextSummary = calibrationUnavailable
       ? formatSnapshotSummary(
           snap.term,
           effectiveStatus,
@@ -262,17 +266,17 @@ export async function applySnapshotMultiTierCalibration(
           nextVerdict.label,
         )
       : env.summary;
-    const nextSeries = samplesUnavailable && Array.isArray(env.series?.points)
+    const nextSeries = calibrationUnavailable && Array.isArray(env.series?.points)
       ? { ...env.series, points: env.series.points.map(p => ({ ...p, traffic: null })) }
       : env.series;
     const rawWarnings = Array.isArray(env.meta.warnings) ? env.meta.warnings : [];
-    const nextMeta = samplesUnavailable
-      ? { ...env.meta, warnings: [...new Set([...rawWarnings, SAMPLES_UNAVAILABLE_NOTE])] }
+    const nextMeta = calibrationUnavailable
+      ? { ...env.meta, warnings: [...new Set([...rawWarnings, unavailableNote])] }
       : env.meta;
     return projectSnapshotPoints({
       ...env,
       ...elevatedError,
-      ...(samplesUnavailable ? {
+      ...(calibrationUnavailable ? {
         summary: nextSummary,
         anchor: nextAnchor,
         traffic: nextTraffic,
@@ -402,8 +406,10 @@ export async function applySnapshotMultiTierCalibration(
     ? new Set([LOW_SAMPLE_WARNING, ANCHOR_WEAK_WARNING])
     : new Set<string>();
   const rawWarnings = Array.isArray(env.meta.warnings) ? env.meta.warnings : [];
+  const verdictWarnings = rescuedWithRound2 && Array.isArray(upgradedVerdict.warnings) ? upgradedVerdict.warnings : [];
   const filteredWarnings = [...new Set([
     ...rawWarnings.filter(w => !staleWarnings.has(w)),
+    ...verdictWarnings,
     ...(writeFailed ? [CHART_WRITE_WARNING] : []),
   ])];
   const { warnings: _ignoredWarnings, ...metaRest } = env.meta;

@@ -198,6 +198,9 @@ export function verdictFor(snap: TermSnapshot, traffic: { settledLatest: number 
   if (snap.status === 'blocked') { reasons.push(snap.error?.code ?? 'BLOCKED'); return { label: 'blocked' as const, confidence: 'low' as const, reasons, prioritize: false }; }
   if (snap.status === 'error' || snap.status === 'no_data' || isLowSample(snap) || !values.some(v => v > 0)) { reasons.push(snap.error?.message ?? (isLowSample(snap) ? LOW_SAMPLE_WARNING : 'No settled search interest')); return { label: 'no_data' as const, confidence: 'low' as const, reasons, prioritize: false }; }
   const sparseShortWindow = isSparseShortWindow(snap.interest.points, values, snap.filter);
+  const shortHourly = /^now \d+-H$/.test(snap.filter.time);
+  const zeroFraction = values.length ? values.filter(v => v === 0).length / values.length : 0;
+  const trailingZero = values.length > 0 && (values.at(-1) === 0 || traffic.settledLatest === 0);
   const spike = sparseShortWindow ? undefined : detectFreshSpike(values, snap.filter);
   let label: 'rising' | 'spiking' | 'steady' | 'flat' = 'flat';
   if (spike) { label = 'spiking'; reasons.push(`Fresh spike: last points avg ${spike.recent.toFixed(0)} vs earlier avg ${spike.baseline.toFixed(1)} (${spike.ratio.toFixed(1)}×)`); }
@@ -206,16 +209,21 @@ export function verdictFor(snap: TermSnapshot, traffic: { settledLatest: number 
     if (snap.rising.some(r => r.breakout)) { label = 'rising'; reasons.push('Breakout related queries'); }
     else if (values.length >= 2 && tail >= 1.5 * early) { label = 'rising'; reasons.push('Settled tail mean >= 1.5 × earlier mean'); }
     else if (early > 0 && tail <= .67 * early) { label = 'flat'; reasons.push('Settled tail mean <= 0.67 × earlier mean'); }
-    else if (Math.max(...values) >= 10 && tail >= early) { label = 'steady'; reasons.push('Settled peak >= 10 with no decline'); }
+    else if (Math.max(...values) >= 10 && tail >= early) {
+      if (trailingZero) { label = 'flat'; reasons.push('Latest settled bucket is 0; steady verdict suppressed'); }
+      else { label = 'steady'; reasons.push('Settled peak >= 10 with no decline'); }
+    }
     else reasons.push('Insufficient sustained rise or decline');
   }
-  const confidence: 'low' | 'mid' | 'high' = label === 'spiking' ? 'mid' : values.length >= 12 ? 'high' : values.length >= 4 ? 'mid' : 'low';
+  const baseConfidence: 'low' | 'mid' | 'high' = label === 'spiking' ? 'mid' : values.length >= 12 ? 'high' : values.length >= 4 ? 'mid' : 'low';
+  const confidence: 'low' | 'mid' | 'high' = trailingZero || sparseShortWindow || (shortHourly && zeroFraction >= 0.3) ? 'low' : baseConfidence;
+  const warnings = sparseShortWindow || (trailingZero && shortHourly) ? [SPARSE_SHORT_WINDOW_WARNING] : undefined;
   return {
     label,
     confidence,
     reasons,
     prioritize: typeof traffic.settledLatest === 'number' && traffic.settledLatest >= 300,
-    ...(sparseShortWindow ? { warnings: [SPARSE_SHORT_WINDOW_WARNING] } : {}),
+    ...(warnings ? { warnings } : {}),
   };
 }
 

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -292,6 +292,72 @@ describe('createVersionStatusMonitor', () => {
     const forActorA = await monitor.status({ egress: 'actor-own', apifyActor: 'actor-A' });
     expect(forActorA.observedActor?.version).toBe('0.2.24');
     expect(forActorA.actorUpdateAvailable).toBe(true);
+  });
+
+  it('refreshes stale .version-status.json inside 24h TTL when pluginVersion > cached latestRelease and hides older cached releases', async () => {
+    const dir = makeTempDir();
+    const nowMs = Date.parse('2026-12-07T12:00:00.000Z');
+    writeFileSync(join(dir, '.version-status.json'), JSON.stringify({
+      schemaVersion: 1,
+      checkedAt: '2026-12-07T11:55:00.000Z',
+      latestRelease: {
+        version: '0.2.63',
+        tagName: 'v0.2.63',
+        url: 'https://github.com/meka-im/google-trends-for-agent/releases/tag/v0.2.63',
+        publishedAt: '2026-12-01T10:00:00.000Z',
+        highlights: ['Old release note'],
+      },
+      observedActors: {},
+      clearedActors: {},
+    }));
+
+    const fetchMock = vi.fn(async () => Response.json({
+      tag_name: 'v0.2.65',
+      html_url: 'https://github.com/meka-im/google-trends-for-agent/releases/tag/v0.2.65',
+      published_at: '2026-12-07T10:00:00.000Z',
+      body: '- Current release 0.2.65',
+    }));
+
+    const monitor = createVersionStatusMonitor({
+      getSnapshotDir: () => dir,
+      fetch: fetchMock as unknown as typeof fetch,
+      now: () => new Date(nowMs),
+      pluginVersion: '0.2.65',
+      baselineCatalogRevision: '2026-11-19',
+    });
+
+    const refreshed = await monitor.status({ egress: 'actor-public' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(refreshed.latestRelease?.version).toBe('0.2.65');
+    expect(refreshed.pluginUpdateAvailable).toBe(false);
+
+    // Offline / rate-limited when cached latestRelease is older than installed pluginVersion: hide stale release as null
+    const dirOffline = makeTempDir();
+    writeFileSync(join(dirOffline, '.version-status.json'), JSON.stringify({
+      schemaVersion: 1,
+      checkedAt: '2026-12-07T11:55:00.000Z',
+      latestRelease: {
+        version: '0.2.63',
+        tagName: 'v0.2.63',
+        url: 'https://github.com/meka-im/google-trends-for-agent/releases/tag/v0.2.63',
+        publishedAt: '2026-12-01T10:00:00.000Z',
+        highlights: ['Old release note'],
+      },
+      observedActors: {},
+      clearedActors: {},
+    }));
+    const failingFetch = vi.fn(async () => new Response('rate limited', { status: 403 }));
+    const offlineMonitor = createVersionStatusMonitor({
+      getSnapshotDir: () => dirOffline,
+      fetch: failingFetch as unknown as typeof fetch,
+      now: () => new Date(nowMs),
+      pluginVersion: '0.2.65',
+      baselineCatalogRevision: '2026-11-19',
+    });
+    const offline = await offlineMonitor.status({ egress: 'actor-public' });
+    expect(failingFetch).toHaveBeenCalledTimes(1);
+    expect(offline.latestRelease).toBeNull();
+    expect(offline.pluginUpdateAvailable).toBe(false);
   });
 });
 

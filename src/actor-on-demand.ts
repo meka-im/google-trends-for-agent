@@ -22,9 +22,20 @@ export const ACTOR_RUN_TIMEOUT_SECS = 300;
 export const ACTOR_RUN_MEMORY_MB = 256;
 const ACTIVE = new Set(['READY', 'RUNNING', 'ABORTING', 'TIMING-OUT']);
 const TERMINAL = new Set(['SUCCEEDED', 'FAILED', 'ABORTED', 'TIMED-OUT']);
+const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504]);
+const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [400, 1200];
 const row = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const parseUsage = (run: Record<string, unknown>): number | null =>
   typeof run.usageTotalUsd === 'number' && Number.isFinite(run.usageTotalUsd) && run.usageTotalUsd >= 0 ? run.usageTotalUsd : null;
+
+function sleepWithSignal(delayMs: number, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((done, reject) => {
+    const onAbort = () => { clearTimeout(timer); reject(abortError(signal)); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); done(); }, Math.max(0, delayMs));
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+}
 
 export interface ActorRunOutcome {
   runId: string;
@@ -41,19 +52,39 @@ export interface OnDemandOptions {
   fetch?: typeof fetch;
   pollIntervalMs?: number;
   deadlineMs?: number;
+  retryDelaysMs?: readonly number[];
 }
 
 /** Each call owns one bounded run. No Standby URL, health request, or heartbeat. */
 export class OnDemandActorClient {
   private readonly fetch: typeof fetch;
-  constructor(private readonly options: OnDemandOptions = {}) { this.fetch = options.fetch ?? globalThis.fetch; }
+  private readonly retryDelaysMs: readonly number[];
+  constructor(private readonly options: OnDemandOptions = {}) {
+    this.fetch = options.fetch ?? globalThis.fetch;
+    this.retryDelaysMs = (options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS).slice(0, 2);
+  }
+
+  private async fetchWithRetry(url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      throwIfAborted(signal);
+      const response = await this.fetch(url, {
+        ...init,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      });
+      if (!TRANSIENT_HTTP_STATUSES.has(response.status) || attempt >= this.retryDelaysMs.length) {
+        return response;
+      }
+      await response.body?.cancel();
+      await sleepWithSignal(this.retryDelaysMs[attempt]!, signal);
+    }
+  }
 
   private async request(path: string, token: string, signal: AbortSignal, method = 'GET', body?: unknown): Promise<Record<string, unknown>> {
-    const response = await this.fetch(`${API}${path}`, {
-      method, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    const response = await this.fetchWithRetry(`${API}${path}`, {
+      method, redirect: 'error',
       headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    }, signal);
     if (!response.ok) {
       await response.body?.cancel();
       throw new GTrendsError(response.status === 401 || response.status === 403 || response.status === 404 ? 'INVALID_INPUT' : 'NETWORK_ERROR',
@@ -70,10 +101,9 @@ export class OnDemandActorClient {
     if (!actorId.trim()) throw new GTrendsError('INVALID_INPUT', 'Select or deploy your google-trends-for-agent Actor in Plugins → Google Trends.');
     // Existence/authentication is enough here. Actor/default-build details can
     // include megabytes of source and readme; do not download that body.
-    const response = await this.fetch(`${API}/acts/${encodeURIComponent(actorId)}/builds/default`, {
+    const response = await this.fetchWithRetry(`${API}/acts/${encodeURIComponent(actorId)}/builds/default`, {
       method: 'GET', redirect: 'error', headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-    });
+    }, signal);
     await response.body?.cancel();
     if (response.status === 401 || response.status === 403) throw new GTrendsError('INVALID_INPUT', 'Apify rejected the token or OAuth session. Sign in again.');
     if (response.status === 404) throw new GTrendsError('INVALID_INPUT', 'Build this Actor before running a query (HTTP 404).');
@@ -147,7 +177,7 @@ export class OnDemandActorClient {
     let finalToolStatus: string | null = null;
     try {
       progress?.('starting');
-      // Never retry this POST: an ambiguous response must not duplicate paid work.
+      // Never retry network errors on this POST: an ambiguous response must not duplicate paid work.
       let run = row((await this.request(`/acts/${encodeURIComponent(actorId)}/runs?timeout=${ACTOR_RUN_TIMEOUT_SECS}&memory=${ACTOR_RUN_MEMORY_MB}&waitForFinish=0`, token, signal, 'POST', { toolRequest: input })).data);
       if (typeof run.id !== 'string') throw new GTrendsError('NETWORK_ERROR', 'Apify returned no run id.');
       runId = run.id;
@@ -155,12 +185,7 @@ export class OnDemandActorClient {
       started?.(runId);
       while (ACTIVE.has(String(run.status))) {
         progress?.(run.status === 'READY' ? 'queued' : 'running');
-        await new Promise<void>((done, reject) => {
-          const onAbort = () => { clearTimeout(timer); reject(abortError(signal)); };
-          const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); done(); }, this.options.pollIntervalMs ?? 1500);
-          signal.addEventListener('abort', onAbort, { once: true });
-          if (signal.aborted) onAbort();
-        });
+        await sleepWithSignal(this.options.pollIntervalMs ?? 1500, signal);
         run = row((await this.request(`/actor-runs/${encodeURIComponent(runId)}`, token, signal)).data);
         finalUsageUsd = parseUsage(run) ?? finalUsageUsd;
       }

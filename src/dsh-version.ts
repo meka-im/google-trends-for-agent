@@ -331,8 +331,13 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
     const observedPublicActor = cache.observedActors[GTFA_PUBLIC_ACTOR_ID] ?? null;
     const observedOwnActor = apifyActor?.trim() ? (cache.observedActors[apifyActor.trim()] ?? null) : null;
 
+    const cachedOlderThanPlugin = Boolean(
+      cache.latestRelease && (compareSemver(pluginVersion, cache.latestRelease.version) ?? 0) > 0,
+    );
+    const latestRelease = cachedOlderThanPlugin ? null : cache.latestRelease;
+
     const releaseNewer = Boolean(
-      cache.latestRelease && (compareSemver(cache.latestRelease.version, pluginVersion) ?? 0) > 0,
+      latestRelease && (compareSemver(latestRelease.version, pluginVersion) ?? 0) > 0,
     );
     const publicActorNewer = Boolean(
       egress === 'actor-public'
@@ -363,7 +368,7 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
       baselineCatalogRevision,
       egress,
       actorId,
-      latestRelease: cache.latestRelease,
+      latestRelease,
       pluginUpdateAvailable,
       observedActor,
       observedPublicActor,
@@ -438,7 +443,10 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
         await bootstrapObservedActorFromHistory(query.apifyActor.trim());
       }
       const checkedMs = cache.checkedAt ? Date.parse(cache.checkedAt) : Number.NaN;
-      const stale = !Number.isFinite(checkedMs) || (now().getTime() - checkedMs) >= ttlMs;
+      const cachedOlderThanPlugin = Boolean(
+        cache.latestRelease && (compareSemver(pluginVersion, cache.latestRelease.version) ?? 0) > 0,
+      );
+      const stale = !Number.isFinite(checkedMs) || (now().getTime() - checkedMs) >= ttlMs || cachedOlderThanPlugin;
       let checkError: VersionCheckErrorCode | null = null;
       if (query.refresh || stale) {
         if (!inFlight) {
