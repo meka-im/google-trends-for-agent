@@ -174,13 +174,14 @@ export async function applySnapshotMultiTierCalibration(
   let hasRound2Settled = false;
 
   const refPeak = Math.max(0, ...refPts.map(p => p.value));
-  const cachedUsableCalibration = env.meta.cached &&
+  const unreliableVerdict = env.verdict.basis.gapRatio >= 0.5;
+  const cachedUsableCalibration = !unreliableVerdict && env.meta.cached &&
     env.traffic.average !== null &&
     typeof env.anchor.level === 'number' &&
     env.anchor.level >= 3 &&
     refPeak >= 10;
 
-  if (!forcedAnchor && used && supportsVolumeWindow(filter.time) && !estimate.anchor && !estimate.range && !cachedUsableCalibration) {
+  if (!unreliableVerdict && !forcedAnchor && used && supportsVolumeWindow(filter.time) && !estimate.anchor && !estimate.range && !cachedUsableCalibration) {
     const remaining = refs.available.filter(candidate =>
       normalizeTerm(candidate.term) !== normalizeTerm(term) && normalizeTerm(candidate.term) !== normalizeTerm(used.term));
     const next = retryAnchors(targetPts, refPts, used, remaining, volFilter);
@@ -224,7 +225,8 @@ export async function applySnapshotMultiTierCalibration(
   }
 
   const calibration = volumeCalibration([estimate]);
-  const rescuedByMultiTier = (env.traffic.average === null || rounds.length > 1) &&
+  const rescuedByMultiTier = !unreliableVerdict &&
+    (env.traffic.average === null || rounds.length > 1) &&
     estimate.traffic.average !== null &&
     Boolean(estimate.anchor);
 
@@ -238,12 +240,12 @@ export async function applySnapshotMultiTierCalibration(
             error: followStopError,
           }
         : undefined;
-    const calibrationUnavailable = !rescuedByMultiTier &&
+    const calibrationUnavailable = unreliableVerdict || (!rescuedByMultiTier &&
       !estimate.anchor &&
       !estimate.range &&
       calibration.status === 'unavailable' &&
       (calibration.reasonCode === 'samples' || calibration.reasonCode === 'anchor') &&
-      !cachedUsableCalibration;
+      !cachedUsableCalibration);
     const unavailableNote = calibration.reasonCode === 'anchor'
       ? ANCHOR_UNAVAILABLE_NOTE
       : SAMPLES_UNAVAILABLE_NOTE;
@@ -255,7 +257,9 @@ export async function applySnapshotMultiTierCalibration(
       ? {
           ...env.verdict,
           prioritize: false,
-          confidence: env.verdict.confidence === 'high' ? 'mid' as const : env.verdict.confidence,
+          confidence: unreliableVerdict || env.verdict.label === 'no_data'
+            ? 'low' as const
+            : env.verdict.confidence === 'high' ? 'mid' as const : env.verdict.confidence,
           basis: {
             ...env.verdict.basis,
             source: 'interest_score_only' as const,
@@ -306,7 +310,8 @@ export async function applySnapshotMultiTierCalibration(
       } : {}),
       calibration: {
         ...calibration,
-        status: estimate.range ? 'ok' : calibration.status,
+        status: unreliableVerdict ? 'unavailable' : estimate.range ? 'ok' : calibration.status,
+        ...(unreliableVerdict ? { reasonCode: 'samples' as const } : {}),
         rounds,
         ...(retryError ? { retryError } : {}),
         ...(followStopError?.retryAfterSec !== undefined ? { retryAfterSec: followStopError.retryAfterSec } : {}),

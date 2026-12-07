@@ -14,7 +14,7 @@ import { detectGaps, summarizeInterest } from './gaps.js';
 import { toCalibrationPoint } from './calibration.js';
 import { fetchTrafficSnapshot, formatCacheAgeSuffix, trafficSnapshotEnvelope, trafficSnapshotError } from './trends-snapshot.js';
 import type { Baselines } from './traffic.js';
-import { volumeFilter } from './dashboard-volume.js';
+import { normalizeTerm, volumeFilter } from './dashboard-volume.js';
 import { applySnapshotMultiTierCalibration } from './snapshot-calibration.js';
 import { estimateBatch } from './dashboard-batch.js';
 import type { SavedQuery } from './query-history-types.js';
@@ -111,7 +111,7 @@ const err = (e?: TrendsResponse['error']) => e ? { error: { code: e.code, messag
 /** Convert a validation row to the verdict object embedded in trends_ask. */
 export function verdictEnvelope(v: TermVerdict): Record<string, unknown> {
   const warnings = [...new Set([...(v.warnings ?? []), ...(v.anchor.warning ? [v.anchor.warning] : [])])];
-  return { label: v.verdict, confidence: v.confidence, reasons: v.reasons, traffic: v.anchor.traffic, anchor: { term: v.anchor.term, dailySearches: v.anchor.dailySearches, ratio: v.anchor.ratio, band: v.anchor.band, note: v.anchor.note }, ...(warnings.length ? { warnings } : {}), ...(v.freshSpike ? { freshSpike: v.freshSpike } : {}), ...(v.trendingNow ? { trendingNow: v.trendingNow } : {}), ...(v.retryAfterSec !== undefined ? { retryAfterSec: v.retryAfterSec } : {}) };
+  return { label: v.verdict, confidence: v.confidence, reasons: v.reasons, ruleVersion: v.ruleVersion, basis: v.basis, traffic: v.anchor.traffic, anchor: { term: v.anchor.term, dailySearches: v.anchor.dailySearches, ratio: v.anchor.ratio, band: v.anchor.band, note: v.anchor.note }, ...(warnings.length ? { warnings } : {}), ...(v.freshSpike ? { freshSpike: v.freshSpike } : {}), ...(v.trendingNow ? { trendingNow: v.trendingNow } : {}), ...(v.retryAfterSec !== undefined ? { retryAfterSec: v.retryAfterSec } : {}) };
 }
 const TOP_ASK_REGIONS = 10;
 const TOP_ASK_REGION_MOVES = 10;
@@ -184,12 +184,17 @@ export function projectAskEnvelope<T extends Record<string, unknown>>(
  * regions and diff.regionMoves are capped to top 10 by default (`full: true` for complete lists). */
 export function askEnvelope(snap: TermSnapshot, extra: { cached: boolean; ageMin: number; verdict?: Record<string, unknown>; diff: unknown; diffReason?: string; includePoints?: boolean; full?: boolean; warnings?: string[] }) {
   snap = gateLowSample(snap);
-  const ok = ['ok', 'no_data', 'partial'].includes(snap.status);
+  const status = extra.verdict?.label === 'no_data' && snap.status === 'ok' ? 'no_data' as const : snap.status;
+  const ok = ['ok', 'no_data', 'partial'].includes(status);
   const interest = summarizeInterest(snap.interest.points, snap.filter);
+  const verdictWarnings = Array.isArray(extra.verdict?.warnings)
+    ? new Set(extra.verdict.warnings.filter((w): w is string => typeof w === 'string'))
+    : undefined;
   const warnings: string[] = [];
   if (interest.gapCount) warnings.push(`${interest.gapCount} low-sample gap point${interest.gapCount === 1 ? '' : 's'} in interest series (zero values between nonzero points) excluded from aggregates and verdict`);
   if (snap.warnings?.length) warnings.push(...snap.warnings);
-  if (extra.warnings?.length) warnings.push(...extra.warnings);
+  if (extra.warnings?.length) warnings.push(...extra.warnings.filter(w => !verdictWarnings?.has(w)));
+  const uniqueWarnings = [...new Set(warnings)];
   const allRegions = snap.regions.map(r => ({ geo: r.code, name: r.name, value: r.value }));
   const full = extra.full === true;
   const regionsTotal = !full && allRegions.length > TOP_ASK_REGIONS ? allRegions.length : undefined;
@@ -208,8 +213,8 @@ export function askEnvelope(snap: TermSnapshot, extra: { cached: boolean; ageMin
   }
   const cacheSuffix = formatCacheAgeSuffix(extra.cached, extra.ageMin);
   return {
-    ok, schemaVersion: SCHEMA_VERSION, status: snap.status, term: snap.term,
-    summary: ok ? `${snap.term}: latest ${interest.settledLatest}, peak ${interest.peak}; ${snap.popular.length} popular, ${snap.rising.length} rising` + (snap.rising[0] ? `; top rising "${snap.rising[0].query}"` : '') + cacheSuffix : `${snap.term}: ${snap.status}`,
+    ok, schemaVersion: SCHEMA_VERSION, status, term: snap.term,
+    summary: ok ? `${snap.term}: latest ${interest.settledLatest}, peak ${interest.peak}; ${snap.popular.length} popular, ${snap.rising.length} rising` + (snap.rising[0] ? `; top rising "${snap.rising[0].query}"` : '') + cacheSuffix : `${snap.term}: ${status}`,
     filter: { geo: snap.filter.geo, time: snap.filter.time, category: snap.filter.category, property: snap.filter.property || 'web' },
     interest: { ...(extra.includePoints ? { points: interest.points.map(p => ({ t: p.time, value: p.value, ...(p.gap ? { gap: true } : {}) })) } : {}), average: interest.average, latest: interest.latest, settledLatest: interest.settledLatest, peak: interest.peak, gapCount: interest.gapCount },
     tables: {
@@ -224,7 +229,7 @@ export function askEnvelope(snap: TermSnapshot, extra: { cached: boolean; ageMin
       exploreUrl: 'https://trends.google.com/trends/explore?' + new URLSearchParams({ q: snap.term, geo: snap.filter.geo, date: snap.filter.time }),
       ...(regionsTotal !== undefined ? { regionsTotal } : {}),
       ...(regionMovesTotal !== undefined ? { regionMovesTotal } : {}),
-      ...(warnings.length ? { warnings } : {}) },
+      ...(uniqueWarnings.length ? { warnings: uniqueWarnings } : {}) },
   };
 }
 /** If the verdict is blocked (e.g. anchor comparison blocked/rate-limited) while the term snapshot was fine, mark the envelope failed so agents back off. */
@@ -256,26 +261,88 @@ export function compareEnvelope(keywords: string[], r: TrendsResponse, filter: {
     const kept = rawPoints.filter((_, idx) => !gaps[idx]);
     return { keyword, points, average: iot?.averages?.[i] ?? avg(kept.map(p => p.value)), latest: kept.at(-1)?.value ?? 0, peak: Math.max(0, ...kept.map(p => p.value)) };
   });
-  const summary = `${keywords.join(' vs ')} (${filter.geo}·${filter.time}): ` + series.map(s => `${s.keyword} latest ${s.latest}/peak ${s.peak}`).join(', ');
+  let compressed: typeof series = [];
+  let leader: (typeof series)[number] | undefined;
+  if (series.length >= 2) {
+    const maxPeak = Math.max(...series.map(s => s.peak));
+    leader = series.find(s => s.peak === maxPeak);
+    if (maxPeak >= 50 && leader) {
+      compressed = series.filter(s => s.peak <= 5 && s.keyword !== leader!.keyword);
+    }
+  }
+  const compressedSet = new Set(compressed.map(s => s.keyword));
+  const summary = `${keywords.join(' vs ')} (${filter.geo}·${filter.time}): ` +
+    series.map(s => compressedSet.has(s.keyword)
+      ? `${s.keyword} <5% of peak (scale compressed)`
+      : `${s.keyword} latest ${s.latest}/peak ${s.peak}`).join(', ');
+  const warnings = compressed.length && leader
+    ? [...r.meta.warnings, `Scale compression: ${compressed.map(s => s.keyword).join(', ')} <= 5% of ${leader.keyword} peak; compare similar-scale terms or calibrate individually via trends_snapshot`]
+    : r.meta.warnings;
   return { ok: r.status !== 'error', schemaVersion: SCHEMA_VERSION, status: r.status, filter, summary, series, ...err(r.error),
-    meta: { fetchedAt: r.meta.fetchedAt, upstreamRequests: r.meta.upstreamRequests, durationMs: r.meta.durationMs, warnings: r.meta.warnings } };
+    meta: { fetchedAt: r.meta.fetchedAt, upstreamRequests: r.meta.upstreamRequests, durationMs: r.meta.durationMs, warnings } };
+}
+/** Project a trends_now envelope for compact defaults (`relatedLimit: 5`, `full: false`) or full relatedQueries. */
+export function projectNowEnvelope<T extends Record<string, unknown>>(
+  envelope: T,
+  opts: { relatedLimit?: number; full?: boolean } = {},
+): T {
+  const includeFull = opts.full === true;
+  const relatedLimit = typeof opts.relatedLimit === 'number' ? opts.relatedLimit : 5;
+  if (!Array.isArray(envelope.byGeo)) return envelope;
+  return {
+    ...envelope,
+    byGeo: envelope.byGeo.map(entry => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+      const geoObj = entry as Record<string, unknown>;
+      if (!Array.isArray(geoObj.items)) return geoObj;
+      return {
+        ...geoObj,
+        items: geoObj.items.map(rawItem => {
+          if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) return rawItem;
+          const item = rawItem as Record<string, unknown>;
+          if (!Array.isArray(item.relatedQueries)) return item;
+          const { relatedQueriesTotal: existingTotal, ...rest } = item;
+          const total = typeof existingTotal === 'number' ? existingTotal : item.relatedQueries.length;
+          if (includeFull) {
+            return { ...rest, relatedQueries: item.relatedQueries };
+          }
+          const truncated = total > relatedLimit;
+          return {
+            ...rest,
+            relatedQueries: item.relatedQueries.slice(0, relatedLimit),
+            ...(truncated ? { relatedQueriesTotal: total } : {}),
+          };
+        }),
+      };
+    }),
+  };
 }
 /** Map Trending Now results (one or many geos) to the stable trends_now envelope. */
-export function nowEnvelope(results: TrendingResponse[], hours: TrendingHours) {
+export function nowEnvelope(results: TrendingResponse[], hours: TrendingHours, opts?: { relatedLimit?: number; full?: boolean }) {
   const okCount = results.filter(r => r.status === 'ok').length;
   const status = results.length && okCount === results.length ? 'ok' : okCount ? 'partial' : 'error';
+  const includeFull = opts?.full === true;
+  const relatedLimit = opts?.relatedLimit ?? 5;
   return { ok: status !== 'error', schemaVersion: SCHEMA_VERSION, status, hours, geos: results.map(x => x.geo),
     summary: { geos: results.length, ok: okCount, failed: results.length - okCount },
     byGeo: results.map(x => ({ geo: x.geo, ok: x.status === 'ok', fetchedAt: x.fetchedAt,
-      items: x.items.map(i => ({ rank: i.rank, title: i.title, query: i.query, traffic: i.volume, trafficLabel: i.volumeLabel, growthPct: i.growthPct, startedAt: i.startedAt, endedAt: i.endedAt, active: i.active, categories: i.categories, relatedQueries: i.relatedQueries, newsCount: i.newsCount, link: 'https://trends.google.com/trends/explore?' + new URLSearchParams({ q: i.query, geo: x.geo, date: ({ 4: 'now 4-H', 24: 'now 1-d', 48: 'now 7-d', 168: 'now 7-d' } as const)[hours] }) })),
+      items: x.items.map(i => {
+        const truncated = !includeFull && i.relatedQueries.length > relatedLimit;
+        return {
+          rank: i.rank, title: i.title, query: i.query, traffic: i.volume, trafficLabel: i.volumeLabel, growthPct: i.growthPct, startedAt: i.startedAt, endedAt: i.endedAt, active: i.active, categories: i.categories,
+          relatedQueries: truncated ? i.relatedQueries.slice(0, relatedLimit) : i.relatedQueries,
+          ...(truncated ? { relatedQueriesTotal: i.relatedQueries.length } : {}),
+          newsCount: i.newsCount, link: 'https://trends.google.com/trends/explore?' + new URLSearchParams({ q: i.query, geo: x.geo, date: ({ 4: 'now 4-H', 24: 'now 1-d', 48: 'now 7-d', 168: 'now 7-d' } as const)[hours] }),
+        };
+      }),
       ...err(x.error) })),
     ...err(results.find(x => x.error)?.error), meta: { fetchedAt: new Date().toISOString() } };
 }
 
-const ASK_DOC = `${REGIONAL_CALIBRATION_GUIDANCE} Input: term (required); geo (default US; "" = Worldwide; supported country codes are normalized to uppercase); time (now 1-H|now 4-H|now 1-d|now 7-d|today 1-m|today 3-m|today 12-m|today 5-y|all, default now 7-d; note: minute-level short windows now 1-H / now 4-H frequently have sparse sampling gaps—prefer now 7-d for reliable trend baselines); fresh (default false: reuse a saved snapshot under 360 min); validate (default false: add verdict; anchor automatic by region and window); points (default false: include the full interest series); full (default false: return all regions and diff.regionMoves instead of top 10); timeoutMs (optional, 1000–60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS}). Requests use web search and category 0; calibration baselines cover only web search/category 0. Output: ok, schemaVersion, status (ok|no_data|partial|blocked|error), term, summary (embeds ", cached <N>m ago" or ", cached <N>h ago" when meta.cached is true and ageMin >= 5), filter{geo,time,category,property}, interest{average,latest,settledLatest,peak,gapCount,points?[{t,value,gap?}]} (points omitted by default; set points=true), tables{popular[{rank,query,value,formattedValue}], rising[{rank,query,value,formattedValue,breakout}]} (rising[].value is Google Trends raw percent-growth number, e.g. 250 = +250%, and values >= 5000 such as 282150 display as "Breakout" in formattedValue, NOT search volume; use trends_compare(..., calibrate: true) for sub-term daily search estimates), regions[{geo,name,value}] (capped to top 10 by default; set full=true for all), verdict? {label,confidence,reasons,traffic{unit:"searches/day",average,latest,settledLatest,peak,low,high,gapCount}|null,anchor{term,dailySearches,ratio,band,note},warnings?,freshSpike?,trendingNow?,retryAfterSec?} (same calibration helper and reliability gates as trends_snapshot; interest.average < 1 with empty Popular/Rising tables means low-confidence no_data and null numeric traffic; short hourly windows with >50% zero settled buckets suppress false spiking and attach a warning; cached snapshots reuse matching saved validation without re-querying), diff (current vs latest usable prior successful snapshot, including on cache hits; case-insensitive keyword matching, original display spelling; regionMoves capped to top 10 largest |fromRank - toRank| moves by default with full=true for all; null with diffReason for failed/no-data current data, no usable prior success, or incompatible history; failures are saved for diagnostics but never reused as cache or diff baselines; use fresh=true to save a new snapshot), error?{code,message,retryAfterSec?}, meta{cached,ageMin,fetchedAt,snapshotId,exploreUrl,regionsTotal?,regionMovesTotal?,warnings?}.`;
-const SNAPSHOT_DOC = `${REGIONAL_CALIBRATION_GUIDANCE} Input: term (required); geo (default US; "" = Worldwide; supported country codes are normalized to uppercase); time (same enum, default now 7-d; note: minute-level short windows now 1-H / now 4-H frequently have sparse sampling gaps—prefer now 7-d / traffic7d for reliable daily volume and trend baselines); anchor (optional; omit for automatic multi-tier selection by region and window; an explicit anchor forces both the primary and 7-day fetches); fresh (default false: reuse a saved snapshot under 360 min); svg (default false: embed inline SVG text; chart/chart7d.svg is "" by default and chart.path is still written—set svg=true when inline SVG text is needed directly instead of chart.path); points (default false: include series.points, series.anchorPoints, and calibration.series[*].points/range.points; omitted by default to keep context compact while keeping series.pointCount and calibration summaries); tz (IANA time zone for chart labels; default GTFA_TZ, then UTC; invalid names return INVALID_INPUT); timeoutMs (optional, 1000–60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS}). Primary and now 7-d requests use web search/category 0; calibration baselines cover only web search/category 0. One shared-scale interest comparison [term, anchor] plus the term's Popular/Rising related queries, with automatic second-round multi-tier anchor retry when no explicit anchor is pinned and round 1 is out of range. A BLOCKED/RATE_LIMITED primary skips the extra now 7-d fetch. Output: ok, schemaVersion, status (ok|no_data|partial|blocked|error), term, summary (embeds ", cached <N>m ago" or ", cached <N>h ago" inside the region/window tag when meta.cached is true and ageMin >= 5), filter{geo,time,category,property}, windowNote? (present on now 1-H / now 4-H envelopes advising traffic7d), anchor{term,dailySearches,tolerance,level,ratio,source,note} (primary window; level keeps 2 decimals; ratio null when the anchor is too sparse/weak or calibration.status is "unavailable" with reasonCode "samples" or "anchor"), anchor7d{term,dailySearches,tolerance,level,ratio,source,note} (the extra now 7-d window and the baseline it used; equals anchor when time is already now 7-d, and is baseline-only when the 7-day fetch is unavailable), traffic{unit:"searches/day",average,latest,settledLatest,peak,low,high,gapCount} (numeric fields null without calibration, when the anchor reliability gate fails, when calibration.status is "unavailable" (reasonCode "samples" or "anchor"), or when term average < 1 and Popular/Rising tables are empty (low-confidence no_data)), calibration?{status,reasonCode,catalogVersion,settledOnly,anchor?,series,rounds?} (calibration.series[*].points and range.points are omitted unless points=true), series{pointCount,anchorPointCount,points?[{t,score,traffic,gap?}],anchorPoints?[{t,score}]} (points and anchorPoints omitted by default; set points=true), chart{svg,path}, chart7d{svg,path,reason?} (always present: the now 7-d curve, same calibration; reuses chart when time is already now 7-d; \`{svg:"",path:null,reason}\` when the 7-day fetch is unavailable or chart file writing is disabled/fails), traffic7d{same fields as traffic} (always present; null numeric fields when the 7-day fetch is unavailable), tables{popular[{rank,query,value,formattedValue,estDaily}],rising[{rank,query,value,formattedValue,breakout,estDaily}],note?} (rising[].value is Google Trends raw percent-growth number, e.g. 250 = +250%, values >= 5000 such as 282150 display as "Breakout" in formattedValue, NOT search volume; tables.*.estDaily is always null because related queries are intra-group relative scores rather than shared-scale volume—tables.note points to trends_compare(..., calibrate: true) for sub-term daily search estimates whenever popular or rising is non-empty), verdict{label,confidence,reasons,prioritize,ruleVersion,basis{source,settledPoints,gapPoints,gapRatio,calibrationStatus?},warnings?} (ruleVersion 2; gapRatio >= 0.5 forces flat with low confidence; when calibration is unavailable, basis.source is "interest_score_only", basis.calibrationStatus is "unavailable", and confidence is capped at "mid"; verdict.warnings stays on verdict and is not duplicated in meta.warnings), error?{code,message,retryAfterSec?}, meta{cached,ageMin,fetchedAt,snapshotId,exploreUrl,warnings?}.`;
-const COMPARE_DOC = `Input: keywords (1-5 distinct, required); geo (default US; "" = Worldwide; supported country codes are normalized to uppercase); time (same enum, default now 7-d); calibrate (default false: run multi-tier MEKA batch volume calibration and attach batchVolume with per-keyword estimated searches/day—also the recommended way to get daily search estimates for sub-terms/related queries from trends_ask or trends_snapshot, where tables.*.estDaily is null); timeoutMs (optional, 1000–60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS}). Requests use web search and category 0. Output: ok, schemaVersion, status (ok|partial|error), filter{geo,time}, summary (one line), series[{keyword,points[{t,value}],average,latest,peak}], batchVolume?{requestId,series,rounds,runs,complete,error?}, error?{code,message,retryAfterSec?}, meta{fetchedAt,upstreamRequests,durationMs,warnings}. Values are relative 0-100 across all keywords in the call; latest/peak are gap-aware.`;
-const trendingDoc = () => `Input: geos (list of up to 30 country codes, uppercased and deduped in order | "default" | "all"; default "default" = ${DEFAULT_TRENDING_GEOS.map(g => g.code).join(' ')}); hours (Trending Now window in hours, 4|24|48|168, default 24; not the Explore time enum); limit (per geo, default 10); timeoutMs (optional, 1000–60000; Trending Now default 15000). Stops after the first block. Supported geos: ${TRENDING_GEOS.map(g => g.code).join(' ')}. Output: ok, schemaVersion, status (ok|partial|error), hours, geos, summary{geos,ok,failed}, byGeo[{geo,ok,fetchedAt,items[{rank,title,query,traffic,trafficLabel,growthPct,startedAt,endedAt,active,categories,relatedQueries,newsCount,link}],error?}], error? (first failure), meta{fetchedAt}.`;
+const ASK_DOC = `${REGIONAL_CALIBRATION_GUIDANCE} Input: term (required); geo (default US; "" = Worldwide; supported country codes are normalized to uppercase); time (now 1-H|now 4-H|now 1-d|now 7-d|today 1-m|today 3-m|today 12-m|today 5-y|all, default now 7-d; note: minute-level short windows now 1-H / now 4-H frequently have sparse sampling gaps—prefer now 7-d for reliable trend baselines); fresh (default false: reuse a saved snapshot under 360 min); validate (default false: add verdict; anchor automatic by region and window); points (default false: include the full interest series); full (default false: return all regions and diff.regionMoves instead of top 10); timeoutMs (optional, 1000–60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS}). Requests use web search and category 0; calibration baselines cover only web search/category 0. Output: ok, schemaVersion, status (ok|no_data|partial|blocked|error), term, summary (embeds ", cached <N>m ago" or ", cached <N>h ago" when meta.cached is true and ageMin >= 5), filter{geo,time,category,property}, interest{average,latest,settledLatest,peak,gapCount,points?[{t,value,gap?}]} (points omitted by default; set points=true), tables{popular[{rank,query,value,formattedValue}], rising[{rank,query,value,formattedValue,breakout}]} (rising[].value is Google Trends raw percent-growth number, e.g. 250 = +250%, and values >= 5000 such as 282150 display as "Breakout" in formattedValue, NOT search volume; use trends_compare(..., calibrate: true) for sub-term daily search estimates), regions[{geo,name,value}] (capped to top 10 by default; set full=true for all), verdict? {label,confidence,reasons,ruleVersion,basis{source,settledPoints,gapPoints,gapRatio,calibrationStatus?},traffic{unit:"searches/day",average,latest,settledLatest,peak,low,high,gapCount}|null,anchor{term,dailySearches,ratio,band,note},warnings?,freshSpike?,trendingNow?,retryAfterSec?} (ruleVersion 2; shares verdictFor and reliability gates with trends_snapshot; interest.average < 1 with empty Popular/Rising tables or >=50% settled sampling gaps with empty Popular/Rising tables returns low-confidence no_data with null numeric traffic and ratio; any gapRatio >= 0.5 or uncalibrated/non-positive ratio nulls numeric traffic and ratio with basis.source "interest_score_only" and calibrationStatus "unavailable"; short hourly windows with >50% zero settled buckets suppress false spiking and attach a warning; verdict.warnings stays on verdict and is not duplicated in meta.warnings; cached snapshots reuse matching saved validation without re-querying), diff (current vs latest usable prior successful snapshot, including on cache hits; case-insensitive keyword matching, original display spelling; regionMoves capped to top 10 largest |fromRank - toRank| moves by default with full=true for all; null with diffReason for failed/no-data current data, no usable prior success, or incompatible history; failures are saved for diagnostics but never reused as cache or diff baselines; use fresh=true to save a new snapshot), error?{code,message,retryAfterSec?}, meta{cached,ageMin,fetchedAt,snapshotId,exploreUrl,regionsTotal?,regionMovesTotal?,warnings?}.`;
+const SNAPSHOT_DOC = `${REGIONAL_CALIBRATION_GUIDANCE} Input: term (required); geo (default US; "" = Worldwide; supported country codes are normalized to uppercase); time (same enum, default now 7-d; note: minute-level short windows now 1-H / now 4-H frequently have sparse sampling gaps—prefer now 7-d / traffic7d for reliable daily volume and trend baselines); anchor (optional; omit for automatic multi-tier selection by region and window; an explicit anchor forces both the primary and 7-day fetches); fresh (default false: reuse a saved snapshot under 360 min); svg (default false: embed inline SVG text; chart/chart7d.svg is "" by default and chart.path is still written—set svg=true when inline SVG text is needed directly instead of chart.path); points (default false: include series.points, series.anchorPoints, and calibration.series[*].points/range.points; omitted by default to keep context compact while keeping series.pointCount and calibration summaries); tz (IANA time zone for chart labels; default GTFA_TZ, then UTC; invalid names return INVALID_INPUT); timeoutMs (optional, 1000–60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS}). Primary and now 7-d requests use web search/category 0; calibration baselines cover only web search/category 0. One shared-scale interest comparison [term, anchor] plus the term's Popular/Rising related queries, with automatic second-round multi-tier anchor retry when no explicit anchor is pinned and round 1 is out of range. A BLOCKED/RATE_LIMITED primary skips the extra now 7-d fetch. Output: ok, schemaVersion, status (ok|no_data|partial|blocked|error), term, summary (embeds ", cached <N>m ago" or ", cached <N>h ago" inside the region/window tag when meta.cached is true and ageMin >= 5), filter{geo,time,category,property}, windowNote? (present on now 1-H / now 4-H envelopes advising traffic7d), anchor{term,dailySearches,tolerance,level,ratio,source,note} (primary window; level keeps 2 decimals; ratio null when the anchor is too sparse/weak or calibration.status is "unavailable" with reasonCode "samples" or "anchor"), anchor7d{term,dailySearches,tolerance,level,ratio,source,note} (the extra now 7-d window and the baseline it used; equals anchor when time is already now 7-d, and is baseline-only when the 7-day fetch is unavailable), traffic{unit:"searches/day",average,latest,settledLatest,peak,low,high,gapCount} (numeric fields null without calibration, when the anchor reliability gate fails, when calibration.status is "unavailable" (reasonCode "samples" or "anchor"), or when term average < 1 and Popular/Rising tables are empty (low-confidence no_data)), calibration?{status,reasonCode,catalogVersion,settledOnly,anchor?,series,rounds?} (calibration.series[*].points and range.points are omitted unless points=true), series{pointCount,anchorPointCount,points?[{t,score,traffic,gap?}],anchorPoints?[{t,score}]} (points and anchorPoints omitted by default; set points=true), chart{svg,path}, chart7d{svg,path,reason?} (always present: the now 7-d curve, same calibration; reuses chart when time is already now 7-d; \`{svg:"",path:null,reason}\` when the 7-day fetch is unavailable or chart file writing is disabled/fails), traffic7d{same fields as traffic} (always present; null numeric fields when the 7-day fetch is unavailable), tables{popular[{rank,query,value,formattedValue,estDaily}],rising[{rank,query,value,formattedValue,breakout,estDaily}],note?} (rising[].value is Google Trends raw percent-growth number, e.g. 250 = +250%, values >= 5000 such as 282150 display as "Breakout" in formattedValue, NOT search volume; tables.*.estDaily is always null because related queries are intra-group relative scores rather than shared-scale volume—tables.note points to trends_compare(..., calibrate: true) for sub-term daily search estimates whenever popular or rising is non-empty), verdict{label,confidence,reasons,prioritize,ruleVersion,basis{source,settledPoints,gapPoints,gapRatio,calibrationStatus?},warnings?} (ruleVersion 2; gapRatio >= 0.5 with empty Popular/Rising tables returns low-confidence no_data with null traffic, and >= 0.5 with related queries forces flat with low confidence and null traffic; when calibration is unavailable, basis.source is "interest_score_only", basis.calibrationStatus is "unavailable", and confidence is capped at "mid"; verdict.warnings stays on verdict and is not duplicated in meta.warnings), error?{code,message,retryAfterSec?}, meta{cached,ageMin,fetchedAt,snapshotId,exploreUrl,warnings?}.`;
+const COMPARE_DOC = `Input: keywords (1-5 distinct, required); geo (default US; "" = Worldwide; supported country codes are normalized to uppercase); time (same enum, default now 7-d); calibrate (default false: run multi-tier MEKA batch volume calibration and attach batchVolume with per-keyword estimated searches/day—also the recommended way to get daily search estimates for sub-terms/related queries from trends_ask or trends_snapshot, where tables.*.estDaily is null); timeoutMs (optional, 1000–60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS}). Requests use web search and category 0. Output: ok, schemaVersion, status (ok|partial|error), filter{geo,time}, summary (one line; marks peers <=5% of a >=50 leader peak as "<5% of peak (scale compressed)"), series[{keyword,points[{t,value}],average,latest,peak}], batchVolume?{requestId,baselineCatalogRevision?,series,rounds,runs,complete,error?}, error?{code,message,retryAfterSec?}, meta{fetchedAt,upstreamRequests,durationMs,warnings} (warnings notes scale compression and incomplete batch calibration with calibrated counts and unavailable keyword reasons). Values are relative 0-100 across all keywords in the call; latest/peak are gap-aware.`;
+const trendingDoc = () => `Input: geos (list of up to 30 country codes, uppercased and deduped in order | "default" | "all"; default "default" = ${DEFAULT_TRENDING_GEOS.map(g => g.code).join(' ')}); hours (Trending Now window in hours, 4|24|48|168, default 24; not the Explore time enum); limit (per geo, default 10); relatedLimit (0–100, default 5: max relatedQueries per item when full=false; truncated items include relatedQueriesTotal); full (default false: return full relatedQueries per item); timeoutMs (optional, 1000–60000; Trending Now default 15000). Stops after the first block. Supported geos: ${TRENDING_GEOS.map(g => g.code).join(' ')}. Output: ok, schemaVersion, status (ok|partial|error), hours, geos, summary{geos,ok,failed}, byGeo[{geo,ok,fetchedAt,items[{rank,title,query,traffic,trafficLabel,growthPct,startedAt,endedAt,active,categories,relatedQueries,relatedQueriesTotal?,newsCount,link}],error?}], error? (first failure), meta{fetchedAt}.`;
 
 /** The four agent-facing tools. Everything else stays in the library. */
 export const PRIMARY_TOOLS = ['trends_ask', 'trends_compare', 'trends_now', 'trends_snapshot'] as const;
@@ -335,14 +402,13 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
       const store = new SnapshotStore(settings.snapshotDir);
       const filter = { geo: geo !== undefined ? geo.trim() : settings.defaultGeo, time: range, category: DEFAULTS.category, property: DEFAULTS.property };
       const refresh = fresh || settings.cache === false ? 'always' : undefined;
-      let snap: TermSnapshot | undefined, history: TermSnapshot[] | undefined, cached = false, ageMin = 0, verdict: Record<string, unknown> | undefined, validationWarnings: string[] = [];
+      let snap: TermSnapshot | undefined, history: TermSnapshot[] | undefined, cached = false, ageMin = 0, verdict: Record<string, unknown> | undefined;
       if (validate) {
         const [v] = await validateTerms([term], { filter, store, refresh, query, anchor: settings.anchor, baselines: settings.baselines, trendingFetch: input => fetchTrending(input, shared) });
         history = await store.history(term, filter);
         snap = history.find(snapshot => snapshot.id === v.snapshotId);
         cached = v.source === 'cache'; ageMin = Math.max(0, (Date.now() - Date.parse(v.fetchedAt)) / 60000);
         verdict = verdictEnvelope(v);
-        validationWarnings = [...new Set([...(v.warnings ?? []), ...(v.anchor.warning ? [v.anchor.warning] : [])])];
         if (!snap) return response({ ok: false, schemaVersion: SCHEMA_VERSION, status: v.verdict, term, filter: { ...filter, property: 'web' }, verdict, diff: null, diffReason: 'No snapshot', meta: { cached: false, fetchedAt: v.fetchedAt } });
       } else {
         const a = await askTerm(term, { filter, store, refresh, query });
@@ -350,7 +416,7 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
       }
       snap = { ...snap, term };
       const diff = snapshotDiff(snap, history ?? await store.history(term, filter));
-      return response(blockedVerdict(askEnvelope(snap, { cached, ageMin, verdict, ...diff, includePoints: points, full, ...(validationWarnings.length ? { warnings: validationWarnings } : {}) })));
+      return response(blockedVerdict(askEnvelope(snap, { cached, ageMin, verdict, ...diff, includePoints: points, full })));
     },
   };
 
@@ -481,6 +547,22 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
           batchVolume,
         });
       }
+      if (!batchVolume.complete) {
+        const unavailable = keywords.flatMap(kw => {
+          const reading = batchVolume.series.find(s => normalizeTerm(s.keyword) === normalizeTerm(kw));
+          const isCalibrated = reading != null && (reading.traffic.average != null || reading.below != null);
+          if (isCalibrated) return [];
+          const reason = reading?.reason ?? batchVolume.error ?? 'unavailable';
+          return [`${kw} [${reason}]`];
+        });
+        const calibratedCount = keywords.length - unavailable.length;
+        const warning = `Calibration incomplete (${calibratedCount}/${keywords.length} keywords calibrated; unavailable: ${unavailable.join(', ')})`;
+        return response({
+          ...env,
+          meta: { ...env.meta, warnings: [...env.meta.warnings, warning] },
+          batchVolume,
+        });
+      }
       return response({ ...env, batchVolume });
     },
   };
@@ -492,18 +574,20 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
       geos: z.union([z.array(z.string()).min(1), z.literal('default'), z.literal('all')]).default('default'),
       hours: hours.default(24),
       limit: nonnegative.default(10),
+      relatedLimit: z.number().int().min(0).max(100).default(5),
+      full: z.boolean().default(false),
       timeoutMs: timeoutMsField,
     }),
     async execute(raw, context) {
       const parsed = now.inputSchema.safeParse(raw ?? {});
       if (!parsed.success) return zodRejectionEnvelope(parsed.error);
-      const { geos, hours: window, limit, timeoutMs } = parsed.data as { geos: string[] | 'default' | 'all'; hours: TrendingHours; limit: number; timeoutMs?: number };
+      const { geos, hours: window, limit, relatedLimit, full, timeoutMs } = parsed.data as { geos: string[] | 'default' | 'all'; hours: TrendingHours; limit: number; relatedLimit: number; full: boolean; timeoutMs?: number };
       const { shared } = scoped(context, timeoutMs);
       let list: string[];
       try { list = normalizeTrendingGeos(geos); }
       catch (error) { return response(invalidInputEnvelope(error instanceof Error ? error.message : 'invalid geos')); }
       const r = await listTrending({ geos: list, hours: window, limit }, { ...shared, stopOnBlocked: true });
-      return response(nowEnvelope(r.results, window));
+      return response(nowEnvelope(r.results, window, { relatedLimit, full }));
     },
   };
 

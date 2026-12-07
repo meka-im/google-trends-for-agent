@@ -7,6 +7,7 @@ import { supportsVolumeWindow } from './volume-types.js';
 import type { CalibrationPoint } from './calibration.js';
 
 import { GTrendsError } from './core.js';
+import { BASELINE_CATALOG_REVISION } from './baseline-catalog.js';
 import type { BatchResult, BatchRound, BatchReading } from './batch-types.js';
 
 function original(saved: SavedQuery, keyword: string) {
@@ -95,7 +96,7 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
   const requested = new Set(record.terms.map(normalizeTerm));
   const candidates = refs.available.filter(a => !requested.has(normalizeTerm(a.term)));
   const pinned = refs.pinned ? refs.lookup(refs.pinned) : undefined;
-  const state: BatchResult = { requestId, series: [], rounds: [], runs: [], complete: false };
+  const state: BatchResult = { requestId, baselineCatalogRevision: BASELINE_CATALOG_REVISION, series: [], rounds: [], runs: [], complete: false };
   const latest = new Map<string, BatchReading>();
   const done = (v?: BatchReading) => v?.traffic.average != null || v?.below != null;
   const put = (v: BatchReading) => latest.set(normalizeTerm(v.keyword), v);
@@ -219,6 +220,7 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
         if (calibrated.traffic.average !== null) put({ ...calibrated, via: reference.keyword, anchor: basis.anchor });
       }
     }
+    const calibratedInRound = batch.some(t => done(latest.get(normalizeTerm(t.keyword))));
     const unattemptedPinned = refs.pinned ? pending.filter(t => !attempted.has(normalizeTerm(t.keyword)) && !done(latest.get(normalizeTerm(t.keyword)))) : [];
     if (refs.pinned) {
       if (unattemptedPinned.length > 0) {
@@ -229,17 +231,24 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
       break;
     }
     batch = pending.filter(t => !done(latest.get(normalizeTerm(t.keyword)))).slice(0,4);
+    if (!batch.length) break;
     const hints = batch.map(t => latest.get(normalizeTerm(t.keyword))?.anchorTargetDaily).filter((v): v is number => Boolean(v));
     const targetDaily = hints.length ? Math.exp(hints.reduce((sum, v) => sum + Math.log(v), 0) / hints.length) : undefined;
     const untried = candidates.filter(a => !tried.has(normalizeTerm(a.term)));
-    const next = targetDaily ? nearest(targetDaily, untried) : mean(settledBase) < 3 ? nearest(info.daily * 30, untried) : (nearest(info.daily / 30, untried) ?? untried[0]);
-    if (!next || (round === 2 && !targetDaily && mean(settledBase) >= 3)) break;
+    const lowerUntried = untried.filter(a => anchorDailySearches(a)! < info.daily);
+    const baseMean = settledBase.length ? mean(settledBase) : 0;
+    const next = targetDaily
+      ? nearest(targetDaily, untried)
+      : baseMean < 3
+        ? nearest(info.daily * 30, untried)
+        : (nearest(info.daily / 30, lowerUntried) ?? lowerUntried[0]);
+    if (!next || (round === 2 && !targetDaily && baseMean >= 3 && !calibratedInRound)) break;
     anchor = next;
   }
   for (const term of terms) if (!state.error && !latest.has(normalizeTerm(term.keyword))) {
     put(estimateVolume(term.keyword, [], [], filter, state.rounds.length ? 'samples' : 'baseline'));
   }
-  state.complete = !state.error;
+  state.complete = !state.error && terms.every(t => done(latest.get(normalizeTerm(t.keyword))));
   await store();
   return state;
 }

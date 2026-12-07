@@ -8,7 +8,7 @@ import { ACTOR_REQUEST_PROTOCOL, ACTOR_RESPONSE_KEY, storedSnapshotSchema, type 
 import { baselinesForActor, defaultAnchorFor } from './traffic.js';
 import { BASELINE_CATALOG_REVISION } from './baseline-catalog.js';
 import { currentMekaBaselineVersion } from './dsh-baselines.js';
-import { projectAskEnvelope, type GtfaTool, type ToolLiveSettings } from './tools.js';
+import { projectAskEnvelope, projectNowEnvelope, type GtfaTool, type ToolLiveSettings } from './tools.js';
 import { projectSnapshotPoints } from './snapshot-calibration.js';
 import { formatCacheAgeSuffix } from './trends-snapshot.js';
 import { parseActorRuntime } from './actor-runtime.js';
@@ -258,17 +258,20 @@ export function rewriteActorErrorMessage(result: Record<string, unknown>): Recor
   return { ...result, error: { ...err, message: nextMessage } };
 }
 
-const ACTOR_CACHE_SCHEMA_VERSION = 3;
+export const ACTOR_CACHE_SCHEMA_VERSION = 4;
 
 function canonicalizeCacheInput(name: GtfaTool['name'], input: Record<string, unknown>, geo: string, calibrates: boolean, cloudSettings: Record<string, unknown>) {
-  const { fresh: _fresh, timeoutMs: _timeoutMs, svg: _svg, points: _points, full: _full, ...rest } = input;
+  const { fresh: _fresh, timeoutMs: _timeoutMs, svg: _svg, points: _points, full: _full, relatedLimit: _relatedLimit, ...rest } = input;
   const normalized: Record<string, unknown> = {
-    time: 'now 7-d',
+    ...(name === 'trends_now' ? { geos: 'default', hours: 24, limit: 10 } : { time: 'now 7-d' }),
     ...(name === 'trends_ask' ? { validate: false } : {}),
     ...(name === 'trends_compare' ? { calibrate: false } : {}),
     ...rest,
-    geo: geo.trim().toUpperCase(),
+    ...(name === 'trends_now' ? {} : { geo: geo.trim().toUpperCase() }),
   };
+  if (name === 'trends_now' && Array.isArray(normalized.geos)) {
+    normalized.geos = normalized.geos.map(g => String(g).trim().toUpperCase());
+  }
   if (typeof normalized.term === 'string') normalized.term = normalized.term.trim().toLowerCase().replace(/\s+/g, ' ');
   if (Array.isArray(normalized.keywords)) {
     normalized.keywords = normalized.keywords.map(k => String(k).trim().toLowerCase().replace(/\s+/g, ' '));
@@ -343,7 +346,7 @@ export async function callActorTool(client: OnDemandActorClient, options: {
   const cloudSettings = { defaultGeo: settings.defaultGeo, anchor: settings.anchor,
     baselines: legacyActorCalibrates ? baselinesForActor(geo, settings.baselines) : settings.baselines,
     cache: settings.cache, charts: settings.chartDir !== null };
-  const cacheable = name === 'trends_ask' || name === 'trends_snapshot' || name === 'trends_compare';
+  const cacheable = name === 'trends_ask' || name === 'trends_snapshot' || name === 'trends_compare' || name === 'trends_now';
   const cacheKeyPayload = [
     ACTOR_CACHE_SCHEMA_VERSION,
     currentMekaBaselineVersion(),
@@ -367,6 +370,20 @@ export async function callActorTool(client: OnDemandActorClient, options: {
       if (input.full === true) {
         const meta = row(envelope.meta);
         if (typeof meta.regionsTotal === 'number' || typeof meta.regionMovesTotal === 'number') return false;
+      }
+    }
+    if (name === 'trends_now') {
+      const wantFull = input.full === true;
+      const wantLimit = typeof input.relatedLimit === 'number' ? input.relatedLimit : 5;
+      const byGeo = Array.isArray(envelope.byGeo) ? envelope.byGeo : [];
+      for (const geoEntry of byGeo) {
+        const items = Array.isArray(row(geoEntry).items) ? (row(geoEntry).items as unknown[]) : [];
+        for (const item of items) {
+          const it = row(item);
+          if (typeof it.relatedQueriesTotal === 'number' && (wantFull || (Array.isArray(it.relatedQueries) && wantLimit > it.relatedQueries.length))) {
+            return false;
+          }
+        }
       }
     }
     return true;
@@ -400,7 +417,9 @@ export async function callActorTool(client: OnDemandActorClient, options: {
       ? { ...input, svg: true, points: true }
       : name === 'trends_ask'
         ? { ...input, points: true, full: true }
-        : input;
+        : name === 'trends_now'
+          ? { ...input, full: true }
+          : input;
     const output = await client.call(options.token, options.actorId, {
       protocol: ACTOR_REQUEST_PROTOCOL, name, input: actorInput,
       settings: cloudSettings, history: history.slice(0, 12),
@@ -433,6 +452,11 @@ export async function callActorTool(client: OnDemandActorClient, options: {
     result = projectSnapshotPoints(result, input.points === true);
   } else if (name === 'trends_ask') {
     result = projectAskEnvelope(structuredClone(result), { points: input.points === true, full: input.full === true });
+  } else if (name === 'trends_now') {
+    result = projectNowEnvelope(structuredClone(result), {
+      ...(typeof input.relatedLimit === 'number' ? { relatedLimit: input.relatedLimit } : {}),
+      full: input.full === true,
+    });
   }
   throwIfAborted(options.signal);
   return result;

@@ -137,7 +137,7 @@ export function describeActorRuntimeDrift(
   if (cmp !== null && cmp > 0) {
     return {
       status: 'plugin-behind',
-      warning: `Client v${pluginVersion} is behind Apify Actor v${runtime.version}; upgrade google-trends-for-agent and restart dsh.`,
+      warning: `Running client v${pluginVersion} in memory is behind Apify Actor v${runtime.version}; upgrade or restart dsh to load the new version.`,
     };
   }
   if (runtime.baselineCatalogRevision !== baselineCatalogRevision) {

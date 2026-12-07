@@ -29,7 +29,7 @@ describe('MCP offline', () => {
     const client = await connect();
     const { tools } = await client.listTools();
     const props = Object.fromEntries(tools.map(t => [t.name, Object.keys((t.inputSchema as { properties: object }).properties).sort()]));
-    expect(props).toEqual({ trends_ask: ['fresh', 'full', 'geo', 'points', 'term', 'time', 'timeoutMs', 'validate'], trends_compare: ['calibrate', 'fresh', 'geo', 'keywords', 'time', 'timeoutMs'], trends_now: ['geos', 'hours', 'limit', 'timeoutMs'], trends_snapshot: ['anchor', 'fresh', 'geo', 'points', 'svg', 'term', 'time', 'timeoutMs', 'tz'] });
+    expect(props).toEqual({ trends_ask: ['fresh', 'full', 'geo', 'points', 'term', 'time', 'timeoutMs', 'validate'], trends_compare: ['calibrate', 'fresh', 'geo', 'keywords', 'time', 'timeoutMs'], trends_now: ['full', 'geos', 'hours', 'limit', 'relatedLimit', 'timeoutMs'], trends_snapshot: ['anchor', 'fresh', 'geo', 'points', 'svg', 'term', 'time', 'timeoutMs', 'tz'] });
     for (const t of tools) expect((t.inputSchema.properties as Record<string, Record<string, unknown>>).timeoutMs).toMatchObject({ type: 'integer', minimum: 1000, maximum: 60000 });
     for (const t of tools) expect(t.description).toMatch(/Output: ok, schemaVersion/);
     expect(tools.find(t => t.name === 'trends_ask')!.description).toMatch(/Breakout.*full=true/s);
@@ -101,7 +101,9 @@ describe('MCP offline', () => {
     expect(r.structuredContent).toMatchObject({ ok: true, schemaVersion: SCHEMA_VERSION, status: 'ok', hours: 24, geos: ['SG'], summary: { geos: 1, ok: 1, failed: 0 } });
     const sg = (r.structuredContent!.byGeo as { geo: string; ok: boolean; items: Record<string, unknown>[] }[])[0];
     expect(sg.geo).toBe('SG'); expect(sg.items.length).toBe(3);
-    expect(Object.keys(sg.items[0]).sort()).toEqual(['active', 'categories', 'endedAt', 'growthPct', 'link', 'newsCount', 'query', 'rank', 'relatedQueries', 'startedAt', 'title', 'traffic', 'trafficLabel'].sort());
+    expect(Object.keys(sg.items[0]).sort()).toEqual(['active', 'categories', 'endedAt', 'growthPct', 'link', 'newsCount', 'query', 'rank', 'relatedQueries', 'relatedQueriesTotal', 'startedAt', 'title', 'traffic', 'trafficLabel'].sort());
+    expect((sg.items[0].relatedQueries as unknown[]).length).toBeLessThanOrEqual(5);
+    expect(sg.items[0].relatedQueriesTotal as number).toBeGreaterThan(5);
     expect(JSON.parse((r.content as { text: string }[])[0].text)).toEqual(r.structuredContent);
   });
   it('supports per-geo list defaults', async () => {

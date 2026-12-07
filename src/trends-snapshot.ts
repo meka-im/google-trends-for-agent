@@ -228,6 +228,17 @@ export function verdictFor(snap: TermSnapshot, traffic: { average?: number | nul
   const reasons: string[] = [];
   if (snap.status === 'blocked') { reasons.push(snap.error?.code ?? 'BLOCKED'); return { label: 'blocked' as const, confidence: 'low' as const, reasons, prioritize: false, ruleVersion: VERDICT_RULE_VERSION, basis }; }
   if (snap.status === 'error' || snap.status === 'no_data' || isLowSample(snap) || !values.some(v => v > 0)) { reasons.push(snap.error?.message ?? (isLowSample(snap) ? LOW_SAMPLE_WARNING : 'No settled search interest')); return { label: 'no_data' as const, confidence: 'low' as const, reasons, prioritize: false, ruleVersion: VERDICT_RULE_VERSION, basis }; }
+  if (snap.popular.length === 0 && snap.rising.length === 0 && gapRatio >= 0.5) {
+    reasons.push('No related queries and >=50% settled sampling gaps');
+    return {
+      label: 'no_data' as const,
+      confidence: 'low' as const,
+      reasons,
+      prioritize: false,
+      ruleVersion: VERDICT_RULE_VERSION,
+      basis,
+    };
+  }
   const sparseShortWindow = isSparseShortWindow(snap.interest.points, values, snap.filter);
   const shortHourly = /^now \d+-H$/.test(snap.filter.time);
   const zeroFraction = values.length ? values.filter(v => v === 0).length / values.length : 0;
@@ -239,7 +250,7 @@ export function verdictFor(snap: TermSnapshot, traffic: { average?: number | nul
     reasons.push('More than half of settled buckets are sampling gaps; trend verdict suppressed');
   } else if (spike) {
     label = 'spiking';
-    reasons.push(`Fresh spike: last points avg ${spike.recent.toFixed(0)} vs earlier avg ${spike.baseline.toFixed(1)} (${spike.ratio.toFixed(1)}×)`);
+    reasons.push(`Fresh spike: last points avg ${spike.recent.toFixed(0)} vs earlier avg ${spike.baseline.toFixed(1)} (${spike.ratio.toFixed(1)}×); recheck in ~${spike.recheckAfterMin} min`);
   } else {
     const split = Math.ceil(values.length / 2), early = mean(values.slice(0, split)), tail = mean(values.slice(split));
     if (snap.rising.some(r => r.breakout)) { label = 'rising'; reasons.push('Breakout related queries'); }
@@ -300,7 +311,7 @@ export async function trafficSnapshotEnvelope(snap: TermSnapshot, opts: TrafficE
   // surface its code so one-off batches halt while keeping the primary data.
   const blockedWeek = weekSnap && weekSnap !== snap && ['BLOCKED', 'RATE_LIMITED'].includes(weekSnap.error?.code ?? '');
   const blockError = ['BLOCKED', 'RATE_LIMITED'].includes(snap.error?.code ?? '') ? snap.error : blockedWeek ? weekSnap.error : undefined;
-  const status = blockError ? 'blocked' as const : snap.status;
+  let status = blockError ? 'blocked' as const : snap.status;
   const error = blockError ?? snap.error;
   const geoLabel = filter.geo || 'Worldwide';
   const anchor7d = week ? week.anchor : baselineAnchor(opts.weekAnchor?.trim() || defaultAnchorFor('now 7-d', opts.baselines, filter.geo), filter, opts.baselines);
@@ -328,6 +339,16 @@ export async function trafficSnapshotEnvelope(snap: TermSnapshot, opts: TrafficE
     ...(snap.popular.length > 0 || snap.rising.length > 0 ? { note: RELATED_TABLES_NOTE } : {}),
   };
   const verdict = verdictFor(blockError ? { ...snap, status: 'blocked', error: blockError } : snap, traffic);
+  const suppressUnreliableTraffic = verdict.label === 'no_data' || verdict.basis.gapRatio >= 0.5;
+  const effectiveTraffic = suppressUnreliableTraffic ? nullTraffic(primary.gapCount) : traffic;
+  const effectiveTrafficAverage = suppressUnreliableTraffic ? null : primary.trafficAverage;
+  const effectiveAnchor = suppressUnreliableTraffic ? { ...primary.anchor, ratio: null } : primary.anchor;
+  const effectiveSeriesTraffic = suppressUnreliableTraffic ? primary.seriesTraffic.map(() => null) : primary.seriesTraffic;
+  if (suppressUnreliableTraffic) {
+    verdict.basis.source = 'interest_score_only';
+    verdict.prioritize = false;
+    if (verdict.label === 'no_data' && status === 'ok') status = 'no_data';
+  }
   let chartWarning = false;
   const writeChart = async (svg: string, id: string): Promise<{ path: string | null; reason?: string }> => {
     if (opts.chartDir === null) return { path: null, reason: 'chart output disabled (chartDir=null)' };
@@ -365,16 +386,17 @@ export async function trafficSnapshotEnvelope(snap: TermSnapshot, opts: TrafficE
         ...(weekChartWrite.path === null ? { reason: weekChartWrite.reason ?? '7-day window unavailable' } : {}),
       }
     : { svg: '', path: null, reason: weekChartWrite.reason ?? '7-day window unavailable' };
-  const traffic7d = week ? week.traffic : nullTraffic();
+  const effectiveAnchor7d = weekSnap === snap ? effectiveAnchor : anchor7d;
+  const traffic7d = week ? (weekSnap === snap ? effectiveTraffic : week.traffic) : nullTraffic();
   const ok = ['ok', 'no_data', 'partial'].includes(status);
-  const summary = formatSnapshotSummary(snap.term, status, filter, primary.trafficAverage, primary.anchor.ratio, anchorTerm, verdict.label, { cached: opts.cached, ageMin: opts.ageMin });
+  const summary = formatSnapshotSummary(snap.term, status, filter, effectiveTrafficAverage, effectiveAnchor.ratio, anchorTerm, verdict.label, { cached: opts.cached, ageMin: opts.ageMin });
   return {
     ok, schemaVersion: 1 as const, status, term: snap.term, summary,
     filter: { geo: filter.geo, time: filter.time, category: filter.category, property: filter.property || 'web' },
     ...(/^now \d+-H$/.test(filter.time) ? { windowNote: SHORT_HOURLY_WINDOW_NOTE } : {}),
-    anchor: primary.anchor, anchor7d, traffic,
+    anchor: effectiveAnchor, anchor7d: effectiveAnchor7d, traffic: effectiveTraffic,
     series: {
-      points: primary.termMarked.map((p, i) => ({ t: p.time, score: p.value, traffic: primary.seriesTraffic[i], ...(p.gap ? { gap: true } : {}) })),
+      points: primary.termMarked.map((p, i) => ({ t: p.time, score: p.value, traffic: effectiveSeriesTraffic[i], ...(p.gap ? { gap: true } : {}) })),
       anchorPoints: primary.anchorMarked.map(p => ({ t: p.time, score: p.value })),
     },
     chart,
