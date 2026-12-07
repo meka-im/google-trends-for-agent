@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runDoctor } from '../src/doctor.js';
+import { formatDoctor } from '../src/doctor-cli.js';
+import { queryTrends } from '../src/api.js';
+import { TrendsClient } from '../src/client.js';
 import type { TrendsResponse } from '../src/api.js';
 import type { Transport } from '../src/transport.js';
 const response = (status = 200, body = '', headers: Record<string, string> = {}) => ({ status, body, headers });
@@ -47,6 +50,120 @@ describe('gtfa doctor', () => {
     const rate = await runDoctor({ env: {}, nodeVersion: 'v20.0.0', transport: okTransport, query: async () => ({ status: 'error', input: {}, error: { code: 'RATE_LIMITED', message: 'rate limit' }, meta: { upstreamRequests: 1, durationMs: 1, warnings: [], fetchedAt: '2026-01-01T00:00:00.000Z' } }) });
     expect(rate.ok).toBe(false);
     expect(rate.checks[3]).toMatchObject({ name: 'fetch', ok: false, detail: expect.stringContaining('RATE_LIMITED'), hint: expect.stringContaining('retryAfterSec') });
+  });
+
+  it('does not re-bootstrap or retry after a successful explore hits a widget 429', async () => {
+    const requests: string[] = [];
+    const transport: Transport = async request => {
+      const path = new URL(request.url).pathname;
+      requests.push(`${request.method ?? 'GET'} ${path}`);
+      if (request.method === 'HEAD') return response(200, '', { 'set-cookie': 'NID=diagnostic; Path=/' });
+      if (path === '/trends/api/explore') return response(200, ")]}'\n" + JSON.stringify({ widgets: [{
+        id: 'TIMESERIES', token: 'fixture-token', request: {
+          comparisonItem: [{ complexKeywordsRestriction: { keyword: [{ value: 'gpts' }] } }],
+          requestOptions: { property: '', category: 0 },
+        },
+      }] }));
+      if (path === '/trends/api/widgetdata/multiline') return response(429);
+      throw new Error(`Unexpected diagnostic path: ${path}`);
+    };
+    const client = new TrendsClient({ transport, minIntervalMs: 0, sleep: async () => {} });
+    const result = await runDoctor({ env: {}, transport,
+      query: input => queryTrends(input, { client }),
+    });
+    expect(result.ok).toBe(false);
+    const fetchResult = result.checks.find(check => check.name === 'fetch');
+    expect(fetchResult?.detail).toContain('RATE_LIMITED');
+    expect(fetchResult?.detail).not.toContain('Wait a few seconds');
+    expect(fetchResult).not.toHaveProperty('retryAfterSec');
+    expect(fetchResult?.hint).toContain('not provided');
+    expect(fetchResult?.hint).toContain('HTTPS_PROXY');
+    expect(formatDoctor(result)).not.toContain('Wait a few seconds');
+    expect(requests).toEqual([
+      'HEAD /trends/', // reachability succeeds; it does not prove widget access
+      'HEAD /trends/', 'GET /trends/api/explore', 'GET /trends/api/widgetdata/multiline',
+    ]);
+  });
+
+  it('preserves a widget retry-after in structured diagnostics and the human hint', async () => {
+    const result = await runDoctor({ env: {}, transport: okTransport,
+      query: async () => ({ status: 'error', input: {},
+        error: { code: 'RATE_LIMITED', message: 'widget limited', retryAfterSec: 60 },
+        meta: { upstreamRequests: 3, durationMs: 1, warnings: [], fetchedAt: '2026-01-01T00:00:00.000Z' } }),
+    });
+    const fetch = result.checks.find(check => check.name === 'fetch');
+    expect(fetch).toMatchObject({ ok: false, retryAfterSec: 60 });
+    expect(fetch?.hint).toContain('60');
+  });
+
+  it('does not invent a cooldown when the upstream omits Retry-After', async () => {
+    const result = await runDoctor({ env: {}, transport: okTransport,
+      query: async () => ({ status: 'error', input: {},
+        error: { code: 'RATE_LIMITED', message: 'widget limited' },
+        meta: { upstreamRequests: 3, durationMs: 1, warnings: [], fetchedAt: '2026-01-01T00:00:00.000Z' } }),
+    });
+    const fetch = result.checks.find(check => check.name === 'fetch');
+    expect(fetch).not.toHaveProperty('retryAfterSec');
+    expect(fetch?.hint).toContain('not provided');
+  });
+
+  it.each([
+    ['delta seconds', '60', undefined, 60],
+    ['HTTP date', 'Thu, 01 Jan 2026 00:01:00 GMT', '2026-01-01T00:00:00Z', 60],
+  ])('retains reachability Retry-After %s and skips the fetch', async (_label, value, clock, seconds) => {
+    if (clock) vi.spyOn(Date, 'now').mockReturnValue(Date.parse(clock));
+    try {
+      const query = vi.fn(okQuery);
+      const result = await runDoctor({ env: {},
+        transport: async () => response(429, '', { 'Retry-After': value! }), query });
+      expect(query).not.toHaveBeenCalled();
+      expect(result.checks.find(check => check.name === 'reachability')).toMatchObject({ retryAfterSec: seconds });
+      expect(result.checks.find(check => check.name === 'fetch')).toMatchObject({ retryAfterSec: seconds });
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it('retains Retry-After on reachability challenge (BLOCKED) responses and propagates it to skipped fetch', async () => {
+    const query = vi.fn(okQuery);
+    const result = await runDoctor({ env: {},
+      transport: async () => response(302, '', { location: 'https://www.google.com/sorry/index', 'Retry-After': '45' }), query });
+    expect(query).not.toHaveBeenCalled();
+    const reachability = result.checks.find(check => check.name === 'reachability');
+    const fetchResult = result.checks.find(check => check.name === 'fetch');
+    expect(reachability).toMatchObject({ ok: false, retryAfterSec: 45 });
+    expect(fetchResult).toMatchObject({ ok: false, retryAfterSec: 45 });
+    expect(reachability?.hint).toContain('45');
+    expect(fetchResult?.hint).toContain('45');
+  });
+
+  it.each([
+    ['explicit zero', '0', undefined],
+    ['elapsed HTTP date', 'Thu, 01 Jan 2026 00:00:00 GMT', '2026-01-01T00:01:00Z'],
+  ])('clamps %s Retry-After to 0 without omitting retryAfterSec', async (_label, value, clock) => {
+    if (clock) vi.spyOn(Date, 'now').mockReturnValue(Date.parse(clock));
+    try {
+      const query = vi.fn(okQuery);
+      const result = await runDoctor({ env: {},
+        transport: async () => response(429, '', { 'Retry-After': value }), query });
+      expect(query).not.toHaveBeenCalled();
+      const reachability = result.checks.find(check => check.name === 'reachability');
+      const fetchResult = result.checks.find(check => check.name === 'fetch');
+      expect(reachability).toMatchObject({ ok: false, retryAfterSec: 0 });
+      expect(fetchResult).toMatchObject({ ok: false, retryAfterSec: 0 });
+      expect(reachability?.hint).toContain('elapsed (0 seconds)');
+      expect(fetchResult?.hint).toContain('elapsed (0 seconds)');
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it.each(['-5', 'not-a-date'])('omits retryAfterSec for unparseable or negative Retry-After %s', async value => {
+    const query = vi.fn(okQuery);
+    const result = await runDoctor({ env: {},
+      transport: async () => response(429, '', { 'Retry-After': value }), query });
+    expect(query).not.toHaveBeenCalled();
+    const reachability = result.checks.find(check => check.name === 'reachability');
+    const fetchResult = result.checks.find(check => check.name === 'fetch');
+    expect(reachability).not.toHaveProperty('retryAfterSec');
+    expect(fetchResult).not.toHaveProperty('retryAfterSec');
+    expect(reachability?.hint).toContain('not provided');
   });
 
   it.each([

@@ -28,7 +28,7 @@ Pin a published npm version or git commit if a review process requires an immuta
 | `gtfa compare <kw> [<kw> ...]` | `--url URL` (repeatable), `--geo`, `--time`, `--start YYYY-MM-DD`, `--end YYYY-MM-DD`, `--types LIST`, `--calibrate`, `--egress local\|actor-public\|actor-own`, `--actor ID`, `--format json\|csv`, `--json`, `--timeout MS`, `--retries N`, `--min-interval MS`, `--pretty`, `--help`, `--version` | Relative interest for 1–5 distinct keywords (optional `--calibrate` attaches `batchVolume`). The default `--query` mode is the same command. |
 | `gtfa now --geo US` | `--geo US,SG,JP`, `--all-geos`, `--default-geos`, `--list-geos`, `--hours 4\|24\|48\|168`, `--min-volume N`, `--category 18,17`, `--limit N`, `--lang en`, `--egress local\|actor-public\|actor-own`, `--actor ID`, `--format json\|csv`, `--json`, `--pretty`, `--timeout MS`, `--min-interval MS`, `--help` | Trending Now by country. `--hours` is the Trending Now window, not the Explore `--time` range. |
 | `gtfa baselines` | `--sync`, `--store DIR`, `--json`, `--pretty`, `--help` | Inspect active MEKA v1 calibration baselines status or manually sync from `meka.im`. |
-| `gtfa doctor` | `--timeout MS`, `--json`, `--pretty`, `--help` | Checks Node.js >= 20, Google Trends reachability, proxy mode, and one live `gpts` US 24h fetch. `--timeout` accepts 1000–60000 and defaults to 8000 ms for each network check; a challenge or HTTP 429 skips the live fetch. Exit 0 only when all checks pass. |
+| `gtfa doctor` | `--timeout MS`, `--json`, `--pretty`, `--help` | Checks Node.js >= 20, Google Trends reachability, proxy mode, and one live `gpts` US 24h fetch with no automatic retries. `--timeout` accepts 1000–60000 and defaults to 8000 ms for each network check; a challenge or HTTP 429 in reachability skips the live fetch. Supplied cooldowns are preserved as `checks[].retryAfterSec`. Exit 0 only when all checks pass. |
 
 Examples below assume a global `gtfa`; without one, replace `gtfa` with `npx -y -p google-trends-for-agent gtfa`. `--types` accepts `interestOverTime`, `interestByCity`, `interestByMetro`, `interestBySubregion`, `relatedQueries`, or `relatedTopics`. `--start` and `--end` must be used together; do not combine Explore URLs with `--query`. Defaults are US, `now 7-d`, web, category 0, except where a command says otherwise. `compare` and the default `--query` mode honor omitted `geo`, `time`, `category`, `property`, and `locale` (`hl`) from `gtfa.config.json`; `GTFA_GEO` and `GTFA_TIME` supply their respective environment defaults. Explore URL plans keep the URL's filters, and explicit dates keep their dates. Chart time zones resolve as explicit `--tz` / `tz`, then `GTFA_TZ`, then `UTC`.
 
@@ -109,6 +109,32 @@ curl -I https://trends.google.com
 ```
 
 If `npx …` exits non-zero with empty stdout/stderr, the npm package fetch failed before gtfa started; inspect the npm debug log (typically `~/.npm/_logs/`). **MCP fails to start** means npx/npm errors or EOF before the handshake. **MCP started but a tool fetch failed** means the handshake and `tools/list` succeed, but the tool returns `NETWORK_ERROR`, `RATE_LIMITED`, or another upstream error. Use `gtfa doctor --json` for the latter.
+
+### Reachability passes but a curve request returns HTTP 429
+
+A local query can successfully reach `HEAD /trends/` and `GET /trends/api/explore`
+while `GET /trends/api/widgetdata/multiline` returns HTTP 429. Successful bootstrap
+and explore requests prove network reachability; they do not establish access to
+the actual interest series, and a rate-limited failure never establishes zero search
+interest.
+
+Normal retried queries can rotate across regional `trends.google.*` origins on
+`RATE_LIMITED`, whereas `gtfa doctor` intentionally stays single-attempt
+(`maxRetries: 0`) so diagnostics never amplify upstream limits. A widget rate
+limit ends that diagnostic query without another bootstrap, explore, or widget
+attempt. Both reachability `BLOCKED` challenges and `RATE_LIMITED` HTTP 429
+responses preserve supplied `Retry-After` headers (delta-seconds or HTTP-date,
+clamping valid elapsed dates to `0`) on the affected `checks[]` entries as
+`retryAfterSec`, and the text hint surfaces the wait time or an egress proxy
+option (`HTTPS_PROXY` / `HTTP_PROXY`). When `Retry-After` is missing or
+unparseable, `retryAfterSec` stays absent and the hint explicitly notes the
+unknown cooldown; back off conservatively before a later diagnostic attempt.
+
+For a report, include the package version, Node version, selected local route
+(without credentials), query/geo/window, failing endpoint **path**, response status,
+and `Retry-After` when present. Omit cookies, proxy credentials, and widget tokens
+from URLs or traces. These diagnostics report the upstream limit; they do not
+guarantee that a subsequent request will be accepted.
 
 ## dsh plugin
 
