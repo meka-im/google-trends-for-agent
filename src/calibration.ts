@@ -4,7 +4,19 @@ import type { TrafficEstimate } from './volume-types.js';
 export type { TrafficEstimate } from './volume-types.js';
 
 /** A shared-scale (0–100) point from a Trends comparison. */
-export interface CalibrationPoint { time: string; value: number }
+export interface CalibrationPoint { time: string; value: number; hasData?: boolean }
+
+/** Project one upstream timeline point slot into a CalibrationPoint, preserving `hasData: false` only. */
+export function toCalibrationPoint(
+  point: { time: string; values: readonly number[]; hasData?: readonly boolean[] },
+  slot = 0,
+): CalibrationPoint {
+  return {
+    time: point.time,
+    value: point.values[slot] ?? 0,
+    ...(point.hasData?.[slot] === false ? { hasData: false } : {}),
+  };
+}
 
 export interface CalibrationOptions {
   filter: TrendsFilter;

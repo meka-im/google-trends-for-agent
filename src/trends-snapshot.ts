@@ -5,10 +5,10 @@ import { queryTrends, type TrendsResponse } from './api.js';
 import { isAbortError } from './transport.js';
 import { renderTrafficChart, type TrafficChartPoint } from './chart.js';
 import { filterInput, resolveFilter, settledPoints, type TrendsFilter } from './filter.js';
-import { settledNonGapPoints } from './gaps.js';
+import { detectFreshSpike, isSparseShortWindow, settledNonGapPoints, SPARSE_SHORT_WINDOW_WARNING } from './gaps.js';
 import { gateLowSample, isLowSample, LOW_SAMPLE_WARNING, normalizeKeyword, SnapshotStore, type TermSnapshot } from './snapshot.js';
 import { anchorDailySearches, baselineScopeMismatch, defaultAnchorFor, findAnchor, type Baselines } from './traffic.js';
-import { calibrateTraffic, nullTraffic, round2 } from './calibration.js';
+import { calibrateTraffic, nullTraffic, round2, toCalibrationPoint } from './calibration.js';
 import type { InterestOverTime, RelatedQueries } from './core.js';
 import { resolveTimeZone } from './timezone.js';
 
@@ -65,13 +65,6 @@ const shortTime = (time: string) => ({
 } as Record<string, string>)[time] ?? time;
 const errorNote = (e?: TrendsResponse['error']) => e ? { error: { code: e.code, message: e.message, ...(e.retryAfterSec !== undefined ? { retryAfterSec: e.retryAfterSec } : {}) } } : {};
 
-/** Fresh-spike heuristic shared with trends_ask validation (short windows only). */
-function detectSpike(values: number[], filter: Pick<TrendsFilter, 'time'>): { ratio: number; baseline: number; recent: number } | undefined {
-  if (!/^now \d+-[dH]$/.test(filter.time) || /^now 7-d$/.test(filter.time) || values.length < 8) return;
-  const recentVals = values.slice(-2), base = mean(values.slice(0, -2)), recent = Math.max(mean(recentVals), recentVals[recentVals.length - 1]);
-  if (recent >= 20 && recent >= base + 15 && recent >= 3 * Math.max(base, 1)) return { ratio: recent / Math.max(base, 1), baseline: base, recent };
-}
-
 /** Fetch the shared-scale term+anchor comparison and the term's related queries in one logical query. */
 export async function snapshotTrafficTerm(term: string, opts: TrafficSnapshotOptions = {}): Promise<TermSnapshot> {
   resolveTimeZone(opts.timeZone);
@@ -85,8 +78,8 @@ export async function snapshotTrafficTerm(term: string, opts: TrafficSnapshotOpt
   }
   const timeline = (r.data?.interestOverTime as InterestOverTime | undefined)?.timeline ?? [];
   const anchorIndex = same ? 0 : 1;
-  const points = timeline.map(p => ({ time: p.time, value: p.values[0] ?? 0 }));
-  const anchorPoints = timeline.map(p => ({ time: p.time, value: p.values[anchorIndex] ?? 0 }));
+  const points = timeline.map(p => toCalibrationPoint(p, 0));
+  const anchorPoints = timeline.map(p => toCalibrationPoint(p, anchorIndex));
   const byQuery = r.data?.relatedQueriesByQuery as { query: string; top: RelatedQueries['top'] | null; rising: RelatedQueries['rising'] | null }[] | undefined;
   const first = byQuery?.[0];
   const single = r.data?.relatedQueries as RelatedQueries | undefined;
@@ -193,12 +186,19 @@ function calibrate(snap: TermSnapshot, opts: TrafficEnvelopeOptions) {
   };
 }
 
-export function verdictFor(snap: TermSnapshot, traffic: { settledLatest: number | null }) {
+export function verdictFor(snap: TermSnapshot, traffic: { settledLatest: number | null }): {
+  label: 'blocked' | 'no_data' | 'rising' | 'spiking' | 'steady' | 'flat';
+  confidence: 'low' | 'mid' | 'high';
+  reasons: string[];
+  prioritize: boolean;
+  warnings?: string[];
+} {
   const values = settledNonGapPoints(snap.interest.points, snap.filter).map(p => p.value);
   const reasons: string[] = [];
   if (snap.status === 'blocked') { reasons.push(snap.error?.code ?? 'BLOCKED'); return { label: 'blocked' as const, confidence: 'low' as const, reasons, prioritize: false }; }
   if (snap.status === 'error' || snap.status === 'no_data' || isLowSample(snap) || !values.some(v => v > 0)) { reasons.push(snap.error?.message ?? (isLowSample(snap) ? LOW_SAMPLE_WARNING : 'No settled search interest')); return { label: 'no_data' as const, confidence: 'low' as const, reasons, prioritize: false }; }
-  const spike = detectSpike(values, snap.filter);
+  const sparseShortWindow = isSparseShortWindow(snap.interest.points, values, snap.filter);
+  const spike = sparseShortWindow ? undefined : detectFreshSpike(values, snap.filter);
   let label: 'rising' | 'spiking' | 'steady' | 'flat' = 'flat';
   if (spike) { label = 'spiking'; reasons.push(`Fresh spike: last points avg ${spike.recent.toFixed(0)} vs earlier avg ${spike.baseline.toFixed(1)} (${spike.ratio.toFixed(1)}×)`); }
   else {
@@ -209,8 +209,14 @@ export function verdictFor(snap: TermSnapshot, traffic: { settledLatest: number 
     else if (Math.max(...values) >= 10 && tail >= early) { label = 'steady'; reasons.push('Settled peak >= 10 with no decline'); }
     else reasons.push('Insufficient sustained rise or decline');
   }
-  const confidence = label === 'spiking' ? 'mid' : values.length >= 12 ? 'high' : values.length >= 4 ? 'mid' : 'low';
-  return { label, confidence, reasons, prioritize: typeof traffic.settledLatest === 'number' && traffic.settledLatest >= 300 };
+  const confidence: 'low' | 'mid' | 'high' = label === 'spiking' ? 'mid' : values.length >= 12 ? 'high' : values.length >= 4 ? 'mid' : 'low';
+  return {
+    label,
+    confidence,
+    reasons,
+    prioritize: typeof traffic.settledLatest === 'number' && traffic.settledLatest >= 300,
+    ...(sparseShortWindow ? { warnings: [SPARSE_SHORT_WINDOW_WARNING] } : {}),
+  };
 }
 
 export function formatSnapshotSummary(
@@ -273,25 +279,44 @@ export async function trafficSnapshotEnvelope(snap: TermSnapshot, opts: TrafficE
     }),
   };
   const verdict = verdictFor(blockError ? { ...snap, status: 'blocked', error: blockError } : snap, traffic);
+  if (verdict.warnings?.length) warnings.push(...verdict.warnings);
   let chartWarning = false;
-  const writeChart = async (svg: string, id: string) => {
-    if (opts.chartDir === null) return null;
+  const writeChart = async (svg: string, id: string): Promise<{ path: string | null; reason?: string }> => {
+    if (opts.chartDir === null) return { path: null, reason: 'chart output disabled (chartDir=null)' };
     try {
       const dir = opts.chartDir ?? '.gtfa/charts';
       const path = join(dir, `${id}-${zoneSlug}.svg`);
       await mkdir(dir, { recursive: true });
       await writeFile(path, svg);
-      return path;
-    } catch {
+      return { path };
+    } catch (e) {
       if (!chartWarning) { warnings.push('chart file could not be written; chart.svg is empty unless svg=true'); chartWarning = true; }
-      return null;
+      const detail = e instanceof Error ? e.message : String(e);
+      return { path: null, reason: `chart write error: ${detail}` };
     }
   };
-  const chartPath = await writeChart(primary.svg, snap.id);
-  const weekChartPath = week ? (weekSnap === snap ? chartPath : await writeChart(week.svg, weekSnap!.id)) : null;
+  const weekUnavailableReason = opts.weekError
+    ? `7-day window unavailable: ${opts.weekError}`
+    : weekSnap && weekSnap !== snap
+      ? weekSnap.status === 'error'
+        ? `7-day window failed: ${weekSnap.error?.message ?? 'error'}`
+        : weekSnap.status === 'blocked'
+          ? `7-day window blocked: ${weekSnap.error?.message ?? 'blocked'}`
+          : '7-day window unavailable: empty 7-day interest series'
+      : '7-day window unavailable: no now 7-d snapshot';
+  const chartWrite = await writeChart(primary.svg, snap.id);
+  const weekChartWrite = week
+    ? (weekSnap === snap ? chartWrite : await writeChart(week.svg, weekSnap!.id))
+    : { path: null, reason: weekUnavailableReason };
   const includeSvg = opts.svg === true;
-  const chart = { svg: includeSvg ? primary.svg : '', path: chartPath };
-  const chart7d = week ? (weekSnap === snap ? chart : { svg: includeSvg ? week.svg : '', path: weekChartPath }) : { svg: '', path: null };
+  const chart = { svg: includeSvg ? primary.svg : '', path: chartWrite.path };
+  const chart7d: { svg: string; path: string | null; reason?: string } = week
+    ? {
+        svg: includeSvg ? week.svg : '',
+        path: weekChartWrite.path,
+        ...(weekChartWrite.path === null ? { reason: weekChartWrite.reason ?? '7-day window unavailable' } : {}),
+      }
+    : { svg: '', path: null, reason: weekChartWrite.reason ?? '7-day window unavailable' };
   const traffic7d = week ? week.traffic : nullTraffic();
   const ok = ['ok', 'no_data', 'partial'].includes(status);
   const summary = formatSnapshotSummary(snap.term, status, filter, primary.trafficAverage, primary.anchor.ratio, anchorTerm, verdict.label);

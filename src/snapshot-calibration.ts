@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { TrendsResponse } from './api.js';
-import { ANCHOR_WEAK_WARNING, round2, type CalibrationPoint } from './calibration.js';
+import { ANCHOR_WEAK_WARNING, nullTraffic, round2, toCalibrationPoint, type CalibrationPoint } from './calibration.js';
 import { renderTrafficChart, type TrafficChartPoint } from './chart.js';
 import type { InterestOverTime } from './core.js';
 import { retryAnchors } from './dashboard-single.js';
@@ -114,16 +114,18 @@ async function resolveChartTimeZone(explicit: string | undefined, chart: { svg: 
   return resolveTimeZone(undefined);
 }
 
+const SAMPLES_UNAVAILABLE_NOTE = 'Insufficient settled target samples for reliable calibration; traffic omitted';
+
 /** Extract numeric 0-100 timeline points per keyword from a raw TrendsResponse. */
 function batchSeriesFromResponse(keywords: string[], follow: TrendsResponse): Map<string, CalibrationPoint[]> {
   const timeline = (follow.data?.interestOverTime as InterestOverTime | undefined)?.timeline ?? [];
   return new Map(keywords.map((keyword, index) => [
     normalizeTerm(keyword),
     timeline.flatMap(point => {
-      const score = point.values[index] ?? 0;
-      return typeof point.time === 'string' && Number.isFinite(Date.parse(point.time)) &&
-        typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 100
-        ? [{ time: point.time, value: score }]
+      const cp = toCalibrationPoint(point, index);
+      return typeof cp.time === 'string' && Number.isFinite(Date.parse(cp.time)) &&
+        typeof cp.value === 'number' && Number.isFinite(cp.value) && cp.value >= 0 && cp.value <= 100
+        ? [cp]
         : [];
     }),
   ]));
@@ -226,9 +228,49 @@ export async function applySnapshotMultiTierCalibration(
             error: followStopError,
           }
         : undefined;
+    const samplesUnavailable = !rescuedByMultiTier &&
+      !estimate.anchor &&
+      !estimate.range &&
+      calibration.status === 'unavailable' &&
+      calibration.reasonCode === 'samples' &&
+      !cachedUsableCalibration;
+    const nextTraffic = samplesUnavailable ? nullTraffic(env.traffic.gapCount) : env.traffic;
+    const nextAnchor = samplesUnavailable
+      ? { ...env.anchor, ratio: null, note: SAMPLES_UNAVAILABLE_NOTE }
+      : env.anchor;
+    const nextVerdict = samplesUnavailable
+      ? { ...env.verdict, prioritize: false }
+      : env.verdict;
+    const effectiveStatus = elevatedError ? elevatedError.status : env.status;
+    const nextSummary = samplesUnavailable
+      ? formatSnapshotSummary(
+          snap.term,
+          effectiveStatus,
+          filter,
+          nextTraffic.average,
+          nextAnchor.ratio,
+          nextAnchor.term,
+          nextVerdict.label,
+        )
+      : env.summary;
+    const nextSeries = samplesUnavailable && Array.isArray(env.series?.points)
+      ? { ...env.series, points: env.series.points.map(p => ({ ...p, traffic: null })) }
+      : env.series;
+    const rawWarnings = Array.isArray(env.meta.warnings) ? env.meta.warnings : [];
+    const nextMeta = samplesUnavailable
+      ? { ...env.meta, warnings: [...new Set([...rawWarnings, SAMPLES_UNAVAILABLE_NOTE])] }
+      : env.meta;
     return projectSnapshotPoints({
       ...env,
       ...elevatedError,
+      ...(samplesUnavailable ? {
+        summary: nextSummary,
+        anchor: nextAnchor,
+        traffic: nextTraffic,
+        series: nextSeries,
+        verdict: nextVerdict,
+        meta: nextMeta,
+      } : {}),
       calibration: {
         ...calibration,
         status: estimate.range ? 'ok' : calibration.status,
@@ -338,7 +380,11 @@ export async function applySnapshotMultiTierCalibration(
     }
     upgradedChart = { svg: includeSvg ? renderedSvg : '', path: env.chart.path };
     if (filter.time === 'now 7-d') {
-      upgradedChart7d = { svg: includeSvg ? renderedSvg : '', path: env.chart7d.path };
+      upgradedChart7d = {
+        svg: includeSvg ? renderedSvg : '',
+        path: env.chart7d.path,
+        ...(env.chart7d.path === null && 'reason' in env.chart7d && env.chart7d.reason ? { reason: env.chart7d.reason } : {}),
+      };
     }
   }
 
