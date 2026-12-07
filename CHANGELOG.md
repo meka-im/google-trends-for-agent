@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.66 — 2026-12-07
+
+### Short-window sampling, calibration gating, read-only store, version cache & Apify 5xx hardening
+- **Short-window `hasData: false` & spike/verdict/confidence hardening (PR #68)**: Preserve `hasData: false` in `pointsOf()`, suppress false `spiking` calls on sparse short windows (`isSparseShortWindow` + `detectFreshSpike`), suppress misleading `steady` verdicts when `latest === 0` / `settledLatest === 0`, and cap sparse hourly confidence at `'low'` (`src/snapshot.ts`, `src/trends-snapshot.ts`, `src/gaps.ts`).
+- **Unified unavailable calibration & explicit `chart7d.reason` (PR #68)**: Set `calibration.status = 'unavailable'` for both `reasonCode: 'samples'` and `reasonCode: 'anchor'` (eliminating bogus minute-level `peak` while syncing `traffic7d` / `anchor7d`), and always populate `chart7d.reason` when `chart7d.path === null` (`src/snapshot-calibration.ts`, `src/calibration.ts`, `src/dashboard-volume.ts`, `src/trends-snapshot.ts`).
+- **Deterministic `snapshotId` caching & read-only `SnapshotStore.save()` fallback (PR #68)**: Stabilize `snapshotId` lookup/caching in `trends_ask(validate: true)` and gracefully fall back to in-memory storage on `EPERM` / `EACCES` / `EROFS` (`src/validate.ts`, `src/snapshot.ts`, `src/tools.ts`, `src/ask-cli.ts`).
+- **Stale `.version-status.json` auto-refresh & idempotent Apify 5xx retry (PR #68)**: Auto-refresh stale `.version-status.json` when `pluginVersion > cached latestRelease` and suppress stale older release banners (`src/dsh-version.ts`); retry idempotent Apify `GET` / `abort` requests on transient `502`/`503`/`504` via `fetchWithRetry` while keeping billable `POST /runs` non-retriable (`src/actor-on-demand.ts`, `src/actor-request.ts`, `docs/mcp-api.md`).
+
 ## 0.2.65 — 2026-12-07
 
 ### Compact default Agent envelopes & clearer tool schemas
