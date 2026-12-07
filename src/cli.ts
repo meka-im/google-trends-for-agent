@@ -12,6 +12,7 @@ import { compareEnvelope, createTools, findDuplicateKeyword, schemaRejectionEnve
 import { runDoctorCli } from './doctor-cli.js';
 import { runBaselinesCli } from './baselines-cli.js';
 import { resolveRuntimeEgress, wrapToolsWithEgress } from './egress.js';
+import { resolveEgress } from './options.js';
 import { loadBaselinesFromEnv } from './traffic.js';
 import { VERSION } from './version.js';
 
@@ -93,12 +94,12 @@ async function main(): Promise<void> {
     pretty = values.pretty ?? false;
     const numeric = (value: string): number => { if (!/^\d+$/.test(value)) throw new Error('numeric flags require non-negative integers'); return Number(value); };
     // Local queries inherit configured filters; Explore URLs keep their own missing-value defaults.
-    const defaults = resolveFilter({ ...(values.geo !== undefined ? { geo: values.geo } : {}), ...(values.time ? { time: values.time } : {}) });
+    const defaults = resolveFilter({ ...(values.geo !== undefined ? { geo: values.geo } : {}), ...(values.time !== undefined ? { time: values.time } : {}) });
     const defaultInput = filterInput(defaults);
     const { timeRange: defaultTimeRange, ...defaultsWithoutTime } = defaultInput;
     const requestDefaults = values.url
       ? {}
-      : values.time || values.start || values.end
+      : values.time !== undefined || values.start !== undefined || values.end !== undefined
         ? defaultsWithoutTime
         : { ...defaultsWithoutTime, timeRange: defaultTimeRange };
     if (values.query) {
@@ -108,15 +109,41 @@ async function main(): Promise<void> {
     const plan = await planTrendsRequest({
       ...requestDefaults,
       ...(values.query ? { queries: values.query } : {}), ...(values.url ? { urls: values.url } : {}),
-      ...(values.geo !== undefined ? { geo: values.geo } : {}), ...(values.time ? { timeRange: values.time } : {}),
-      ...(values.start ? { startDate: values.start } : {}), ...(values.end ? { endDate: values.end } : {}),
-      ...(values.types ? { dataTypes: values.types.split(',') } : {}),
+      ...(values.geo !== undefined ? { geo: values.geo } : {}), ...(values.time !== undefined ? { timeRange: values.time } : {}),
+      ...(values.start !== undefined ? { startDate: values.start } : {}), ...(values.end !== undefined ? { endDate: values.end } : {}),
+      ...(values.types !== undefined ? { dataTypes: values.types.split(',') } : {}),
       ...(values.timeout !== undefined ? { timeoutMs: numeric(values.timeout) } : {}),
       ...(values.retries !== undefined ? { maxRetries: numeric(values.retries) } : {}),
     });
     const options = values['min-interval'] !== undefined ? { minIntervalMs: numeric(values['min-interval']) } : {};
+    if (values.egress !== undefined && !values.egress.trim()) {
+      throw new Error('egress must be local, actor-public, or actor-own');
+    }
+    const rawEgress = values.egress ?? process.env.GTFA_EGRESS;
+    if (resolveEgress(rawEgress).notice === 'unknown') {
+      throw new Error(`invalid egress "${String(rawEgress).trim()}"; expected local, actor-public, or actor-own`);
+    }
+    if (values.actor !== undefined && !values.actor.trim()) {
+      throw new Error('actor must not be empty');
+    }
     const runtimeEgress = resolveRuntimeEgress({ egress: values.egress as never, apifyActor: values.actor });
     if (values.calibrate || runtimeEgress.egress !== 'local') {
+      if (plan.inputs.length > 1) {
+        throw new Error('multi-URL batches are not supported with --calibrate or Actor egress');
+      }
+      const input = plan.inputs[0];
+      if (input.timeRange === null || values.start !== undefined || values.end !== undefined) {
+        throw new Error('custom --start/--end date ranges are not supported with --calibrate or Actor egress');
+      }
+      if (input.dataTypes.length !== 1 || input.dataTypes[0] !== 'interestOverTime') {
+        throw new Error('--types other than interestOverTime is not supported with --calibrate or Actor egress');
+      }
+      if (input.category !== 0 || input.searchType !== 'web' || input.locale !== 'en-US' || input.timezoneOffsetMinutes !== 0) {
+        throw new Error('non-default category, searchType, locale, or timezone filters are not supported with --calibrate or Actor egress');
+      }
+      if (values.retries !== undefined) {
+        throw new Error('--retries is not supported with --calibrate or Actor egress');
+      }
       const baselines = await loadBaselinesFromEnv();
       const baseTools = createTools({ ...options, ...(baselines ? { baselines } : {}) });
       const tool = wrapToolsWithEgress(baseTools, {
@@ -125,17 +152,36 @@ async function main(): Promise<void> {
         apifyActor: runtimeEgress.apifyActor,
         ...(baselines ? { baselines } : {}),
       }).find(item => item.name === 'trends_compare')!;
-      const input = plan.inputs[0];
       const toolResult = await tool.execute({
         keywords: input.queries,
         geo: input.geo,
-        time: input.timeRange ?? defaults.time,
+        time: input.timeRange,
         ...(values.calibrate ? { calibrate: true } : {}),
         ...(values.timeout !== undefined ? { timeoutMs: numeric(values.timeout) } : {}),
       });
-      result = toolResult;
       const errObj = toolResult.error && typeof toolResult.error === 'object' ? toolResult.error as TrendsResponse['error'] : undefined;
-      results = [{ status: toolResult.ok ? (toolResult.status === 'partial' ? 'partial' : 'ok') : 'error', input, ...(errObj ? { error: errObj } : {}), meta: { fetchedAt: new Date().toISOString(), upstreamRequests: 0, durationMs: 0, warnings: [] } }];
+      const status = toolResult.ok ? (toolResult.status === 'partial' ? 'partial' : 'ok') : 'error';
+      results = [{ status, input, ...(errObj ? { error: errObj } : {}), meta: { fetchedAt: new Date().toISOString(), upstreamRequests: 0, durationMs: 0, warnings: [] } }];
+      if (format === 'csv') {
+        const series = Array.isArray(toolResult.series)
+          ? toolResult.series as Array<{ points?: Array<{ t: string; value: number }>; average?: number | null }>
+          : [];
+        const timeline = (series[0]?.points ?? []).map((p, idx) => ({
+          time: p.t,
+          values: series.map(s => s.points?.[idx]?.value ?? 0),
+        }));
+        const averages = series.map(s => s.average ?? 0);
+        result = {
+          status,
+          input,
+          ...(toolResult.ok ? { data: { interestOverTime: { timeline, averages } } } : {}),
+          ...(errObj ? { error: errObj } : {}),
+          meta: toolResult.meta ?? results[0].meta,
+          ...(toolResult.batchVolume !== undefined ? { batchVolume: toolResult.batchVolume } : {}),
+        };
+      } else {
+        result = toolResult;
+      }
     } else if (plan.batch) {
       const batch = await batchTrends(plan.inputs.map(publicInput), options);
       result = json ? batch.results.map((r, i) => { const inp = plan.inputs[i]; return compareEnvelope(inp.queries, r, { geo: inp.geo, time: inp.timeRange ?? `${inp.startDate} ${inp.endDate}` }); }) : batch; results = batch.results;
@@ -153,12 +199,37 @@ async function main(): Promise<void> {
   for (const response of results) if (response.error) console.error(`${response.error.code}: ${response.error.message}`);
 }
 if (process.argv[2] === 'help') {
-  process.argv.splice(2, process.argv.length - 2, ...(['now', 'ask', 'snapshot', 'doctor', 'baselines'].includes(process.argv[3]) ? [process.argv[3], '--help'] : process.argv.length === 3 ? ['--help'] : ['--invalid-help-topic']));
+  const topic = process.argv[3];
+  const rest = process.argv.slice(4);
+  process.argv.splice(
+    2,
+    process.argv.length - 2,
+    ...(['now', 'ask', 'snapshot', 'doctor', 'baselines'].includes(topic)
+      ? [topic, '--help', ...rest]
+      : topic === 'compare'
+        ? ['--help', ...rest]
+        : process.argv.length === 3
+          ? ['--help']
+          : ['--invalid-help-topic']),
+  );
 }
 if (process.argv[2] === 'compare') {
   const rest = process.argv.slice(3), keywords: string[] = [], flags: string[] = [];
-  for (let i = 0; i < rest.length; i++) { if (rest[i].startsWith('--')) { flags.push(rest[i]); if (!['--pretty', '--json', '--help', '--version', '--calibrate'].includes(rest[i]) && !rest[i].includes('=') && i + 1 < rest.length) flags.push(rest[++i]); } else keywords.push(rest[i]); }
-  process.argv.splice(2, process.argv.length - 2, ...keywords.flatMap(k => ['--query', k]), ...flags);
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--') {
+      keywords.push(...rest.slice(i + 1));
+      break;
+    }
+    if (rest[i].startsWith('--')) {
+      flags.push(rest[i]);
+      if (!['--pretty', '--json', '--help', '--version', '--calibrate'].includes(rest[i]) && !rest[i].includes('=') && i + 1 < rest.length) {
+        flags.push(rest[++i]);
+      }
+    } else {
+      keywords.push(rest[i]);
+    }
+  }
+  process.argv.splice(2, process.argv.length - 2, ...keywords.map(k => `--query=${k}`), ...flags);
 }
 if (process.argv[2] === 'ask') {
   const result = await runAskCli(process.argv.slice(3));

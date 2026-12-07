@@ -1,5 +1,5 @@
 import type { BatchResult } from '../batch-types.js';
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { ChoicePicker } from './choice-picker.js';
 import { Icon } from './icons.js';
@@ -15,6 +15,7 @@ import { TrendChart, hasChartPoints } from './trend-chart.js';
 import {
   UpdateBanner,
   dismissKeyForStatus,
+  effectiveObservedActor,
   effectiveUpdateFlags,
   loadVersionStatus,
   readDismissedUpdateKey,
@@ -301,7 +302,8 @@ function HistorySummaryStrip({ records, actorRuns, mode, days, setDays, loading,
 
 export function Dashboard({ t, openSettings, renderSettings, controller: supplied }: { t: Translate; openSettings?: () => void; renderSettings?: () => ReactNode; controller?: DashboardController }) {
   const own = useRef<DashboardController | null>(null);
-  if (!supplied && !own.current) own.current = new DashboardController();
+  const [, setControllerEpoch] = useState(0);
+  if (!supplied && (!own.current || own.current.isDisposed())) own.current = new DashboardController();
   const controller = supplied ?? own.current!;
   const stateView = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const { tab, recordsMode, state, loading, reconciling, error, fieldError, days, text, geo, time, reuse, result, metric, search, status, source, page, selected, runSearch, runPurpose, runStatus, runSource, runPage, operation } = stateView;
@@ -329,9 +331,19 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
   const [dismissedKey, setDismissedKey] = useState<string | null>(() => readDismissedUpdateKey());
   const [copiedRunId, setCopiedRunId] = useState<string | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const versionAbort = useRef<AbortController | null>(null);
   const keywordInput = useRef<HTMLInputElement>(null);
   const busy = operation !== null, terms = queryKeywords(text);
   const refresh = () => controller.refresh();
+  const loadVersion = useCallback(() => {
+    versionAbort.current?.abort();
+    const abort = new AbortController();
+    versionAbort.current = abort;
+    void loadVersionStatus(false, abort.signal).then(next => {
+      if (!abort.signal.aborted && next) setVersionStatus(next);
+      if (versionAbort.current === abort) versionAbort.current = null;
+    });
+  }, []);
   const copyRunId = (id: string) => {
     void navigator.clipboard?.writeText?.(id).catch(() => {});
     setCopiedRunId(id);
@@ -339,23 +351,26 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
     copyTimer.current = setTimeout(() => setCopiedRunId(null), 1600);
   };
   useEffect(() => {
+    if (!supplied && controller.isDisposed()) {
+      own.current = null;
+      setControllerEpoch(epoch => epoch + 1);
+      return;
+    }
     void controller.refresh();
-    const versionAbort = new AbortController();
-    const loadVersion = () => {
-      void loadVersionStatus(false, versionAbort.signal).then(next => {
-        if (!versionAbort.signal.aborted && next) setVersionStatus(next);
-      });
-    };
     loadVersion();
     const focus = () => { void controller.refresh(); loadVersion(); };
     window.addEventListener('focus', focus);
     return () => {
       clearTimeout(copyTimer.current);
-      versionAbort.abort();
+      versionAbort.current?.abort();
+      versionAbort.current = null;
       window.removeEventListener('focus', focus);
-      if (!supplied) controller.dispose();
+      if (!supplied) {
+        controller.dispose();
+        own.current = null;
+      }
     };
-  }, [controller, supplied]);
+  }, [controller, supplied, loadVersion]);
   const run = async () => { if (!await controller.run()) keywordInput.current?.focus(); };
   const runTerm = async (term: string) => {
     setText(term);
@@ -397,7 +412,7 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
   const isZh = t('dashGeo') === '地区';
   const updateMode = versionStatus ? resolveUpdateMode(versionStatus, undefined, state?.settings.egress) : 'up-to-date';
   const updateFlags = versionStatus ? effectiveUpdateFlags(versionStatus, state?.settings.egress) : null;
-  const currentDismissKey = versionStatus ? dismissKeyForStatus(versionStatus, updateMode, updateFlags?.targetPluginVersion ?? null) : null;
+  const currentDismissKey = versionStatus ? dismissKeyForStatus(versionStatus, updateMode, updateFlags?.targetPluginVersion ?? null, state?.settings.egress) : null;
   const updateDismissed = Boolean(currentDismissKey && dismissedKey === currentDismissKey);
   const actorWarnDot = updateMode === 'actor-outdated' || updateMode === 'both-outdated';
   const dismissUpdate = () => {
@@ -410,6 +425,7 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
   const closeSettings = () => {
     setSettingsOpen(false);
     void refresh();
+    loadVersion();
   };
   const reopenUpdate = () => {
     if (updateDismissed) {
@@ -429,7 +445,7 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
         if (settingsOpen) closeSettings();
         else setSettingsOpen(false);
         setTab(tabs[next]!); event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus();
-      }}>{(['query', 'records'] as const).map(key => <button type="button" role="tab" id={`gd-tab-${key}`} aria-controls={`gd-panel-${key}`} aria-selected={!settingsOpen && tab === key} tabIndex={!settingsOpen && tab === key ? 0 : -1} key={key} onClick={() => { setSettingsOpen(false); setTab(key); void refresh(); }}>{t(key === 'query' ? 'dashQuery' : 'dashRecords')}{key === 'records' ? <small>{records.length}</small> : null}</button>)}</nav>
+      }}>{(['query', 'records'] as const).map(key => <button type="button" role="tab" id={`gd-tab-${key}`} aria-controls={`gd-panel-${key}`} aria-selected={!settingsOpen && tab === key} tabIndex={!settingsOpen && tab === key ? 0 : -1} key={key} onClick={() => { if (settingsOpen) closeSettings(); else void refresh(); setTab(key); }}>{t(key === 'query' ? 'dashQuery' : 'dashRecords')}{key === 'records' ? <small>{records.length}</small> : null}</button>)}</nav>
       <div className="gd-topbar-right">
         {state ? <button type="button" className="gd-route-pill" disabled={!canOpenSettings} onClick={handleOpenSettings}><i className={`gd-route-dot${actorWarnDot ? ' warn' : ''}`} />{egressLabel(state.settings.egress, t)}</button> : null}
         <button type="button" className={`gd-button compact${settingsOpen ? ' active' : ''}`} disabled={!canOpenSettings}
@@ -598,7 +614,7 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
           })}</tbody></table></div>{!visibleRuns.length ? <div className="gd-empty"><Icon name="clock" size={26} /><h3>{t(actorRuns.length ? 'dashNoMatches' : 'dashEmptyRuns')}</h3>{!actorRuns.length ? <p>{t('dashEmptyRunsHint')}</p> : null}<Button primary onClick={() => setTab('query')}>{t('dashRun')}</Button></div> : null}<footer className="gd-table-footer"><span>{filteredRuns.length} / {actorRuns.length}</span><div className="gd-actions"><Button disabled={currentRunPage <= 1} onClick={() => setRunPage(currentRunPage - 1)}>{t('dashPrevious')}</Button><span>{currentRunPage} / {runPages}</span><Button disabled={currentRunPage >= runPages} onClick={() => setRunPage(currentRunPage + 1)}>{t('dashNext')}</Button></div></footer></div>
         </>}
       </section>
-      <footer className="gd-footer"><span>{t(tab === 'records' && recordsMode === 'runs' ? 'dashLedgerNote' : 'dashHistoryLimit')}</span>{state ? (updateMode !== 'up-to-date' ? <button type="button" className="gd-footer-ver" onClick={reopenUpdate}><span>v{state.version}</span><span className={`gd-footer-dot${actorWarnDot ? ' warn' : ''}`} /><span className={`gd-footer-tag${actorWarnDot ? ' warn' : ''}`}>{updateMode === 'actor-outdated' && versionStatus?.observedActor ? t('updateFooterActorOld').replace('{version}', versionStatus.observedActor.version) : updateFlags?.targetPluginVersion ? t('updateFooterAvailable').replace('{version}', updateFlags.targetPluginVersion) : t('updatePluginTitle')}</span></button> : <span>v{state.version}</span>) : <span>{t('dashLoading')}</span>}</footer>
+      <footer className="gd-footer"><span>{t(tab === 'records' && recordsMode === 'runs' ? 'dashLedgerNote' : 'dashHistoryLimit')}</span>{state ? (updateMode !== 'up-to-date' ? <button type="button" className="gd-footer-ver" onClick={reopenUpdate}><span>v{state.version}</span><span className={`gd-footer-dot${actorWarnDot ? ' warn' : ''}`} /><span className={`gd-footer-tag${actorWarnDot ? ' warn' : ''}`}>{updateMode === 'actor-outdated' && effectiveObservedActor(versionStatus!, state.settings.egress) ? t('updateFooterActorOld').replace('{version}', effectiveObservedActor(versionStatus!, state.settings.egress)!.version) : updateFlags?.targetPluginVersion ? t('updateFooterAvailable').replace('{version}', updateFlags.targetPluginVersion) : t('updatePluginTitle')}</span></button> : <span>v{state.version}</span>) : <span>{t('dashLoading')}</span>}</footer>
       {clearing ? <ClearDialog count={clearing.length} t={t} busy={deleting} cancel={() => { if (!deleting) setClearing(null); }} confirm={() => { void clear(); }} /> : null}
       </>}
     </div>
@@ -847,10 +863,14 @@ function Result({ saved, actorRuns, metric, setMetric, t, egress, estimate, busy
   const hasRelated = !comparison && (array(tables.popular).length > 0 || array(tables.rising).length > 0);
   const isZh = t('dashGeo') === '地区';
 
+  const matchTraffic = (term: string, count: number) =>
+    trafficSeries.find(item => sameTerm(item.term, term))
+    ?? (count === 1 && trafficSeries.length === 1 ? trafficSeries[0] : undefined);
+
   const copySummary = () => {
     const header = `${record.terms.join(' vs ')} (${regionLabel(record.geo, isZh ? 'zh' : 'en')} · ${timeLabel(record.time, t)})`;
-    const lines = interestSeries.map((row, index) => {
-      const vol = trafficSeries[index];
+    const lines = interestSeries.map(row => {
+      const vol = matchTraffic(row.term, interestSeries.length);
       const est = vol?.range ? `${compactVolume.format(vol.range.low)}–${compactVolume.format(vol.range.high)} ${t('dashPerDay')}`
         : vol?.average != null ? `≈ ${Math.round(vol.average).toLocaleString()} ${t('dashPerDay')}` : null;
       return `- ${row.term}: ${t('dashAverage')} ${formatNumber(row.average)}, ${t('dashLatest')} ${formatNumber(row.latest)}, ${t('dashPeak')} ${formatNumber(row.peak)}${est ? ` | ${est}` : ''}`;
@@ -942,7 +962,7 @@ function Result({ saved, actorRuns, metric, setMetric, t, egress, estimate, busy
             <th>{t('dashAverage')}</th><th>{t(currentMetric === 'traffic' ? 'dashLatestUsable' : 'dashLatest')}</th><th>{t('dashPeak')}</th>
             {hasTraffic && currentMetric === 'interest' ? <th>{t('dashVolumeEstimate')}</th> : null}
           </tr></thead><tbody>{series.map((row, index) => {
-            const vol = trafficSeries[index];
+            const vol = matchTraffic(row.term, series.length);
             return <tr key={row.term}>
               <td><span className="gd-stat-term"><i style={{ background: colors[index] }} />{row.term}</span></td>
               <td>{row.range ? compactVolume.format(row.range.low) + '–' + compactVolume.format(row.range.high) : format(row.average)}</td>

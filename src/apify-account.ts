@@ -189,8 +189,19 @@ export class ApifyAccountClient {
     }
     if (!response.ok) return { ok: false, error: httpError(response.status) };
     try {
-      return { ok: true, body: await response.json() };
-    } catch {
+      return { ok: true, body: await raceAbort(response.json(), combined) };
+    } catch (error) {
+      if (signal?.aborted) throw abortError(signal);
+      if (timeout.aborted || (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))) {
+        return {
+          ok: false,
+          error: {
+            ok: false,
+            code: 'network',
+            message: `Apify API request timed out after ${Math.round(this.timeoutMs / 1000)} seconds.`,
+          },
+        };
+      }
       return { ok: false, error: httpError(response.status, `Apify API returned a non-JSON response (HTTP ${response.status}).`) };
     }
   }

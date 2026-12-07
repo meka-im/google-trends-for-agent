@@ -1,7 +1,7 @@
 import { Actor } from 'apify';
 import { isStandbyRun } from './http.js';
 import { ACTOR_RESPONSE_KEY, runToolRequest } from './actor-request.js';
-import { createRotatingTransport, resolveActorProxySession } from './actor-proxy.js';
+import { buildActorOrigins, createRotatingTransport, resolveActorProxySession } from './actor-proxy.js';
 import { errorLabel, type Transport } from './transport.js';
 import { createTools, type GtfaTool } from './tools.js';
 import { loadBaselinesFromEnv } from './traffic.js';
@@ -59,12 +59,12 @@ try {
   if (resolvedProxy.session) {
     proxyTransport = createRotatingTransport(resolvedProxy.session, {
       rotatePerRequest: resolvedProxy.rotatePerRequest,
-      onTierSwitch: ({ from, to, path, reason }) => {
-        console.log(`Switched Apify proxy tier ${from} -> ${to} on ${path} after ${reason === 'rate_limited' ? 'HTTP 429' : reason === 'challenge' ? 'a Google challenge' : 'a failed proxy connection'}.`);
+      onTierSwitch: ({ from, to, host, path, reason }) => {
+        console.log(`Switched Apify proxy tier ${from} -> ${to} on ${host ?? ''}${path} after ${reason === 'rate_limited' ? 'HTTP 429' : reason === 'challenge' ? 'a Google challenge' : 'a failed proxy connection'}.`);
       },
-      onRotate: (reason, { path, tier }) => {
+      onRotate: (reason, { host, path, tier }) => {
         if (reason === 'per_request') return;
-        console.log(`Rotated Apify proxy session (${tier}) on ${path} after ${reason === 'rate_limited' ? 'HTTP 429' : reason === 'challenge' ? 'a Google challenge' : 'a failed proxy connection'}.`);
+        console.log(`Rotated Apify proxy session (${tier}) on ${host ?? ''}${path} after ${reason === 'rate_limited' ? 'HTTP 429' : reason === 'challenge' ? 'a Google challenge' : 'a failed proxy connection'}.`);
       },
       onError: error => console.error(`Proxy rotation failed; keeping the current egress (${errorLabel(error)}).`),
     });
@@ -86,10 +86,12 @@ try {
 
   const snapshotDir = process.env.GTFA_SNAPSHOT_DIR || '/tmp/gtfa/snapshots';
   const chartDir = process.env.GTFA_CHART_DIR || '/tmp/gtfa/charts';
-  const minIntervalMs = resolvedProxy.rotatePerRequest ? 500 : 1500;
+  const minIntervalMs = proxyTransport ? 300 : 1500;
   const retryOptions = proxyTransport ? { defaultMaxRetries: 4 as const, rotatedMaxRetries: 15 } : {};
+  const actorOrigins = buildActorOrigins();
   const tools: GtfaTool[] = createTools({
     ...(proxyTransport ? { transport: proxyTransport } : {}),
+    origins: actorOrigins,
     defaultGeo: geo,
     ...(anchor ? { anchor } : {}),
     ...(baselines ? { baselines } : {}),
@@ -102,7 +104,7 @@ try {
   if (input.toolRequest !== undefined) {
     const response = await runToolRequest(input.toolRequest, {
       snapshotDir, chartDir,
-      create: settings => createTools({ ...settings, settings: () => settings, ...(proxyTransport ? { transport: proxyTransport } : {}), minIntervalMs, ...retryOptions }),
+      create: settings => createTools({ ...settings, settings: () => settings, ...(proxyTransport ? { transport: proxyTransport } : {}), origins: actorOrigins, minIntervalMs, ...retryOptions }),
     });
     await Actor.setValue(ACTOR_RESPONSE_KEY, response);
     await Actor.exit();

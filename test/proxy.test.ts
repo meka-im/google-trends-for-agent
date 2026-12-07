@@ -11,7 +11,7 @@ describe('proxy environment configuration', () => {
     mocks.fetch.mockResolvedValue(new Response('proxied fixture'));
     const transport = createDefaultTransport();
     const result = await transport({ url: 'https://trends.google.com/trends/', headers: { accept: 'text/plain' }, timeoutMs: 1234 });
-    expect(mocks.agent).toHaveBeenCalledWith('http://proxy.example.test:8080');
+    expect(mocks.agent).toHaveBeenCalledWith({ uri: 'http://proxy.example.test:8080', connect: { timeout: 6_000 } });
     expect(mocks.fetch.mock.calls[0][1]).toMatchObject({ redirect: 'manual', dispatcher: expect.any(Object), headers: { accept: 'text/plain' } });
     expect(result.body).toBe('proxied fixture');
   });
@@ -20,7 +20,7 @@ describe('proxy environment configuration', () => {
     vi.stubEnv(name, 'http://proxy.example.test:8080');
     mocks.fetch.mockResolvedValue(new Response('http proxy'));
     const result = await createDefaultTransport()({ url: 'https://trends.google.com/trends/', headers: {}, timeoutMs: 1000 });
-    expect(mocks.agent).toHaveBeenCalledWith('http://proxy.example.test:8080');
+    expect(mocks.agent).toHaveBeenCalledWith({ uri: 'http://proxy.example.test:8080', connect: { timeout: 6_000 } });
     expect(result.body).toBe('http proxy');
   });
   it('prefers HTTPS_PROXY over HTTP_PROXY and is direct when both are unset', () => {

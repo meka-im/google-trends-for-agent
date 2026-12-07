@@ -85,8 +85,11 @@ export function dashboardRoute(boundary: DashboardBoundary, reject: (request: Re
       const startedAt = Date.now(), requestId = operation.requestId ?? randomUUID();
       progress = { requestId, phase: 'requesting', startedAt };
       const report = (phase: QueryPhase) => { if (progress) progress = { ...progress, phase }; };
+      const timeout = new AbortController();
+      const deadline = timeout.signal;
+      const timer = setTimeout(() => timeout.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), 120_000);
       try {
-        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(120_000)]);
+        const signal = AbortSignal.any([request.signal, deadline]);
         if (operation.action === 'query') {
           const result = await boundary.execute(operation.name, operation.input, signal, report);
           return json({ ok: true, result });
@@ -133,9 +136,12 @@ export function dashboardRoute(boundary: DashboardBoundary, reject: (request: Re
         if (!updated) return json({ ok: false, error: 'Record not found.' }, 404);
         const actorRuns = await ledger.forQuery(operation.id, updated.record);
         return json({ ok: true, saved: { ...updated, actorRuns } });
-      } catch {
+      } catch (error) {
+        if ((deadline.aborted && !request.signal.aborted) || (error && typeof error === 'object' && (error as { code?: unknown }).code === 'TRENDS_TIMEOUT')) {
+          return json({ ok: false, code: 'TIMED_OUT', error: 'Query timed out.' }, 504);
+        }
         return json({ ok: false, error: request.signal.aborted ? 'Query cancelled.' : 'Query did not complete.' }, 502);
-      } finally { querying = false; progress = null; }
+      } finally { clearTimeout(timer); querying = false; progress = null; }
     },
   };
 }

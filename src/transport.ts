@@ -104,7 +104,7 @@ export function createDefaultTransport(env: NodeJS.ProcessEnv = process.env): Tr
     try {
       const parsed = new URL(proxy.url);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('proxy URL must start with http:// or https://');
-      dispatcher = new ProxyAgent(proxy.url);
+      dispatcher = new ProxyAgent({ uri: proxy.url, connect: { timeout: 6_000 } });
     } catch (error) {
       throw new GTrendsError('NETWORK_ERROR', `Invalid ${proxy.source} "${redactProxyUrl(proxy.url)}": ${error instanceof Error ? error.message : 'invalid URL'}. Set it to http://host:port, or unset it for a direct connection.`);
     }

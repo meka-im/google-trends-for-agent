@@ -791,4 +791,122 @@ describe('OAuth page lifecycle', () => {
     );
     expect(screen.queryByText(t('diagnosticCost'))).toBeNull();
   });
+
+  it('does not render "Actor version unverified" when Actor preflight fails before running the Actor', () => {
+    const raw = diagnostic();
+    render(
+      <ConnectionTestResults
+        result={{
+          ok: false,
+          egress: 'actor-own',
+          status: null,
+          latencyMs: 0,
+          code: 'no-token',
+          message: 'Sign in with Apify',
+          network: { ok: false, egress: 'actor-own', status: null, latencyMs: 0, code: 'no-token' },
+          data: {
+            ...raw.data,
+            ok: false,
+            code: 'no-token',
+            keywords: raw.data.keywords.map(item => ({ ...item, status: 'skipped' as const, points: 0, nonzeroPoints: 0 })),
+          },
+        }}
+        t={t}
+        locale="en"
+      />,
+    );
+    expect(screen.queryByText(t('actorRuntimeUnknown'))).toBeNull();
+  });
+
+  it('keeps ownActorBadge consistent with ActorSelection Latest badge when a newer GitHub release exists', async () => {
+    const backend = host({ egress: 'actor-own', apifyActor: 'actor-one' });
+    const network = api();
+    network.setOAuth({ available: true, connected: true, pending: false });
+    const original = network.fetch.getMockImplementation()!;
+    network.fetch.mockImplementation((url, init) => {
+      if (String(url).startsWith('api/gtfa.version')) {
+        return Promise.resolve(Response.json({
+          pluginVersion: '0.2.40',
+          baselineCatalogRevision: '2026-11-19',
+          egress: 'actor-own',
+          actorId: 'actor-one',
+          latestRelease: {
+            version: '0.2.41',
+            tagName: 'v0.2.41',
+            url: 'https://github.com/meka-im/google-trends-for-agent/releases/tag/v0.2.41',
+            publishedAt: '2026-11-22T00:00:00.000Z',
+            highlights: [],
+          },
+          pluginUpdateAvailable: true,
+          observedActor: {
+            actorId: 'actor-one',
+            version: '0.2.40',
+            baselineCatalogRevision: '2026-11-19',
+            observedAt: '2026-11-22T00:00:00.000Z',
+          },
+          actorUpdateAvailable: false,
+          checkedAt: '2026-11-22T00:00:00.000Z',
+          checkError: null,
+        }));
+      }
+      return original(url, init);
+    });
+    render(<ConfigPage ctx={backend.ctx} t={t} />);
+    await waitFor(() => expect(screen.getByText('v0.2.40 · Latest')).toBeTruthy());
+    const ownTab = screen.getByRole('tab', { name: new RegExp(t('egressOwn')) });
+    expect(ownTab.textContent).toContain('v0.2.40');
+    expect(ownTab.textContent).not.toContain(t('actorCardUpdateTag'));
+  });
+
+  it('retries loading MEKA baselines when initial fetch aborts early, and saves synced window anchors', async () => {
+    const backend = host({ geo: 'US' });
+    const network = api();
+    const user = userEvent.setup();
+    const syncedAnchors = [
+      ...summarizeMekaCatalog().anchors,
+      { geo: 'US', term: 'synced-custom-anchor', dailySearches: 42000, dailyOnly: false },
+    ];
+    const original = network.fetch.getMockImplementation()!;
+    let resolveAborted!: (res: Response) => void;
+    let firstSignal: AbortSignal | undefined;
+    let baselineCalls = 0;
+    network.fetch.mockImplementation((url, init) => {
+      if (String(url) === 'api/gtfa.baselines') {
+        baselineCalls++;
+        if (baselineCalls === 1) {
+          firstSignal = init?.signal ?? undefined;
+          return new Promise(resolve => { resolveAborted = resolve; });
+        }
+        return Promise.resolve(Response.json({
+          source: 'synced',
+          version: '2026-12-01',
+          syncedAt: '2026-12-01T00:00:00.000Z',
+          anchors: syncedAnchors,
+        }));
+      }
+      return original(url, init);
+    });
+
+    render(<ConfigPage ctx={backend.ctx} t={t} initialAdvancedOpen />);
+    await waitFor(() => expect(baselineCalls).toBe(1));
+    // Collapse Advanced before the first baselines fetch resolves (aborting it).
+    await user.click(screen.getByText(t('advanced'), { exact: true }));
+    await waitFor(() => expect(firstSignal?.aborted).toBe(true));
+    resolveAborted(Response.json(summarizeMekaCatalog()));
+
+    // Reopen Advanced: baselinesLoaded must not be stuck true, so it loads the synced catalog.
+    await user.click(screen.getByText(t('advanced'), { exact: true }));
+    await waitFor(() => expect(baselineCalls).toBe(2));
+    expect(await screen.findByText('Synced · 2026-12-01')).toBeTruthy();
+
+    // Enable override and select the newly synced anchor term for windowShort, then save.
+    await user.click(screen.getByRole('switch', { name: t('overrideBaselines') }));
+    await user.click(screen.getByRole('combobox', { name: t('windowShort') }));
+    await user.click(within(screen.getByRole('listbox', { name: t('windowShort') })).getByRole('option', { name: 'synced-custom-anchor' }));
+    expect(button('save').disabled).toBe(false);
+    await user.click(button('save'));
+    await waitFor(() => expect(backend.saved().baselines).toMatchObject({
+      windowAnchors: { short: 'synced-custom-anchor' },
+    }));
+  });
 });

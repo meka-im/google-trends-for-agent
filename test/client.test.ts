@@ -172,6 +172,23 @@ describe('offline client sessions', () => {
       .query({ queries: ['bitcoin'], dataTypes: ['relatedQueries'], maxRetries: 0 });
     expect(errOnly.status).toBe('error');
     expect(errOnly.error?.code).toBe('RATE_LIMITED');
+
+    // When interestOverTime is omitted and the primary widget succeeds before a secondary widget hits RATE_LIMITED, preserve primary data as partial.
+    const primaryGeoTransport: Transport = async req => req.url.includes('/relatedsearches') ? response('', 429) : f.transport(req);
+    const partialPrimary = await new TrendsClient({ transport: primaryGeoTransport, minIntervalMs: 0, sleep: async () => {} })
+      .query({ queries: ['bitcoin'], dataTypes: ['interestBySubregion', 'relatedQueries'], maxRetries: 0 });
+    expect(partialPrimary.status).toBe('partial');
+    expect(partialPrimary.error).toBeUndefined();
+    expect(partialPrimary.data.interestBySubregion).toBeTruthy();
+    expect(partialPrimary.data.relatedQueries).toBeNull();
+    expect(partialPrimary.meta.warnings).toEqual(['relatedQueries: RATE_LIMITED']);
+
+    // Multi-query primary relatedQueries failing on index 0 must still return RATE_LIMITED error, not partial.
+    const multiPrimaryTransport: Transport = async req => req.url.includes('/relatedsearches') ? response('', 429) : fMulti.transport(req);
+    const multiErr = await new TrendsClient({ transport: multiPrimaryTransport, minIntervalMs: 0 })
+      .query({ queries: ['chatgpt', 'claude'], geo: 'US', dataTypes: ['relatedQueries', 'relatedTopics'], maxRetries: 0 });
+    expect(multiErr.status).toBe('error');
+    expect(multiErr.error?.code).toBe('RATE_LIMITED');
   });
   it('keeps cookies within a single query session', async () => {
     const f = fixtureTransport();
@@ -589,7 +606,7 @@ describe('safe error labels and bounded retries', () => {
     expect(exhausted.error?.code).toBe('RATE_LIMITED');
     expect(widgetAttempts).toBe(3);
 
-    // Rotated widget 429 reuses NID + token once (attempt = 1, 3), refreshes every 2 retries (attempt = 2, 4), and immediately re-explores on 401.
+    // Every rotated widget 429 resets session, re-bootstraps, and re-explores (as does 401).
     let rotatedRound = 0;
     const rotatedTrace: Array<{ path: string; cookie: string | undefined; token: string | null }> = [];
     const rotatedWidgetTransport: Transport = async req => {
@@ -629,21 +646,135 @@ describe('safe error labels and bounded retries', () => {
       { path: '/trends/', cookie: undefined, token: null },
       { path: '/trends/api/explore', cookie: 'NID=nid_rot_1', token: null },
       { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_1', token: 'TIMESERIES_R1' },
-      // Retry #1 (attempt = 1): reuses NID=nid_rot_1 + TIMESERIES_R1
-      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_1', token: 'TIMESERIES_R1' },
-      // Retry #2 (attempt = 2): refreshes NID=nid_rot_2 + TIMESERIES_R2
       { path: '/trends/', cookie: undefined, token: null },
       { path: '/trends/api/explore', cookie: 'NID=nid_rot_2', token: null },
       { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_2', token: 'TIMESERIES_R2' },
-      // Retry #3 (attempt = 3): reuses NID=nid_rot_2 + TIMESERIES_R2
-      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_2', token: 'TIMESERIES_R2' },
-      // Retry #4 (attempt = 4): refreshes NID=nid_rot_3 + TIMESERIES_R3 -> gets 401 -> Retry #5 immediately re-explores -> succeeds
       { path: '/trends/', cookie: undefined, token: null },
       { path: '/trends/api/explore', cookie: 'NID=nid_rot_3', token: null },
       { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_3', token: 'TIMESERIES_R3' },
       { path: '/trends/', cookie: undefined, token: null },
       { path: '/trends/api/explore', cookie: 'NID=nid_rot_4', token: null },
       { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_4', token: 'TIMESERIES_R4' },
+      { path: '/trends/', cookie: undefined, token: null },
+      { path: '/trends/api/explore', cookie: 'NID=nid_rot_5', token: null },
+      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_5', token: 'TIMESERIES_R5' },
+      { path: '/trends/', cookie: undefined, token: null },
+      { path: '/trends/api/explore', cookie: 'NID=nid_rot_6', token: null },
+      { path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_rot_6', token: 'TIMESERIES_R6' },
+    ]);
+  });
+
+  it('calls rotateOrigin and reExplore on every consecutive widget RATE_LIMITED retry', async () => {
+    let roundByOrigin = new Map<string, number>();
+    const trace: Array<{ origin: string; path: string; cookie: string | undefined; token: string | null }> = [];
+    const transport: Transport = async req => {
+      const url = new URL(req.url);
+      trace.push({ origin: url.origin, path: url.pathname, cookie: req.headers.cookie, token: url.searchParams.get('token') });
+      if (req.method === 'HEAD') {
+        const next = (roundByOrigin.get(url.origin) ?? 0) + 1;
+        roundByOrigin.set(url.origin, next);
+        return response('', 200, { 'set-cookie': `NID=nid_${url.hostname}_${next}; Path=/` });
+      }
+      if (url.pathname.endsWith('/api/explore')) {
+        const doc = JSON.parse(fx('explore-single-world.txt').replace(/^\)\]\}'[,]?\s*/, ''));
+        for (const w of doc.widgets) w.token = `${w.id}_${url.hostname}`;
+        return response(json(doc));
+      }
+      if (url.pathname.endsWith('/widgetdata/multiline')) {
+        if (url.origin !== 'https://trends.google.com') return { status: 429, headers: {}, body: '429', rotated: true };
+        return response(fx('multiline-single-custom.txt'));
+      }
+      throw new Error(`Unexpected ${req.url}`);
+    };
+
+    const result = await new TrendsClient({
+      transport,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      origins: [
+        'https://trends.google.de',
+        'https://trends.google.fr',
+        'https://trends.google.co.jp',
+        'https://trends.google.com',
+      ],
+    }).query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'], maxRetries: 3 });
+
+    expect(result.status).toBe('ok');
+    expect(trace).toEqual([
+      { origin: 'https://trends.google.de', path: '/trends/', cookie: undefined, token: null },
+      { origin: 'https://trends.google.de', path: '/trends/api/explore', cookie: 'NID=nid_trends.google.de_1', token: null },
+      { origin: 'https://trends.google.de', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_trends.google.de_1', token: 'TIMESERIES_trends.google.de' },
+      { origin: 'https://trends.google.fr', path: '/trends/', cookie: undefined, token: null },
+      { origin: 'https://trends.google.fr', path: '/trends/api/explore', cookie: 'NID=nid_trends.google.fr_1', token: null },
+      { origin: 'https://trends.google.fr', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_trends.google.fr_1', token: 'TIMESERIES_trends.google.fr' },
+      { origin: 'https://trends.google.co.jp', path: '/trends/', cookie: undefined, token: null },
+      { origin: 'https://trends.google.co.jp', path: '/trends/api/explore', cookie: 'NID=nid_trends.google.co.jp_1', token: null },
+      { origin: 'https://trends.google.co.jp', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_trends.google.co.jp_1', token: 'TIMESERIES_trends.google.co.jp' },
+      { origin: 'https://trends.google.com', path: '/trends/', cookie: undefined, token: null },
+      { origin: 'https://trends.google.com', path: '/trends/api/explore', cookie: 'NID=nid_trends.google.com_1', token: null },
+      { origin: 'https://trends.google.com', path: '/trends/api/widgetdata/multiline', cookie: 'NID=nid_trends.google.com_1', token: 'TIMESERIES_trends.google.com' },
+    ]);
+  });
+
+  it('rotates across origins on RATE_LIMITED, preserves the working origin across queries, and validates origins option', async () => {
+    expect(() => new TrendsClient({ origins: [] })).toThrow(RangeError);
+    expect(() => new TrendsClient({ origins: ['https://trends.google.com', 'https://evil.example'] })).toThrow(RangeError);
+
+    const trace: Array<{ method: string; origin: string; path: string; referer?: string; cookie?: string }> = [];
+    const transport: Transport = async req => {
+      const url = new URL(req.url);
+      trace.push({
+        method: req.method ?? 'GET',
+        origin: url.origin,
+        path: url.pathname,
+        referer: req.headers.referer,
+        cookie: req.headers.cookie,
+      });
+      if (req.method === 'HEAD') {
+        return response('', 200, { 'set-cookie': `NID=nid_${url.hostname}; Path=/` });
+      }
+      if (url.pathname.endsWith('/api/explore')) {
+        if (url.origin === 'https://trends.google.com') return response('', 429);
+        return response(fx('explore-single-world.txt'));
+      }
+      if (url.pathname.endsWith('/widgetdata/multiline')) {
+        if (url.origin === 'https://trends.google.co.uk') return response('', 429);
+        return response(fx('multiline-single-custom.txt'));
+      }
+      throw new Error(`Unexpected ${req.url}`);
+    };
+
+    const client = new TrendsClient({
+      transport,
+      minIntervalMs: 0,
+      sleep: async () => {},
+      origins: [
+        'https://trends.google.com',
+        'https://trends.google.co.uk',
+        'https://trends.google.ca',
+      ],
+    });
+
+    const first = await client.query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'], maxRetries: 2 });
+    expect(first.status).toBe('ok');
+    expect(trace).toEqual([
+      { method: 'HEAD', origin: 'https://trends.google.com', path: '/trends/', referer: undefined, cookie: undefined },
+      { method: 'GET', origin: 'https://trends.google.com', path: '/trends/api/explore', referer: expect.stringMatching(/^https:\/\/trends\.google\.com\/trends\/explore\?/), cookie: 'NID=nid_trends.google.com' },
+      { method: 'HEAD', origin: 'https://trends.google.co.uk', path: '/trends/', referer: undefined, cookie: undefined },
+      { method: 'GET', origin: 'https://trends.google.co.uk', path: '/trends/api/explore', referer: expect.stringMatching(/^https:\/\/trends\.google\.co\.uk\/trends\/explore\?/), cookie: 'NID=nid_trends.google.co.uk' },
+      { method: 'GET', origin: 'https://trends.google.co.uk', path: '/trends/api/widgetdata/multiline', referer: expect.stringMatching(/^https:\/\/trends\.google\.co\.uk\/trends\/explore\?/), cookie: 'NID=nid_trends.google.co.uk' },
+      { method: 'HEAD', origin: 'https://trends.google.ca', path: '/trends/', referer: undefined, cookie: undefined },
+      { method: 'GET', origin: 'https://trends.google.ca', path: '/trends/api/explore', referer: expect.stringMatching(/^https:\/\/trends\.google\.ca\/trends\/explore\?/), cookie: 'NID=nid_trends.google.ca' },
+      { method: 'GET', origin: 'https://trends.google.ca', path: '/trends/api/widgetdata/multiline', referer: expect.stringMatching(/^https:\/\/trends\.google\.ca\/trends\/explore\?/), cookie: 'NID=nid_trends.google.ca' },
+    ]);
+
+    trace.length = 0;
+    const second = await client.query({ queries: ['bitcoin'], dataTypes: ['interestOverTime'], maxRetries: 0 });
+    expect(second.status).toBe('ok');
+    expect(trace.map(t => `${t.method} ${t.origin}${t.path}`)).toEqual([
+      'HEAD https://trends.google.ca/trends/',
+      'GET https://trends.google.ca/trends/api/explore',
+      'GET https://trends.google.ca/trends/api/widgetdata/multiline',
     ]);
   });
 });

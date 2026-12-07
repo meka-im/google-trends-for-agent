@@ -1,6 +1,6 @@
 {
   "name": "google-trends-for-agent",
-  "version": "0.2.59",
+  "version": "0.2.63",
   "mcpName": "io.github.meka-im/google-trends-for-agent",
   "description": "Search-interest signals for AI agents — an unofficial Google Trends client",
   "type": "module",
@@ -80,7 +80,7 @@
   },
   "overrides": {
     "@crawlee/core": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.10"
     }
   },
   "devDependencies": {

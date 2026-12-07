@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.2.63 — 2026-12-05
+
+### Multi-tier snapshot calibration, runtime/egress hardening, CLI/version fixes & Dashboard UI reliability
+- **Issue #56 / PR #57**: Shared multi-tier MEKA anchor calibration for `gtfa snapshot` (`src/snapshot-calibration.ts`, `src/snapshot-cli.ts`, `src/tools.ts`), `GTFA_SNAPSHOT_DIR` / `GTFA_CHART_DIR` environment overrides across `snapshot`, `ask`, and `baselines`, `gtfa now --categories` alias (`src/trending-cli.ts`), and `@crawlee/core` `minimatch` `11.0.10` override (`GHSA-3924-r96c-gp9w`).
+- **Core, Transport, OAuth & Egress Hardening (PR #58)**: `POST /mcp` transport lifecycle cleanup and 504 deadline handling (`src/http.ts`), OAuth `resolveToken` queue generation safety (`src/apify-oauth.ts`), local pre-validation in `wrapToolsWithEgress` (`src/egress.ts`), `compareTrends` retry/origin forwarding (`src/api.ts`), body-read abort safety in `ApifyAccountClient` (`src/apify-account.ts`), `actorsCache` invalidation on Actor deploy (`src/apify-actor.ts`), and partial secondary-widget preservation for non-timeline primary queries (`src/client.ts`).
+- **Calibration & Snapshot Consistency (PR #59)**: Reject sub-0.5 fractional `dailySearches` (`src/calibration.ts`), `settledLatest: null` on empty settled series (`src/traffic.ts`, `src/dashboard-volume.ts`), `dailyOnly` baseline filtering & `autoWindowAnchors` multi-tier rescue compatibility (`src/dsh-baselines.ts`, `src/dsh-baselines-sync.ts`, `src/snapshot-calibration.ts`), Round-2 snapshot chart SVG re-rendering + stale warning cleanup (`src/trends-snapshot.ts`), and malformed `gtfa.config.json` guard (`src/tools.ts`).
+- **CLI, Version Cache & Health Scripts (PR #60)**: `ask --validate --from` Actor egress routing + `partial` (exit `2`) batch codes (`src/ask-cli.ts`), strict `--egress` / `--calibrate` / empty-flag validation (exit `4`) and CSV export fixes (`src/cli.ts`, `src/snapshot-cli.ts`, `src/trending-cli.ts`), `gtfa help compare` / `--` separator, serialized `createVersionStatusMonitor` load/persist + `actorId`-matched history bootstrap (`src/dsh-version.ts`), and hardened `apify-health`, docs, and package checks (`scripts/apify-health.mjs`, `scripts/check-docs.mjs`, `scripts/check-package.mjs`, `scripts/test-dsh-compat.mjs`).
+- **Dashboard & Settings UI Reliability (PR #61)**: Await `TEST_CONNECTION_PATH` runtime persistence (`src/dsh-routes.ts`), accurate unsaved/own Actor update badge & banner resolution (`src/dsh.ts`, `src/client/update-banner.tsx`), `closeSettings` version refresh, StrictMode-safe `DashboardController` mount lifecycle (`src/client/index.tsx`), term-matched series alignment (`src/client/trend-chart.tsx`), synced MEKA anchor config saving (`src/client/dashboard.tsx`), `TIMED_OUT` (504) status differentiation (`src/client/dashboard-state.ts`), and starvation-free `reconcileRuns` (`src/dashboard-routes.ts`).
+
+## 0.2.62 — 2026-12-04
+
+### Sticky per-attempt proxy IP/NID coherence, full 429 retry refresh & fast failover timeouts
+- Keep one sticky Apify Proxy session across bootstrap `HEAD /trends/`, `GET /explore`, and widget fetches (`rotatePerRequest: false`), rotating proxy IP and clearing/re-exploring on every `RATE_LIMITED` retry instead of skipping odd retries (`attempt % 2 === 0`), preventing IP/cookie/token mismatches that caused HTTP 429 loops (`PR #53`, `src/actor-proxy.ts`, `src/client.ts`, `src/actor.ts`).
+- Prioritize non-Anglophone regional Google Trends origins first before Anglophone regional domains and `trends.google.com`, log origin host + path on proxy rotations and failovers, and lower Actor `minIntervalMs` under proxy to `300ms` (`PR #53`, `src/actor-proxy.ts`, `src/actor.ts`).
+- Trim 0%-yield non-US residential fallback pools from default Apify Proxy tiers (`auto-global (5)` -> `auto-<country> (3)` -> `residential-<country> (2)`), preserve IP+NID coherence on bootstrap `/trends/` 429s with `Set-Cookie`, isolate optional `/widgetdata/relatedsearches` 429s from triggering tier failover, cap proxy request socket timeout at `10s`, and set Undici `ProxyAgent` connect timeout to `6s` (`PR #54`, `src/actor-proxy.ts`, `src/transport.ts`).
+
+## 0.2.61 — 2026-12-04
+
+### Allow rolling-window timestamp shifts across batch and retry calibration
+- Relax cross-run timestamp equality checks in `estimateBatch()` so valid same-batch anchor comparisons survive relative-window hour/day rollovers instead of failing with `reason: 'samples'`, applying `projectToDisplayCurve()` only when display curves share timestamps (`PR #51`, `src/dashboard-batch.ts`).
+- Guard 5-term `via` inference with display/round alignment and track `attempted` terms so skipped 5th terms still calibrate directly in round 2 under both automatic and pinned anchor modes (`PR #51`, `src/dashboard-batch.ts`).
+- Allow `singleVolume()` and `trends_snapshot` multi-tier retries to calibrate whenever fresh round-2 curves contain settled points, avoiding spurious `WINDOW_MISMATCH` errors across rolling boundaries (`PR #51`, `src/dashboard-single.ts`, `src/tools.ts`).
+
+## 0.2.60 — 2026-12-04
+
+### 13-origin Google Trends regional domain rotation to eliminate HTTP 429 saturation
+- Add the static 13-origin Google Trends whitelist (`TRENDS_ORIGINS`) and `resolveTrendsOrigin()` validation, rotate across regional domains on `RATE_LIMITED` in `TrendsClient` while persisting the working `originCursor` across queries, and parameterize `bootstrapUrl`, `bootstrapExploreUrl`, `exploreUrl`, `widgetUrl`, and `refererUrl` with a validated `origin` (`PR #49`, `src/core.ts`, `src/client.ts`).
+- Normalize `safeRelatedLink()` results across whitelisted regional domains back to `https://trends.google.com/trends/explore?...` while rejecting untrusted origins or credentials (`PR #49`, `src/core.ts`).
+- Export `buildActorOrigins()` in `src/actor-proxy.ts` and pass `origins` into `createTools()` in `src/actor.ts` so Apify Actor runs start from a randomized regional domain and place congested `trends.google.com` last, eliminating shared-proxy 16/16 HTTP 429 saturation (`PR #49`, `src/actor-proxy.ts`, `src/actor.ts`).
+
 ## 0.2.59 — 2026-12-03
 
 ### Tiered proxy failover thresholds, clean country pools & 2-step NID/token refresh

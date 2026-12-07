@@ -461,6 +461,62 @@ describe('cancellation and logout races', () => {
     expect((await manager.status()).pending).toBe(false);
   });
 
+  it('does not fail a queued resolveToken with unavailable when cancel runs while status is in flight', async () => {
+    let now = 0;
+    let release!: (value: Response) => void;
+    let tokenStarted!: () => void;
+    const started = new Promise<void>(resolve => { tokenStarted = resolve; });
+    const server = oauthFetch({
+      token: () => {
+        tokenStarted();
+        return new Promise<Response>(resolve => { release = resolve; });
+      },
+    });
+    const credentials = new RefCredentials();
+    const manager = managerFor(credentials, server, () => now);
+    await manager.start();
+    now = 5_000;
+
+    const polling = manager.status();
+    await started;
+    const resolving = manager.resolveToken('config-token');
+    const cancelling = manager.cancel();
+    release(response({ error: 'authorization_pending' }, 400));
+
+    await polling;
+    expect(await resolving).toEqual({ token: 'config-token', source: 'config' });
+    expect(await cancelling).toEqual({ available: true, connected: false, pending: false });
+  });
+
+  it('still aborts an in-flight refreshSession when logout interrupts during refresh', async () => {
+    let release!: (value: Response) => void;
+    let refreshStarted!: () => void;
+    const started = new Promise<void>(resolve => { refreshStarted = resolve; });
+    const credentials = new RecordCredentials();
+    putSession(credentials, { client_id: 'client-1' });
+    putSession(credentials, {
+      access_token: 'expired-token',
+      refresh_token: 'refresh-1',
+      expires_at: 1,
+    });
+    const server = oauthFetch({
+      token: () => {
+        refreshStarted();
+        return new Promise<Response>(resolve => { release = resolve; });
+      },
+    });
+    const manager = managerFor(credentials, server, () => 10_000);
+
+    const resolving = manager.resolveToken('config-token');
+    await started;
+    const loggingOut = manager.logout();
+    release(response({ access_token: 'stale-fresh-token', refresh_token: 'refresh-2', expires_in: 3600, token_type: 'Bearer' }));
+
+    expect(await resolving).toMatchObject({ code: 'unavailable' });
+    expect(await loggingOut).toEqual({ available: true, connected: false, pending: false });
+    expect(credentials.records.has(GTFA_APIFY_OAUTH_SESSION_RECORD)).toBe(false);
+  });
+
   it('aborts an in-flight OAuth request on dispose', async () => {
     let requestStarted!: () => void;
     const started = new Promise<void>(resolve => { requestStarted = resolve; });

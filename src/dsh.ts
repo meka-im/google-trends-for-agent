@@ -85,23 +85,12 @@ function createConfig(Schema: SchemaFactory) {
   }), (value: unknown) => {
     // Keep this callback self-contained: dsh serializes transform callbacks to the
     // browser settings form, where this module's imports are not in scope.
-    const row = (value ?? {}) as { anchors?: Array<{ term?: unknown }> | null; windowAnchors?: Record<string, unknown> | null };
-    const terms = new Set([
-      'gpts', 'inches to yards', 'psi to bar', 'word search', 'feet to meters', 'stopwatch', 'sudoku',
-      'netflix', 'tiktok', 'instagram', 'youtube', 'kph to mph', 'oz to ml', 'youtube music', 'gmail',
-      'amazon', 'psi to kpa', 'inches to mm', 'km to miles', 'speed test', 'inches to feet', 'miles to km',
-      'crossword solver', 'solitaire', 'calculator', 'facebook', 'zoll in mm', 'fahrenheit in celsius',
-      'cm in zoll', 'kreuzworträtsel', 'speedtest', 'google maps', 'cm en pouces', 'synonymes',
-      'taux de change', 'mots fléchés', '目覚まし', '囲碁', '時刻', 'テトリス', 'タイマー', '電卓', '翻訳',
-    ]);
+    // Window anchor membership is validated on the Host by parseBaselines()
+    // against the active (possibly synced) MEKA catalog.
+    const row = (value ?? {}) as { anchors?: Array<{ term?: unknown }> | null };
     for (const anchor of row.anchors ?? []) {
-      const term = String(anchor.term ?? '').trim().toLowerCase();
+      const term = String(anchor.term ?? '').trim();
       if (!term) throw new Error('anchor term must not be blank');
-      terms.add(term);
-    }
-    for (const key of ['short', 'long']) {
-      const term = String(row.windowAnchors?.[key] ?? '').trim();
-      if (term && !terms.has(term.toLowerCase())) throw new Error(`windowAnchors.${key} "${term}" is not in anchors or the built-in anchors`);
     }
     return value;
   }).description('Optional inline baselines override.');
@@ -438,6 +427,13 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
     }
     return relative ? relativeDshResult(result, snapshot, filter.geo) : result;
   };
+  const isTimeoutAbort = (sig?: AbortSignal): boolean => {
+    if (!sig?.aborted) return false;
+    const reason = sig.reason;
+    if (reason instanceof GTrendsError && reason.code === 'TRENDS_TIMEOUT') return true;
+    return reason instanceof Error && reason.name === 'TimeoutError';
+  };
+  const reconcileAttempts = new Map<string, number>();
   const run = async (tool: GtfaTool, args: unknown, signal: AbortSignal | undefined, source: QueryRecord['source'], progress?: (phase: QueryPhase) => void) => {
     throwIfAborted(signal);
     const current = settings(), startedAt = Date.now();
@@ -485,9 +481,12 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
       }
       throwIfAborted(signal);
     } catch (error) {
+      const timedOut = isTimeoutAbort(signal);
       result = { ok: false, schemaVersion: 1, status: 'error', meta: { fetchedAt: new Date().toISOString() },
-        error: { code: signal?.aborted ? 'CANCELLED' : error instanceof GTrendsError ? error.code : 'NETWORK_ERROR',
-          message: signal?.aborted ? 'Query cancelled.' : error instanceof GTrendsError ? error.message : 'Query did not complete.' } };
+        error: {
+          code: timedOut ? 'TIMED_OUT' : signal?.aborted ? 'CANCELLED' : error instanceof GTrendsError ? error.code : 'NETWORK_ERROR',
+          message: timedOut ? 'Query timed out.' : signal?.aborted ? 'Query cancelled.' : error instanceof GTrendsError ? error.message : 'Query did not complete.',
+        } };
     }
     try {
       progress?.('saving');
@@ -633,15 +632,28 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
         const history = new QueryHistoryStore(current.snapshotDir);
         const merged = await ledger.listMerged(await history.list());
         const pending = merged.filter(entry => entry.costUsd === null);
-        if (!pending.length) return { updated: 0, remaining: 0 };
+        if (!pending.length) {
+          reconcileAttempts.clear();
+          return { updated: 0, remaining: 0 };
+        }
+        const pendingIds = new Set(pending.map(entry => entry.runId));
+        for (const id of reconcileAttempts.keys()) {
+          if (!pendingIds.has(id)) reconcileAttempts.delete(id);
+        }
         const { token } = await oauth.resolveToken(current.apifyToken);
         if (!token) return { updated: 0, remaining: pending.length };
         let updated = 0;
-        const batch = pending.slice(0, 10);
+        const batch = [...pending]
+          .sort((a, b) => (reconcileAttempts.get(a.runId) ?? 0) - (reconcileAttempts.get(b.runId) ?? 0))
+          .slice(0, 10);
         for (const entry of batch) {
           if (signal.aborted) break;
           const billing = await onDemand.readRunBilling(token, entry.runId, signal);
-          if (!billing) continue;
+          if (signal.aborted && !billing) break;
+          if (!billing) {
+            reconcileAttempts.set(entry.runId, (reconcileAttempts.get(entry.runId) ?? 0) + 1);
+            continue;
+          }
           if (billing.usageUsd !== null || billing.status !== entry.status) {
             if (entry.legacy) {
               await ledger.record({
@@ -660,8 +672,13 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
                 ...(billing.durationMs !== undefined ? { durationMs: billing.durationMs } : {}),
               });
             }
-            if (billing.usageUsd !== null) updated++;
+            if (billing.usageUsd !== null) {
+              updated++;
+              reconcileAttempts.delete(entry.runId);
+              continue;
+            }
           }
+          reconcileAttempts.set(entry.runId, (reconcileAttempts.get(entry.runId) ?? 0) + 1);
         }
         const after = await ledger.listMerged(await history.list());
         return { updated, remaining: after.filter(entry => entry.costUsd === null).length };

@@ -240,39 +240,67 @@ export function cacheTtlSec(input: GTrendsInput, hasLegitEmpty: boolean, now: Da
 }
 
 export const ORIGIN = 'https://trends.google.com';
+export const TRENDS_ORIGINS = [
+  'https://trends.google.com',
+  'https://trends.google.co.uk',
+  'https://trends.google.ca',
+  'https://trends.google.de',
+  'https://trends.google.fr',
+  'https://trends.google.com.au',
+  'https://trends.google.co.jp',
+  'https://trends.google.es',
+  'https://trends.google.it',
+  'https://trends.google.nl',
+  'https://trends.google.com.br',
+  'https://trends.google.co.in',
+  'https://trends.google.com.sg',
+] as const;
+const TRENDS_ORIGIN_SET = new Set<string>(TRENDS_ORIGINS);
 export const BOOTSTRAP_URL = `${ORIGIN}/trends/?geo=US`;
 
-export function bootstrapUrl(geo?: string): string {
-  const region = geo?.trim().toUpperCase() || 'US';
-  return `${ORIGIN}/trends/?geo=${encodeURIComponent(region)}`;
+export function resolveTrendsOrigin(origin: string = ORIGIN): string {
+  if (!TRENDS_ORIGIN_SET.has(origin)) {
+    throw new RangeError(`Unsupported Google Trends origin: ${String(origin)}`);
+  }
+  return origin;
 }
 
-export function bootstrapExploreUrl(input: Pick<GTrendsInput, 'geo' | 'locale'>): string {
+export function bootstrapUrl(geo?: string, origin: string = ORIGIN): string {
+  const base = resolveTrendsOrigin(origin);
+  const region = geo?.trim().toUpperCase() || 'US';
+  return `${base}/trends/?geo=${encodeURIComponent(region)}`;
+}
+
+export function bootstrapExploreUrl(input: Pick<GTrendsInput, 'geo' | 'locale'>, origin: string = ORIGIN): string {
+  const base = resolveTrendsOrigin(origin);
   const p = new URLSearchParams();
   p.set('geo', input.geo.trim().toUpperCase() || 'US');
   p.set('hl', input.locale);
-  return `${ORIGIN}/trends/explore?${p.toString()}`;
+  return `${base}/trends/explore?${p.toString()}`;
 }
 
 export const googleTz = (input: GTrendsInput) => String(-input.timezoneOffsetMinutes || 0);
 export const timeParam = (input: GTrendsInput) => input.timeRange ?? `${input.startDate} ${input.endDate}`;
 
-export function exploreUrl(input: GTrendsInput): string {
+export function exploreUrl(input: GTrendsInput, origin: string = ORIGIN): string {
+  const base = resolveTrendsOrigin(origin);
   const req = {
     comparisonItem: input.queries.map((keyword) => ({ keyword, geo: input.geo, time: timeParam(input) })),
     category: input.category,
     property: SEARCH_TYPE_PROPERTY[input.searchType],
   };
-  return `${ORIGIN}/trends/api/explore?hl=${encodeURIComponent(input.locale)}&tz=${googleTz(input)}&req=${encodeURIComponent(JSON.stringify(req))}`;
+  return `${base}/trends/api/explore?hl=${encodeURIComponent(input.locale)}&tz=${googleTz(input)}&req=${encodeURIComponent(JSON.stringify(req))}`;
 }
 
 export type WidgetPath = 'multiline' | 'comparedgeo' | 'relatedsearches';
-export function widgetUrl(path: WidgetPath, request: unknown, token: string, input: GTrendsInput): string {
-  return `${ORIGIN}/trends/api/widgetdata/${path}?hl=${encodeURIComponent(input.locale)}&tz=${googleTz(input)}` +
+export function widgetUrl(path: WidgetPath, request: unknown, token: string, input: GTrendsInput, origin: string = ORIGIN): string {
+  const base = resolveTrendsOrigin(origin);
+  return `${base}/trends/api/widgetdata/${path}?hl=${encodeURIComponent(input.locale)}&tz=${googleTz(input)}` +
     `&req=${encodeURIComponent(JSON.stringify(request))}&token=${encodeURIComponent(token)}`;
 }
 
-export function refererUrl(input: GTrendsInput): string {
+export function refererUrl(input: GTrendsInput, origin: string = ORIGIN): string {
+  const base = resolveTrendsOrigin(origin);
   const p = new URLSearchParams();
   if (input.timeRange) p.set('date', input.timeRange); else p.set('date', timeParam(input));
   if (input.geo) p.set('geo', input.geo);
@@ -280,7 +308,7 @@ export function refererUrl(input: GTrendsInput): string {
   if (SEARCH_TYPE_PROPERTY[input.searchType]) p.set('gprop', SEARCH_TYPE_PROPERTY[input.searchType]);
   p.set('q', input.queries.join(','));
   p.set('hl', input.locale);
-  return `${ORIGIN}/trends/explore?${p.toString()}`;
+  return `${base}/trends/explore?${p.toString()}`;
 }
 
 export function acceptLanguage(locale: string): string {
@@ -477,8 +505,8 @@ export function safeRelatedLink(raw: unknown): string {
   if (!isStr(raw)) throw mismatch('related link');
   let u: URL;
   try { u = new URL(raw, ORIGIN); } catch { throw mismatch('related link'); }
-  if (u.origin !== ORIGIN || u.username || u.password || u.pathname !== '/trends/explore') throw mismatch('related link origin');
-  return u.href;
+  if (!TRENDS_ORIGIN_SET.has(u.origin) || u.username || u.password || u.pathname !== '/trends/explore') throw mismatch('related link origin');
+  return `${ORIGIN}${u.pathname}${u.search}${u.hash}`;
 }
 export function parseRelatedTopics(json: unknown, metric: string[]): RelatedTopics {
   const d = isObj(json) ? json.default : null;

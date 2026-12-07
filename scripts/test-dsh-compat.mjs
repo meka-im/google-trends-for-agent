@@ -14,11 +14,12 @@ const versions = requested.length ? requested : baselines;
 for (const version of versions) assert.ok(baselines.includes(version), `Unstaged dsh version: ${version}`);
 const temporary = await mkdtemp(join(tmpdir(), 'gtfa-dsh-compat-'));
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+const npmShell = process.platform === 'win32';
 try {
   const npmConfig = join(temporary, 'empty.npmrc');
   await writeFile(npmConfig, '');
   const [packed] = JSON.parse(execFileSync(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', temporary], {
-    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024,
+    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, ...(npmShell ? { shell: true } : {}),
   }));
   for (const version of versions) {
     const stage = join(temporary, version);
@@ -32,7 +33,7 @@ try {
       npm_config_userconfig: npmConfig, npm_config_cache: join(temporary, 'npm-cache') });
     execFileSync(npm, ['install', '--ignore-scripts', '--include=optional', '--no-audit', '--no-fund',
       `@deepseek-ai/dsh@${version}`, join(temporary, packed.filename)], {
-      cwd: stage, env, stdio: 'inherit', timeout: 240_000,
+      cwd: stage, env, stdio: 'inherit', timeout: 240_000, ...(npmShell ? { shell: true } : {}),
     });
     const output = execFileSync(process.execPath, [join(root, 'test/compat/host.mjs'), stage], {
       cwd: stage, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,

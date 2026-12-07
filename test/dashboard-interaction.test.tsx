@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -438,5 +439,262 @@ describe('dashboard interactions', () => {
     expect(container.querySelector('.gd-error')).toBeNull();
     await user.click(screen.getByRole('button', { name: DASHBOARD_EN.dashActorSetupCta }));
     expect(screen.getByTestId('embedded-settings')).toBeDefined();
+  });
+
+  it('renders table, TrendChart, and daily volume card without error when batchVolume.series timestamps roll forward', async () => {
+    const id = '00000000-0000-4000-8000-000000000501';
+    const savedDates = Array.from({ length: 92 }, (_, i) => new Date(Date.UTC(2026, 8, 3 + i)).toISOString());
+    const rolledDates = Array.from({ length: 92 }, (_, i) => new Date(Date.UTC(2026, 8, 4 + i)).toISOString());
+    const createdAt = new Date().toISOString();
+    const record: QueryRecord = {
+      id, tool: 'trends_compare', terms: ['GPT', 'claude', 'gemini'], geo: 'US', time: 'today 3-m',
+      source: 'manual', egress: 'actor-own', status: 'ok', cached: false, createdAt, fetchedAt: createdAt,
+      durationMs: 3200, actorRunId: 'run-orig', costUsd: 0.0003, errorCode: null,
+    };
+    const batchVolume = {
+      requestId: 'req-rolled',
+      complete: true,
+      rounds: [
+        { round: 1, anchor: 'word search', daily: 15000, targets: ['GPT', 'claude', 'gemini'], completed: 0 },
+        { round: 2, anchor: 'instagram', daily: 990000, targets: ['GPT', 'claude', 'gemini'], completed: 0 },
+      ],
+      runs: [],
+      series: [
+        { keyword: 'GPT', anchor: { term: 'instagram', dailySearches: 990000, tolerance: 0.5 }, traffic: { unit: 'searches/day', average: 660000, latest: 660000, settledLatest: 660000, peak: 660000, low: 330000, high: 990000, gapCount: 0 }, points: rolledDates.map(t => ({ t, value: 660000 })) },
+        { keyword: 'claude', anchor: { term: 'instagram', dailySearches: 990000, tolerance: 0.5 }, traffic: { unit: 'searches/day', average: 412500, latest: 412500, settledLatest: 412500, peak: 412500, low: 206250, high: 618750, gapCount: 0 }, points: rolledDates.map(t => ({ t, value: 412500 })) },
+        { keyword: 'gemini', anchor: { term: 'instagram', dailySearches: 990000, tolerance: 0.5 }, traffic: { unit: 'searches/day', average: 636429, latest: 636429, settledLatest: 636429, peak: 636429, low: 318215, high: 954644, gapCount: 0 }, points: rolledDates.map(t => ({ t, value: 636429 })) },
+      ],
+    };
+    const result = {
+      ok: true, status: 'ok', onDemand: true,
+      filter: { geo: 'US', time: 'today 3-m' },
+      series: [
+        { keyword: 'GPT', average: 77, latest: 77, peak: 77, points: savedDates.map(t => ({ t, value: 77 })) },
+        { keyword: 'claude', average: 48, latest: 48, peak: 48, points: savedDates.map(t => ({ t, value: 48 })) },
+        { keyword: 'gemini', average: 73, latest: 73, peak: 73, points: savedDates.map(t => ({ t, value: 73 })) },
+      ],
+      batchVolume,
+      meta: { queryRecordId: id },
+    };
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes(`?id=${id}`)) return Response.json({ ok: true, record, result, actorRuns: [] });
+      return Response.json({ ok: true, version: '0.2.60', records: [record], actorRuns: [], settings: { egress: 'actor-own', geo: 'US', cache: true } });
+    }));
+
+    const user = userEvent.setup();
+    const { container } = render(<Dashboard t={t} />);
+    await screen.findByRole('heading', { name: 'GPT vs claude vs gemini' });
+    // Daily volume card renders all 3 calibrated terms without falling back to "samples".
+    expect(screen.getByText(/660,000/)).toBeDefined();
+    expect(screen.getByText(/412,500/)).toBeDefined();
+    expect(screen.getByText(/636,429/)).toBeDefined();
+    expect(screen.queryByText(DASHBOARD_EN.dashEstimateMissing)).toBeNull();
+
+    // Switch trend chart and stats table to Estimated searches (using rolled batchVolume.series timestamps).
+    await user.click(screen.getByRole('button', { name: DASHBOARD_EN.dashTraffic }));
+    expect(screen.getByRole('button', { name: DASHBOARD_EN.dashTraffic }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('img', { name: DASHBOARD_EN.dashTraffic })).toBeDefined();
+    expect(container.querySelectorAll('table.gd-result-stats tbody tr')).toHaveLength(3);
+  });
+
+  it('refreshes versionStatus when closing embedded Settings in Dashboard', async () => {
+    const user = userEvent.setup();
+    let actorUpdated = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (String(url).startsWith('api/gtfa.version')) {
+        return Response.json({
+          pluginVersion: '0.2.40',
+          baselineCatalogRevision: '2026-11-19',
+          egress: 'actor-own',
+          actorId: 'own-actor',
+          latestRelease: null,
+          pluginUpdateAvailable: false,
+          observedActor: {
+            actorId: 'own-actor',
+            version: actorUpdated ? '0.2.40' : '0.2.24',
+            baselineCatalogRevision: '2026-11-19',
+            observedAt: '2026-11-22T00:00:00.000Z',
+          },
+          actorUpdateAvailable: !actorUpdated,
+          checkedAt: '2026-11-22T00:00:00.000Z',
+          checkError: null,
+        });
+      }
+      return Response.json({ ok: true, version: '0.2.40', records: [], actorRuns: [], settings: { egress: 'actor-own', geo: 'US', cache: true } });
+    }));
+
+    const { container } = render(
+      <Dashboard
+        t={t}
+        renderSettings={() => (
+          <button type="button" onClick={() => { actorUpdated = true; }}>Mark Updated</button>
+        )}
+      />,
+    );
+    expect(await screen.findByText('updateActorOldTitle')).toBeTruthy();
+    expect(container.querySelector('.gd-route-dot.warn')).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: DASHBOARD_EN.dashSettings }));
+    await user.click(screen.getByRole('button', { name: 'Mark Updated' }));
+    await user.click(screen.getByRole('button', { name: DASHBOARD_EN.dashBackToQuery }));
+
+    await waitFor(() => expect(screen.queryByText('updateActorOldTitle')).toBeNull());
+    expect(container.querySelector('.gd-route-dot.warn')).toBeNull();
+  });
+
+  it('recovers self-owned DashboardController under React StrictMode remount', async () => {
+    const h = api(), user = userEvent.setup();
+    render(
+      <StrictMode>
+        <Dashboard t={t} />
+      </StrictMode>,
+    );
+    await screen.findByText('v0.2.40');
+    const input = screen.getByRole('textbox', { name: /Keywords/ }) as HTMLInputElement;
+    expect(input.disabled).toBe(false);
+    await user.type(input, 'ChatGPT');
+    await user.click(screen.getByRole('button', { name: 'Query trends' }));
+    await waitFor(() => expect(h.rows()).toHaveLength(1));
+  });
+
+  it('clears firstVisit when initial refresh fails so later focus refresh never yanks user back to Query tab', async () => {
+    const id = '00000000-0000-4000-8000-000000000601';
+    const createdAt = new Date().toISOString();
+    const record: QueryRecord = {
+      id, tool: 'trends_ask', terms: ['ChatGPT'], geo: 'GB', time: 'today 5-y',
+      source: 'manual', egress: 'local', status: 'ok', cached: false, createdAt, fetchedAt: createdAt,
+      durationMs: 500, actorRunId: null, costUsd: 0, errorCode: null,
+    };
+    let failInitial = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (failInitial) return new Response(null, { status: 500 });
+      if (String(url).includes(`?id=${id}`)) return Response.json({ ok: true, record, result: { ok: true, status: 'ok', interest: { points: [] } }, actorRuns: [] });
+      return Response.json({ ok: true, version: '0.2.40', records: [record], actorRuns: [], settings: { egress: 'local', geo: 'US', cache: true } });
+    }));
+
+    const controller = new DashboardController();
+    controllers.push(controller);
+    expect(await controller.refresh()).toBeNull();
+    expect(controller.getSnapshot().error).toBe('dashFailed');
+
+    controller.set('tab', 'records');
+    failInitial = false;
+    await controller.refresh();
+    expect(controller.getSnapshot().tab).toBe('records');
+    expect(controller.getSnapshot().result).toBeNull();
+  });
+
+  it('matches interestSeries and trafficSeries by keyword name in stats table and copySummary', async () => {
+    const id = '00000000-0000-4000-8000-000000000701';
+    const createdAt = new Date().toISOString();
+    const record: QueryRecord = {
+      id, tool: 'trends_compare', terms: ['Alpha', 'Beta'], geo: 'US', time: 'today 1-m',
+      source: 'manual', egress: 'actor-own', status: 'ok', cached: false, createdAt, fetchedAt: createdAt,
+      durationMs: 2000, actorRunId: 'run-1', costUsd: 0.0002, errorCode: null,
+    };
+    // data.series order is reversed ['Beta', 'Alpha'] relative to record.terms ['Alpha', 'Beta']!
+    const result = {
+      ok: true, status: 'ok', onDemand: true, filter: { geo: 'US', time: 'today 1-m' }, meta: { queryRecordId: id },
+      series: [
+        { keyword: 'Beta', average: 80, latest: 80, peak: 90, points: [{ t: '2026-11-01', value: 80 }, { t: '2026-11-02', value: 80 }] },
+        { keyword: 'Alpha', average: 20, latest: 20, peak: 30, points: [{ t: '2026-11-01', value: 20 }, { t: '2026-11-02', value: 20 }] },
+      ],
+      batchVolume: {
+        complete: true,
+        rounds: [{ round: 1, anchor: 'sudoku', daily: 88000, targets: ['Alpha', 'Beta'] }],
+        runs: [],
+        series: [
+          { keyword: 'Alpha', traffic: { average: 1100, latest: 1100, settledLatest: 1100, peak: 1200 }, points: [{ t: '2026-11-01', value: 1100 }] },
+          { keyword: 'Beta', traffic: { average: 99000, latest: 99000, settledLatest: 99000, peak: 100000 }, points: [{ t: '2026-11-01', value: 99000 }] },
+        ],
+      },
+    };
+    const user = userEvent.setup();
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (String(url).includes(`?id=${id}`)) return Response.json({ ok: true, record, result, actorRuns: [] });
+      return Response.json({ ok: true, version: '0.2.40', records: [record], actorRuns: [], settings: { egress: 'actor-own', geo: 'US', cache: true } });
+    }));
+
+    const { container } = render(<Dashboard t={t} />);
+    await screen.findByRole('heading', { name: 'Alpha vs Beta' });
+
+    const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumSignificantDigits: 2 });
+    const tableRows = Array.from(container.querySelectorAll('table.gd-result-stats tbody tr'));
+    const betaRow = tableRows.find(tr => tr.textContent?.includes('Beta'))!;
+    const alphaRow = tableRows.find(tr => tr.textContent?.includes('Alpha'))!;
+    expect(betaRow.textContent).toContain(compact.format(99000));
+    expect(alphaRow.textContent).toContain(compact.format(1100));
+
+    await user.click(screen.getByRole('button', { name: DASHBOARD_EN.dashCopySummary }));
+    expect(writeText).toHaveBeenCalledOnce();
+    const copied = String(writeText.mock.calls[0]![0]);
+    expect(copied).toContain('- Beta: Average 80');
+    expect(copied).toContain(`${Math.round(99000).toLocaleString()} searches/day`);
+    expect(copied).toContain('- Alpha: Average 20');
+    expect(copied).toContain(`${Math.round(1100).toLocaleString()} searches/day`);
+  });
+
+  it('ignores pointermove when SVG bounding rect has zero width so tooltip coordinates never become NaN', () => {
+    const { container } = render(
+      <TrendChart
+        series={[{ term: 'ChatGPT', color: '#2563eb', points: [{ t: '2026-11-01', value: 40 }, { t: '2026-11-02', value: 60 }] }]}
+        traffic={false}
+        label="Trend"
+        empty="Empty"
+        logLabel="Log"
+      />,
+    );
+    const hitRect = container.querySelector('rect[cursor="crosshair"]')!;
+    fireEvent.pointerMove(hitRect, { clientX: 100 });
+    expect(container.querySelector('.gd-chart-tooltip')).toBeNull();
+  });
+
+  it('reloads active SavedQuery after failed batch calibration so partial saved rounds stay visible, and maps 504 TIMED_OUT to dashTimedOut', async () => {
+    const id = '00000000-0000-4000-8000-000000000801';
+    const createdAt = new Date().toISOString();
+    const record: QueryRecord = {
+      id, tool: 'trends_ask', terms: ['ChatGPT'], geo: 'US', time: 'today 1-m',
+      source: 'manual', egress: 'actor-own', status: 'ok', cached: false, createdAt, fetchedAt: createdAt,
+      durationMs: 1200, actorRunId: 'run-1', costUsd: 0.0002, errorCode: null,
+    };
+    const initialResult = { ok: true, status: 'ok', onDemand: true, series: [{ keyword: 'ChatGPT', average: 50, latest: 50, peak: 50, points: [{ t: '2026-11-01', value: 50 }] }], filter: { geo: 'US', time: 'today 1-m' }, meta: { queryRecordId: id } };
+    const partialSaved = {
+      record,
+      result: {
+        ...initialResult,
+        batchVolume: {
+          complete: false,
+          rounds: [{ round: 1, anchor: 'sudoku', daily: 88000, targets: ['ChatGPT'] }],
+          runs: [],
+          series: [],
+        },
+      },
+      actorRuns: [],
+    };
+    let batchFailed = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (url.includes('?progress=')) return Response.json({ ok: true, progress: null });
+      if (body?.action === 'batch') {
+        batchFailed = true;
+        return Response.json({ ok: false, code: 'TIMED_OUT', error: 'Query timed out.' }, { status: 504 });
+      }
+      if (String(url).includes(`?id=${id}`)) {
+        return Response.json({ ok: true, ...(batchFailed ? partialSaved : { record, result: initialResult, actorRuns: [] }) });
+      }
+      return Response.json({ ok: true, version: '0.2.40', records: [record], actorRuns: [], settings: { egress: 'actor-own', geo: 'US', cache: true } });
+    }));
+
+    const controller = new DashboardController();
+    controllers.push(controller);
+    await controller.refresh();
+    expect(controller.getSnapshot().result?.record.id).toBe(id);
+
+    await controller.estimate('', 'batch');
+    expect(controller.getSnapshot().operation).toBeNull();
+    expect(controller.getSnapshot().error).toBe('dashTimedOut');
+    expect((controller.getSnapshot().result?.result.batchVolume as { rounds: unknown[] })?.rounds).toHaveLength(1);
   });
 });

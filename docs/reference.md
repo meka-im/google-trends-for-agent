@@ -347,6 +347,6 @@ Cloud queries run once and exit. Defaults are 256 MB and a hard 300 s runtime li
 
 ## Packaging and dependency safety
 
-The root package keeps a scoped `@crawlee/core` → `minimatch` override at `^11.0.1`; the current lock resolves `11.0.8`. This is an explicit security override outside Crawlee's declared `^9` range. The production Actor and matcher paths have been exercised on Node.js 20 with 11.x, but a consumer's `npm ls` may still report the semver-range mismatch.
+The root package keeps a scoped `@crawlee/core` → `minimatch` override at `^11.0.1`; the current lock resolves `11.0.10`. This is an explicit security override outside Crawlee's declared `^9` range. The production Actor and matcher paths have been exercised on Node.js 20 with 11.x, but a consumer's `npm ls` may still report the semver-range mismatch.
 
 `npm pack` also bundles the `apify` dependency subtree from the audited root lock (`bundleDependencies: ["apify"]`). This prevents consumers from re-resolving older Apify transitives such as the vulnerable `basic-ftp` line; root npm `overrides` do not propagate when this package is installed as a dependency. The tradeoff is a materially larger tarball and installed tree. Release verification audits both the root tree and a clean consumer install of the packed artifact rather than relying only on root `npm audit`; both audits are clean.

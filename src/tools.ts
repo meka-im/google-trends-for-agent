@@ -13,11 +13,9 @@ import { abortError, createDefaultTransport, isAbortError, RateLimiter, throwIfA
 import { detectGaps, summarizeInterest } from './gaps.js';
 import { fetchTrafficSnapshot, trafficSnapshotEnvelope, trafficSnapshotError } from './trends-snapshot.js';
 import type { Baselines } from './traffic.js';
-import { estimateVolume, normalizeTerm, pointsOf, row, rows, volumeCalibration, volumeFilter, volumeReferences } from './dashboard-volume.js';
-import { retryAnchors } from './dashboard-single.js';
+import { volumeFilter } from './dashboard-volume.js';
+import { applySnapshotMultiTierCalibration } from './snapshot-calibration.js';
 import { estimateBatch } from './dashboard-batch.js';
-import { settledPoints } from './filter.js';
-import { supportsVolumeWindow } from './volume-types.js';
 import type { SavedQuery } from './query-history-types.js';
 
 const guidance = ' Light use only. On BLOCKED stop and report. On RATE_LIMITED wait retryAfterSec before a bounded retry; if absent, back off conservatively.';
@@ -283,7 +281,7 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
       if (!parsed.success) return zodRejectionEnvelope(parsed.error);
       const { term, geo, time: range, anchor, fresh, svg, tz, timeoutMs } = parsed.data as { term: string; geo?: string; time: (typeof TIME_RANGES)[number]; anchor?: string; fresh: boolean; svg: boolean; tz?: string; timeoutMs?: number };
       const settings = live(geo, context);
-      const { query } = scoped(context, timeoutMs);
+      const { client, query } = scoped(context, timeoutMs);
       const store = new SnapshotStore(settings.snapshotDir);
       const filter = { geo: geo !== undefined ? geo.trim() : settings.defaultGeo, time: range, category: DEFAULTS.category, property: DEFAULTS.property };
       try {
@@ -291,67 +289,24 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
         const refresh = fresh || settings.cache === false ? 'always' : undefined;
         const a = await fetchTrafficSnapshot(term, { filter, store, anchor: forcedAnchor, baselines: settings.baselines, refresh, query, timeZone: tz });
         const env = await trafficSnapshotEnvelope(a.snapshot, { cached: a.source === 'cache', ageMin: a.ageMin, baselines: settings.baselines, chartDir: settings.chartDir, week: a.week, weekAnchor: forcedAnchor, svg, timeZone: tz, ...(a.weekError ? { weekError: a.weekError } : {}) });
-        if (!env.ok || env.status === 'blocked') return response(env);
         const volFilter = volumeFilter(filter.geo, filter.time);
-        const volSettings = { geo: volFilter.geo, ...(forcedAnchor ? { anchor: forcedAnchor } : {}), ...(settings.baselines ? { baselines: settings.baselines } : {}) };
-        const refs = volumeReferences(volFilter, volSettings);
-        const seriesObj = row(env.series);
-        const targetPts = pointsOf(seriesObj.points, 'score');
-        const refPts = pointsOf(seriesObj.anchorPoints, 'score');
-        const actualAnchor = row(env.anchor).term;
-        const used = typeof actualAnchor === 'string' ? refs.lookup(actualAnchor) : undefined;
-        let estimate = estimateVolume(term, targetPts, used ? [{ anchor: used, points: refPts }] : [], volFilter, 'baseline');
-        const rounds = [typeof actualAnchor === 'string' ? [actualAnchor] : []];
-        let retryError: string | undefined;
-        if (!forcedAnchor && used && supportsVolumeWindow(filter.time) && !estimate.anchor && !estimate.range) {
-          const remaining = refs.available.filter(candidate =>
-            normalizeTerm(candidate.term) !== normalizeTerm(term) && normalizeTerm(candidate.term) !== normalizeTerm(used.term));
-          const next = retryAnchors(targetPts, refPts, used, remaining, volFilter);
-          if (next.length) {
-            rounds.push(next.map(candidate => candidate.term));
-            const { client } = scoped(context, timeoutMs);
-            const follow = await compareTrends([term, ...next.map(candidate => candidate.term)], {
-              geo: volFilter.geo, timeRange: filter.time, category: DEFAULTS.category, searchType: 'web',
-              dataTypes: ['interestOverTime'], client, signal: context?.signal,
-              ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-            } as never).catch(() => undefined);
-            if (!follow || follow.status === 'error') {
-              retryError = follow?.error?.code ?? 'NETWORK_ERROR';
-            } else {
-              const compared = compareEnvelope([term, ...next.map(candidate => candidate.term)], follow, { geo: volFilter.geo, time: filter.time });
-              const batch = new Map(rows(compared.series).map(item => [normalizeTerm(String(item.keyword)), pointsOf(item.points)]));
-              const second = batch.get(normalizeTerm(term)) ?? [];
-              const times = settledPoints(targetPts, volFilter);
-              const newTimes = settledPoints(second, volFilter);
-              if (times.length > 0 && times.length === newTimes.length && times.every((point, index) => Date.parse(point.time) === Date.parse(newTimes[index]!.time))) {
-                estimate = estimateVolume(term, second, next.map(candidate => ({
-                  anchor: candidate,
-                  points: batch.get(normalizeTerm(candidate.term)) ?? [],
-                })), volFilter);
-              } else {
-                retryError = 'WINDOW_MISMATCH';
-              }
-            }
-          }
-        }
-        const calibration = volumeCalibration([estimate]);
-        const rescuedByMultiTier = (env.traffic.average === null || rounds.length > 1) && estimate.traffic.average !== null;
-        const upgradedTraffic = rescuedByMultiTier ? estimate.traffic : env.traffic;
-        const upgradedAnchor = rescuedByMultiTier && estimate.anchor
-          ? { ...env.anchor, term: estimate.anchor.term, dailySearches: estimate.anchor.dailySearches, tolerance: estimate.anchor.tolerance, note: 'Multi-tier MEKA anchor calibration estimate; not measured volume' }
-          : env.anchor;
-        return response({
-          ...env,
-          anchor: upgradedAnchor,
-          traffic: upgradedTraffic,
-          ...(filter.time === 'now 7-d' ? { anchor7d: upgradedAnchor, traffic7d: upgradedTraffic } : {}),
-          calibration: {
-            ...calibration,
-            status: estimate.range ? 'ok' : calibration.status,
-            rounds,
-            ...(retryError ? { retryError } : {}),
-          },
+        const calibrated = await applySnapshotMultiTierCalibration(a.snapshot, env, {
+          ...(forcedAnchor ? { anchor: forcedAnchor } : {}),
+          ...(settings.baselines ? { baselines: settings.baselines } : {}),
+          svg,
+          ...(tz !== undefined ? { timeZone: tz } : {}),
+          runCompare: keywords => compareTrends(keywords, {
+            geo: volFilter.geo,
+            timeRange: filter.time,
+            category: DEFAULTS.category,
+            searchType: 'web',
+            dataTypes: ['interestOverTime'],
+            client,
+            signal: context?.signal,
+            ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          } as never),
         });
+        return response(calibrated);
       } catch (e) {
         if (isAbortError(e)) throw e;
         if (context?.signal?.aborted) throw abortError(context.signal);

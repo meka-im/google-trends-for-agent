@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createServer } from '../src/mcp.js';
 import { runBaselinesCli } from '../src/baselines-cli.js';
+import { runSnapshotCli } from '../src/snapshot-cli.js';
 import { createTools, DEFAULTS } from '../src/tools.js';
 import { DEFAULT_FILTER } from '../src/filter.js';
 import { BASELINE_CATALOG_REVISION, automaticAnchorFor } from '../src/baseline-catalog.js';
@@ -224,6 +225,134 @@ describe('cross-surface alignment (API / CLI / MCP / Actor / DSH)', () => {
     expect(calibration.status).toBe('ok');
     expect((output.anchor as { term: string }).term).toBe('gmail');
     expect((output.traffic as { average: number | null }).average).toBeGreaterThan(500_000);
+  });
+
+  it('aligns trends_snapshot tool and gtfa snapshot CLI on round-2 lower-tier anchor rescue (now 7-d)', async () => {
+    const start = Date.UTC(2026, 10, 12, 0, 0, 0);
+    let lastKeywords: string[] = [];
+    const transport: Transport = async req => {
+      if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=x; Path=/' }, body: '' };
+      const url = new URL(req.url);
+      if (url.pathname.endsWith('/explore')) {
+        const parsed = JSON.parse(url.searchParams.get('req') ?? '{}') as { comparisonItem?: Array<{ keyword: string }> };
+        const items = parsed.comparisonItem ?? [];
+        lastKeywords = items.map(item => item.keyword);
+        return {
+          status: 200,
+          headers: {},
+          body: `)]}'\n${JSON.stringify({
+            widgets: [
+              {
+                id: 'TIMESERIES',
+                token: 'tok-ts',
+                request: {
+                  time: '2026-11-12 2026-11-19',
+                  resolution: 'HOUR',
+                  locale: 'en-US',
+                  requestOptions: { property: '', backend: 'IZG', category: 0 },
+                  comparisonItem: items.map(item => ({ geo: { country: 'US' }, complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] } })),
+                },
+              },
+              ...items.map((item, index) => ({
+                id: items.length === 1 ? 'RELATED_QUERIES' : `RELATED_QUERIES_${index}`,
+                token: `tok-rq-${index}`,
+                request: {
+                  restriction: {
+                    geo: { country: 'US' },
+                    time: '2026-11-12 2026-11-19',
+                    complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] },
+                  },
+                  metric: ['TOP', 'RISING'],
+                  requestOptions: { property: '', backend: 'IZG', category: 0 },
+                },
+              })),
+            ],
+          })}`,
+        };
+      }
+      if (url.pathname.endsWith('/multiline')) {
+        const hasKph = lastKeywords.some(k => k.toLowerCase() === 'kph to mph');
+        const points = Array.from({ length: 12 }, (_, index) => {
+          const values = lastKeywords.map((keyword, slot) => {
+            if (!hasKph) return slot === 0 ? 0 : 100;
+            if (slot === 0) return index < 6 ? 15 : 45;
+            if (keyword.toLowerCase() === 'kph to mph') return 24;
+            if (keyword.toLowerCase() === 'oz to ml') return 80;
+            return 0;
+          });
+          return {
+            time: String(Math.floor((start + index * 3600_000) / 1000)),
+            formattedTime: `Nov 12 ${index}:00`,
+            formattedAxisTime: `${index}:00`,
+            value: values,
+            hasData: values.map(() => true),
+            formattedValue: values.map(String),
+            isPartial: index === 11,
+          };
+        });
+        return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { timelineData: points } })}` };
+      }
+      if (url.pathname.endsWith('/relatedsearches')) {
+        return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { rankedList: [{ rankedKeyword: [] }, { rankedKeyword: [] }] } })}` };
+      }
+      throw new Error(`Unexpected request: ${req.url}`);
+    };
+
+    const snapshotTool = createTools({
+      transport,
+      minIntervalMs: 0,
+      snapshotDir: await tempDir('gtfa-snap-low-tool-'),
+      chartDir: null,
+    }).find(t => t.name === 'trends_snapshot')!;
+    const toolOut = await snapshotTool.execute({ term: 'niche-term', geo: 'US', time: 'now 7-d' });
+
+    const cliStore = await tempDir('gtfa-snap-low-cli-');
+    const cliRes = await runSnapshotCli(
+      ['niche-term', '--geo', 'US', '--time', 'now 7-d', '--json', '--store', cliStore],
+      {
+        chartDir: null,
+        query: async input => {
+          const queries = (input as { queries: string[] }).queries;
+          const hasKph = queries.some(k => k.toLowerCase() === 'kph to mph');
+          return {
+            status: 'ok' as const,
+            input,
+            data: {
+              interestOverTime: {
+                timeline: Array.from({ length: 12 }, (_, index) => ({
+                  time: new Date(start + index * 3600_000).toISOString(),
+                  values: queries.map((keyword, slot) => {
+                    if (!hasKph) return slot === 0 ? 0 : 100;
+                    if (slot === 0) return index < 6 ? 15 : 45;
+                    if (keyword.toLowerCase() === 'kph to mph') return 24;
+                    if (keyword.toLowerCase() === 'oz to ml') return 80;
+                    return 0;
+                  }),
+                })),
+              },
+              relatedQueriesByQuery: [{ query: 'niche-term', top: [], rising: [] }],
+            },
+            meta: { fetchedAt: new Date().toISOString(), upstreamRequests: 1, durationMs: 0, warnings: [] },
+          };
+        },
+      },
+    );
+    expect(cliRes.code).toBe(0);
+    const cliOut = JSON.parse(cliRes.stdout);
+
+    for (const out of [toolOut, cliOut]) {
+      expect(out).toMatchObject({
+        ok: true,
+        status: 'ok',
+        anchor: { term: 'kph to mph', dailySearches: 1600, level: 24, ratio: 1.19 },
+        anchor7d: { term: 'kph to mph', dailySearches: 1600, level: 24, ratio: 1.19 },
+        traffic: { average: 1909 },
+        traffic7d: { average: 1909 },
+        verdict: { label: 'rising' },
+        calibration: { status: 'ok', rounds: [['sudoku'], ['kph to mph', 'oz to ml']] },
+      });
+      expect(out.summary).toContain('niche-term ≈ 1.9k searches/day (US·7d), 1.19× kph to mph; rising');
+    }
   });
 
   it('supports gtfa baselines status and --sync via CLI', async () => {

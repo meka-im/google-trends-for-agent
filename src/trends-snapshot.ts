@@ -192,7 +192,7 @@ function calibrate(snap: TermSnapshot, opts: TrafficEnvelopeOptions) {
   };
 }
 
-function verdictFor(snap: TermSnapshot, traffic: { settledLatest: number | null }) {
+export function verdictFor(snap: TermSnapshot, traffic: { settledLatest: number | null }) {
   const values = settledNonGapPoints(snap.interest.points, snap.filter).map(p => p.value);
   const reasons: string[] = [];
   if (snap.status === 'blocked') { reasons.push(snap.error?.code ?? 'BLOCKED'); return { label: 'blocked' as const, confidence: 'low' as const, reasons, prioritize: false }; }
@@ -210,6 +210,22 @@ function verdictFor(snap: TermSnapshot, traffic: { settledLatest: number | null 
   }
   const confidence = label === 'spiking' ? 'mid' : values.length >= 12 ? 'high' : values.length >= 4 ? 'mid' : 'low';
   return { label, confidence, reasons, prioritize: typeof traffic.settledLatest === 'number' && traffic.settledLatest >= 300 };
+}
+
+export function formatSnapshotSummary(
+  term: string,
+  status: string,
+  filter: Pick<TrendsFilter, 'geo' | 'time'>,
+  trafficAverage: number | null,
+  anchorRatio: number | null,
+  anchorTerm: string,
+  verdictLabel: string,
+) {
+  const ok = ['ok', 'no_data', 'partial'].includes(status);
+  if (!ok) return `${term}: ${status}`;
+  const dailyLabel = trafficAverage === null ? 'no calibrated traffic' : `≈ ${compact(trafficAverage)} searches/day`;
+  const ratioLabel = anchorRatio === null ? '' : `, ${anchorRatio}× ${anchorTerm}`;
+  return `${term} ${dailyLabel} (${filter.geo}·${shortTime(filter.time)})${ratioLabel}; ${verdictLabel}`;
 }
 
 /** Convert the shared-scale comparison into an agent-facing traffic envelope and write the SVG copies. */
@@ -276,11 +292,7 @@ export async function trafficSnapshotEnvelope(snap: TermSnapshot, opts: TrafficE
   const chart7d = week ? (weekSnap === snap ? chart : { svg: includeSvg ? week.svg : '', path: weekChartPath }) : { svg: '', path: null };
   const traffic7d = week ? week.traffic : nullTraffic();
   const ok = ['ok', 'no_data', 'partial'].includes(status);
-  const dailyLabel = primary.trafficAverage === null ? 'no calibrated traffic' : `≈ ${compact(primary.trafficAverage)} searches/day`;
-  const ratioLabel = primary.anchor.ratio === null ? '' : `, ${primary.anchor.ratio}× ${anchorTerm}`;
-  const summary = ok
-    ? `${snap.term} ${dailyLabel} (${filter.geo}·${shortTime(filter.time)})${ratioLabel}; ${verdict.label}`
-    : `${snap.term}: ${status}`;
+  const summary = formatSnapshotSummary(snap.term, status, filter, primary.trafficAverage, primary.anchor.ratio, anchorTerm, verdict.label);
   return {
     ok, schemaVersion: 1 as const, status, term: snap.term, summary,
     filter: { geo: filter.geo, time: filter.time, category: filter.category, property: filter.property || 'web' },
@@ -304,7 +316,15 @@ export async function trafficSnapshotEnvelope(snap: TermSnapshot, opts: TrafficE
 
 /** Failure envelope used by the CLI/MCP wrapper for unexpected (non-upstream) errors. */
 export function trafficSnapshotError(term: string, message: string, filter: Partial<TrendsFilter> = {}) {
-  const f = resolveFilter(filter);
+  let f: Pick<TrendsFilter, 'geo' | 'time'>;
+  try {
+    f = resolveFilter(filter);
+  } catch {
+    f = {
+      geo: (filter.geo ?? 'US').trim().toUpperCase(),
+      time: filter.time ?? 'now 7-d',
+    };
+  }
   return {
     ok: false as const, schemaVersion: 1 as const, status: 'error' as const,
     error: { code: 'INVALID_INPUT' as const, message },

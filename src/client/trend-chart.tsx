@@ -216,7 +216,8 @@ export function TrendChart({ series, traffic, label, empty, logLabel, perDay = '
     <rect x={padL} y={baseY - plotH} width={plotW} height={plotH} fill="transparent" cursor="crosshair"
       onPointerLeave={() => setHover(null)} onPointerMove={event => {
         const plot = event.currentTarget.getBoundingClientRect();
-        const frame = event.currentTarget.ownerSVGElement!.getBoundingClientRect();
+        const frame = event.currentTarget.ownerSVGElement?.getBoundingClientRect();
+        if (!frame || plot.width <= 0 || frame.width <= 0 || !buckets.length) return;
         const target = start + (event.clientX - plot.left) / plot.width * (end - start);
         const stamp = buckets.reduce((a, b) => Math.abs(a - target) <= Math.abs(b - target) ? a : b);
         const left = (plot.left - frame.left + plot.width * (stamp - start) / (end - start || 1)) / frame.width * 100;

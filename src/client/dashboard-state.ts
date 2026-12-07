@@ -29,7 +29,9 @@ export async function dashboardRequest<T>(suffix = '', body?: unknown, signal?: 
   const value = await response.json() as T & { ok?: boolean; code?: string };
   if (!response.ok || value.ok !== true) {
     const message = value.code === 'ESTIMATE_UNAVAILABLE' ? 'dashEstimateUnavailable'
-      : value.code === 'CURVE_UNAVAILABLE' ? 'dashRestoreUnavailable' : 'dashFailed';
+      : value.code === 'CURVE_UNAVAILABLE' ? 'dashRestoreUnavailable'
+      : value.code === 'TIMED_OUT' || value.code === 'TIMEOUT' || response.status === 504 ? 'dashTimedOut'
+      : 'dashFailed';
     throw new Error(message);
   }
   return value;
@@ -68,8 +70,10 @@ export class DashboardController {
     } catch { /* A damaged/disabled browser store must not prevent queries. */ }
   }
   getSnapshot = () => this.value;
+  isDisposed = () => this.disposed;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   set<K extends keyof DashboardView>(key: K, value: DashboardView[K]) {
+    this.initialized = true;
     this.commit({ [key]: value, ...(['text', 'geo', 'time'].includes(key) ? { fieldError: '' } : {}) }, true);
   }
   private commit(patch: Partial<DashboardView>, persist = false) {
@@ -95,13 +99,16 @@ export class DashboardController {
       this.initialized = true;
       this.commit({ state, ...defaults, loading: false, error: '' });
       if (this.lastId && !this.value.result && !this.value.operation) await this.view(this.lastId, false);
-      else if (firstVisit && !this.value.operation && !this.value.text) {
+      else if (firstVisit && this.value.tab === 'query' && !this.value.operation && !this.value.text) {
         const previous = state.records.find(record => record.source === 'manual');
         if (previous) await this.view(previous.id);
       }
       return state;
     } catch {
-      if (!operation.signal.aborted) this.commit({ error: 'dashFailed', loading: false });
+      if (!operation.signal.aborted) {
+        this.initialized = true;
+        this.commit({ error: 'dashFailed', loading: false });
+      }
       return null;
     }
   }
@@ -128,10 +135,11 @@ export class DashboardController {
       if (!this.disposed) {
         await this.refresh();
         this.commit({ error: signal.aborted ? operation.signal.aborted ? 'dashCancelled' : 'dashTimedOut'
-          : error instanceof Error && ['dashEstimateUnavailable', 'dashRestoreUnavailable'].includes(error.message) ? error.message : 'dashFailed' });
+          : error instanceof Error && ['dashEstimateUnavailable', 'dashRestoreUnavailable', 'dashTimedOut'].includes(error.message) ? error.message : 'dashFailed' });
       }
     } finally {
-      clearTimeout(this.progressTimer); this.queryController = null;
+      clearTimeout(this.progressTimer);
+      if (this.queryController === operation) this.queryController = null;
       this.commit({ operation: null });
     }
     return true;
@@ -157,23 +165,31 @@ export class DashboardController {
   async estimate(term: string, action: 'estimate' | 'restore' | 'batch' = 'estimate') {
     const id = this.value.result?.record.id;
     if (!id || !ID.test(id)) return;
-    await this.operate(action === 'batch' ? this.value.result!.record.terms : [term], async (signal, requestId) => {
+    let completed = false;
+    const started = await this.operate(action === 'batch' ? this.value.result!.record.terms : [term], async (signal, requestId) => {
       const reply = await dashboardRequest<{ saved: SavedQuery }>('', {
         action, id, ...(action === 'batch' ? {} : { term }),
         ...(action === 'batch' || action === 'estimate' ? { fresh: !this.value.reuse } : {}),
         requestId,
       }, signal);
       if (this.disposed || signal.aborted) return;
+      completed = true;
       const batchSeries = Array.isArray(row(reply.saved.result.batchVolume).series)
         ? (row(reply.saved.result.batchVolume).series as Record<string, unknown>[]) : [];
       const hasBatchTraffic = batchSeries.some(item => typeof row(item.traffic).average === 'number' || Boolean(row(item.range).low != null && row(item.range).high != null));
       this.commit({ result: reply.saved, metric: action === 'batch' ? (hasBatchTraffic ? 'traffic' : 'interest') : 'traffic' }, true);
       await this.refresh();
     });
+    if (started && !completed && !this.disposed && action === 'batch' && this.value.result?.record.id === id) {
+      const preservedError = this.value.error;
+      await this.view(id, false);
+      if (preservedError && !this.value.error) this.commit({ error: preservedError });
+    }
   }
   cancel = () => { this.queryController?.abort(); };
   async view(id: string, prefill = true) {
     if (this.value.operation || this.disposed) return;
+    this.initialized = true;
     this.viewController?.abort();
     const operation = new AbortController(); this.viewController = operation;
     try {

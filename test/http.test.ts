@@ -8,8 +8,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createServer } from '../src/mcp.js';
 import { IdleExitController, isStandbyRun, parsePort, resolveStandbyPort, startHttpMcpServer, type HttpMcpServer, type IdleExitOptions } from '../src/http.js';
+import { currentRequestSignal } from '../src/request-context.js';
 import { createTools, type GtfaTool } from '../src/tools.js';
-import type { Transport } from '../src/transport.js';
+import { abortError, type Transport } from '../src/transport.js';
 
 // test/setup.ts blocks global fetch; the SDK client needs real localhost HTTP.
 vi.stubGlobal('fetch', realFetch);
@@ -499,6 +500,97 @@ describe('Streamable HTTP MCP transport', () => {
 
     const missing = await realFetch(`http://127.0.0.1:${http.port}/other`);
     expect(missing.status).toBe(404);
+  });
+
+  it('closes per-request McpServer/transport and returns 504 JSON-RPC error when POST /mcp aborts before headers are sent', async () => {
+    const mcpCloses: number[] = [];
+    const transportCloses: number[] = [];
+    const logs: string[] = [];
+    const http = await startHttpMcpServer({
+      port: 0,
+      deadlineMs: 25,
+      log: message => logs.push(message),
+      createMcpServer: () => {
+        const mcp = createServer({ minIntervalMs: 0, transport: async () => ({ status: 200, headers: {}, body: '' }) });
+        const origClose = mcp.close.bind(mcp);
+        mcp.close = async () => { mcpCloses.push(1); await origClose(); };
+        const origConnect = mcp.connect.bind(mcp);
+        mcp.connect = async transport => {
+          await origConnect(transport);
+          const t = transport as unknown as {
+            close: () => Promise<void>;
+            handleRequest: (req: unknown, res: unknown, body: unknown) => Promise<void>;
+          };
+          const origTransportClose = t.close.bind(t);
+          t.close = async () => { transportCloses.push(1); await origTransportClose(); };
+          t.handleRequest = () => new Promise<void>((_resolve, reject) => {
+            const signal = currentRequestSignal();
+            signal?.addEventListener('abort', () => reject(abortError(signal)), { once: true });
+          });
+        };
+        return mcp;
+      },
+    });
+    cleanups.push(() => http.close());
+
+    const response = await realFetch(`http://127.0.0.1:${http.port}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    });
+    expect(response.status).toBe(504);
+    expect(await response.json()).toMatchObject({ jsonrpc: '2.0', error: { message: expect.stringMatching(/deadline/i) }, id: null });
+    expect(transportCloses.length).toBeGreaterThanOrEqual(1);
+    expect(mcpCloses.length).toBeGreaterThanOrEqual(1);
+    expect(logs.join('\n')).not.toContain('HTTP request failed');
+  });
+
+  it('closes per-request McpServer/transport and exits cleanly without 500 when client disconnects on POST /mcp', async () => {
+    const mcpCloses: number[] = [];
+    const transportCloses: number[] = [];
+    const logs: string[] = [];
+    let started!: () => void;
+    const handleStarted = new Promise<void>(resolve => { started = resolve; });
+    const http = await startHttpMcpServer({
+      port: 0,
+      log: message => logs.push(message),
+      createMcpServer: () => {
+        const mcp = createServer({ minIntervalMs: 0, transport: async () => ({ status: 200, headers: {}, body: '' }) });
+        const origClose = mcp.close.bind(mcp);
+        mcp.close = async () => { mcpCloses.push(1); await origClose(); };
+        const origConnect = mcp.connect.bind(mcp);
+        mcp.connect = async transport => {
+          await origConnect(transport);
+          const t = transport as unknown as {
+            close: () => Promise<void>;
+            handleRequest: (req: unknown, res: unknown, body: unknown) => Promise<void>;
+          };
+          const origTransportClose = t.close.bind(t);
+          t.close = async () => { transportCloses.push(1); await origTransportClose(); };
+          t.handleRequest = () => new Promise<void>((_resolve, reject) => {
+            started();
+            const signal = currentRequestSignal();
+            signal?.addEventListener('abort', () => reject(abortError(signal)), { once: true });
+          });
+        };
+        return mcp;
+      },
+    });
+    cleanups.push(() => http.close());
+
+    const controller = new AbortController();
+    const pending = realFetch(`http://127.0.0.1:${http.port}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+      signal: controller.signal,
+    }).catch(() => undefined);
+    await handleStarted;
+    controller.abort();
+    await pending;
+    await vi.waitFor(() => expect(transportCloses.length).toBeGreaterThanOrEqual(1));
+    expect(mcpCloses.length).toBeGreaterThanOrEqual(1);
+    expect(logs.join('\n')).not.toContain('HTTP request failed');
   });
 });
 

@@ -4,9 +4,10 @@ import { createMekaBaselinesSync } from './dsh-baselines-sync.js';
 export const baselinesHelp = `Usage: gtfa baselines [options]
   Inspect or manually sync the MEKA Google Ads Keyword Planner calibration baselines.
   --sync              Fetch the latest MEKA v1 baselines from meka.im and cache locally
-  --store DIR         Snapshot storage directory (default .gtfa/snapshots)
+  --store DIR         Snapshot storage directory (default GTFA_SNAPSHOT_DIR, then .gtfa/snapshots)
   --json              Output JSON
   --pretty            Indent JSON output
+  Environment: GTFA_SNAPSHOT_DIR sets default --store
   --help`;
 
 export async function runBaselinesCli(args: string[], options: { fetch?: typeof globalThis.fetch } = {}) {
