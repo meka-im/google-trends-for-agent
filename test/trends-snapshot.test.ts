@@ -254,11 +254,11 @@ describe('trends_snapshot traffic conversion', () => {
 
   it('always includes chart7d/traffic7d with a null fallback when the week snapshot is missing', async () => {
     const e = await trafficSnapshotEnvelope(fixture(), { cached: false, ageMin: 0, chartDir: null });
-    expect(e.chart7d).toEqual({ svg: '', path: null });
+    expect(e.chart7d).toEqual({ svg: '', path: null, reason: '7-day window unavailable: no now 7-d snapshot' });
     expect(e.traffic7d).toEqual({ unit: 'searches/day', average: null, latest: null, settledLatest: null, peak: null, low: null, high: null, gapCount: 0 });
     expect(e.meta.warnings).toContain('7-day window unavailable: no now 7-d snapshot');
     const failed = await trafficSnapshotEnvelope(fixture(), { cached: false, ageMin: 0, chartDir: null, weekError: 'upstream 503' });
-    expect(failed.chart7d).toEqual({ svg: '', path: null });
+    expect(failed.chart7d).toEqual({ svg: '', path: null, reason: '7-day window unavailable: upstream 503' });
     expect(failed.meta.warnings).toContain('7-day window unavailable: upstream 503');
   });
 
@@ -324,7 +324,7 @@ describe('partial snapshots and warnings', () => {
     const e = await trafficSnapshotEnvelope(snap, { cached: false, ageMin: 0, chartDir: null });
     expect(e).toMatchObject({ ok: true, status: 'partial' });
     expect(e.meta.warnings).toContain('related queries unavailable');
-    expect(e.chart7d).toEqual({ svg: '', path: null });
+    expect(e.chart7d).toEqual({ svg: '', path: null, reason: '7-day window unavailable: no now 7-d snapshot' });
     expect(e.traffic7d).toMatchObject({ average: null, gapCount: 0 });
   });
 });
@@ -1001,7 +1001,7 @@ describe('trends_snapshot schema and CLI', () => {
     failedWeek.anchor.points = [];
     const env = await trafficSnapshotEnvelope(fixture(), { cached: false, ageMin: 0, chartDir, week: failedWeek, svg: true });
     expect(env.ok).toBe(true);
-    expect(env.chart7d).toEqual({ svg: '', path: null });
+    expect(env.chart7d).toEqual({ svg: '', path: null, reason: '7-day window failed: week offline' });
     expect(env.traffic7d.average).toBeNull();
     expect(env.meta.warnings?.some(w => w.includes('7-day window failed: week offline'))).toBe(true);
     expect(() => readFileSync(chartPath(chartDir, failedWeek.id), 'utf8')).toThrow();

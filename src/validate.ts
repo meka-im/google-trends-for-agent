@@ -1,11 +1,12 @@
 import { queryTrends, type TrendsResponse } from './api.js';
 import type { InterestOverTime } from './core.js';
 import { resolveFilter, filterInput, type TrendsFilter } from './filter.js';
-import { settledNonGapPoints, summarizeInterest } from './gaps.js';
-import { askTerm, isLowSample, LOW_SAMPLE_WARNING, SnapshotStore, type TermSnapshot } from './snapshot.js';
+import { detectFreshSpike, isSparseShortWindow, settledNonGapPoints, SPARSE_SHORT_WINDOW_WARNING, summarizeInterest } from './gaps.js';
+import { askTerm, isLowSample, LOW_SAMPLE_WARNING, SnapshotStore, type SnapshotValidation, type TermSnapshot } from './snapshot.js';
 import { fetchTrending, type TrendingItem } from './trending.js';
 import { anchorDailySearches, baselineScopeMismatch, defaultAnchorFor, findAnchor, type Baselines } from './traffic.js';
-import { calibrateTraffic, nullTraffic, type TrafficEstimate } from './calibration.js';
+import { calibrateTraffic, nullTraffic, toCalibrationPoint, type TrafficEstimate } from './calibration.js';
+export { detectFreshSpike } from './gaps.js';
 export interface LeadInput { name: string; variants?: string[]; source?: string; url?: string; firstSeen?: string }
 export function parseLeadInput(json: unknown): LeadInput[] {
   if (typeof json === 'string') { try { return parseLeadInput(JSON.parse(json)); } catch { return [{ name: json }]; } }
@@ -22,18 +23,12 @@ export interface TermVerdict {
   popular: TermSnapshot['popular']; rising: TermSnapshot['rising']; regions: TermSnapshot['regions'];
   /** `traffic` is searches/day (shared snapshot formula). */
   anchor: { term: string; dailySearches: number | null; ratio: number | null; band: 'high' | 'mid' | 'low' | null; traffic: TrafficEstimate; note: string; warning?: string };
+  warnings?: string[];
   trendingNow?: TrendingItem; retryAfterSec?: number; snapshotId: string; fetchedAt: string; source: 'live' | 'cache'; exploreUrl: string;
 }
 export interface ValidateOptions {
   filter?: Partial<TrendsFilter>; anchor?: string | false; store?: SnapshotStore; maxAgeMin?: number; query?: typeof queryTrends;
   trending?: boolean; refresh?: 'if-stale' | 'never' | 'always'; concurrency?: 1; stopOnBlocked?: boolean; baselines?: Baselines; trendingFetch?: typeof fetchTrending;
-}
-/** Short windows only (now 1-d / 4-H / 1-H): the last 1-2 settled points jump well above
- * the rest of the window (>= 3× its mean and >= 20 absolute, and +15 over the mean). */
-export function detectFreshSpike(values: number[], filter: Pick<TrendsFilter, 'time'>): TermVerdict['freshSpike'] | undefined {
-  if (!/^now \d+-[dH]$/.test(filter.time) || /^now 7-d$/.test(filter.time) || values.length < 8) return;
-  const recentVals = values.slice(-2), base = mean(values.slice(0, -2)), recent = Math.max(mean(recentVals), recentVals[recentVals.length - 1]);
-  if (recent >= 20 && recent >= base + 15 && recent >= 3 * Math.max(base, 1)) return { ratio: recent / Math.max(base, 1), baseline: base, recent, recheckAfterMin: 60 };
 }
 const mean = (xs: number[]) => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
 /** Compare the settled final half with the earlier half. Daily rises must persist
@@ -46,6 +41,7 @@ export async function validateTerms(input: (string | LeadInput)[], opts: Validat
   const scopeMismatch = anchorTerm ? baselineScopeMismatch(filter) : undefined;
   const calibration = findAnchor(opts.baselines, anchorTerm, filter.geo, filter);
   const daily = calibration ? anchorDailySearches(calibration) : null;
+  const roundedDaily = daily === null ? null : Math.round(daily);
   const tolerance = daily === null ? null : calibration?.tolerance ?? .5;
   const noCalibrationNote = scopeMismatch
     ? `${scopeMismatch}; traffic fields are null`
@@ -53,7 +49,7 @@ export async function validateTerms(input: (string | LeadInput)[], opts: Validat
   const scopeWarning = scopeMismatch ? `${scopeMismatch}; traffic fields are null` : undefined;
   const results: TermVerdict[] = []; let blocked = false;
   let blockError: NonNullable<TrendsResponse['error']> | undefined;
-  type PendingValidation = { term: string; anchor: TermVerdict['anchor']; row: TermVerdict };
+  type PendingValidation = { term: string; snapshot: TermSnapshot; anchor: TermVerdict['anchor']; row: TermVerdict };
   const pending: PendingValidation[] = [];
   const markBlocked = (entries: readonly PendingValidation[], error: NonNullable<TrendsResponse['error']>) => {
     for (const { anchor, row } of entries) {
@@ -89,7 +85,8 @@ export async function validateTerms(input: (string | LeadInput)[], opts: Validat
     const s = answer.snapshot, interest = summarizeInterest(s.interest.points, filter), settled = settledNonGapPoints(s.interest.points, filter), values = settled.map(p => p.value);
     const split = Math.ceil(values.length / 2), early = mean(values.slice(0, split)), tail = mean(values.slice(split));
     const ratio = early ? tail / early : tail > 0 ? Infinity : 0;
-    const spike = detectFreshSpike(values, filter);
+    const sparseShortWindow = isSparseShortWindow(s.interest.points, values, filter);
+    const spike = sparseShortWindow ? undefined : detectFreshSpike(values, filter);
     let verdict: TermVerdict['verdict'] = 'flat';
     const reasons: string[] = [];
     let retryAfterSec: number | undefined;
@@ -107,7 +104,7 @@ export async function validateTerms(input: (string | LeadInput)[], opts: Validat
     else reasons.push('Insufficient sustained rise or declining interest');
     const anchor: TermVerdict['anchor'] = {
       term: anchorTerm || 'none',
-      dailySearches: daily === null ? null : Math.round(daily),
+      dailySearches: roundedDaily,
       ratio: null,
       band: null,
       traffic: nullTraffic(),
@@ -124,11 +121,37 @@ export async function validateTerms(input: (string | LeadInput)[], opts: Validat
         if (!reasons.includes(s.stopError.code)) reasons.push(s.stopError.code);
       }
     }
+    const rowWarnings = verdict !== 'blocked' && verdict !== 'no_data' && sparseShortWindow
+      ? [SPARSE_SHORT_WINDOW_WARNING]
+      : undefined;
+    const cachedValidation = answer.source === 'cache' &&
+      opts.refresh !== 'always' &&
+      anchorTerm &&
+      verdict !== 'blocked' &&
+      verdict !== 'no_data' &&
+      !blocked &&
+      !s.stopError &&
+      s.validation &&
+      s.validation.anchorTerm.trim().toLowerCase() === anchorTerm.trim().toLowerCase() &&
+      s.validation.dailySearches === roundedDaily &&
+      s.validation.tolerance === tolerance &&
+      s.validation.note !== 'Comparison unavailable'
+      ? s.validation
+      : undefined;
+    if (cachedValidation) {
+      anchor.ratio = cachedValidation.ratio;
+      anchor.band = cachedValidation.band;
+      anchor.traffic = cachedValidation.traffic;
+      anchor.note = cachedValidation.note;
+      const warning = cachedValidation.warning ?? scopeWarning;
+      if (warning) anchor.warning = warning;
+      else delete anchor.warning;
+    }
     const row: TermVerdict = { term, input: lead, filter, verdict, ...(spike && verdict === 'spiking' ? { freshSpike: spike } : {}), confidence: verdict === 'spiking' ? 'mid' : verdict === 'blocked' || verdict === 'no_data' || values.length < 4 ? 'low' : values.length >= 12 ? 'high' : 'mid', reasons,
-      interest: { ...s.interest, points: interest.points, latest: interest.latest, peak: interest.peak, settledLatest: interest.settledLatest }, popular: s.popular.slice(0, 5), rising: s.rising.slice(0, 5), regions: s.regions.slice(0, 5), anchor, ...(match ? { trendingNow: match } : {}), ...(retryAfterSec !== undefined ? { retryAfterSec } : {}),
+      interest: { ...s.interest, points: interest.points, latest: interest.latest, peak: interest.peak, settledLatest: interest.settledLatest }, popular: s.popular.slice(0, 5), rising: s.rising.slice(0, 5), regions: s.regions.slice(0, 5), anchor, ...(rowWarnings ? { warnings: rowWarnings } : {}), ...(match ? { trendingNow: match } : {}), ...(retryAfterSec !== undefined ? { retryAfterSec } : {}),
       snapshotId: s.id, fetchedAt: s.fetchedAt, source: answer.source, exploreUrl: 'https://trends.google.com/trends/explore?' + new URLSearchParams({ q: term, geo: filter.geo, date: filter.time, cat: String(filter.category), gprop: filter.property }) };
     results.push(row);
-    if (anchorTerm && verdict !== 'blocked' && verdict !== 'no_data' && !blocked && !s.stopError) pending.push({ term, anchor, row });
+    if (!cachedValidation && anchorTerm && verdict !== 'blocked' && verdict !== 'no_data' && !blocked && !s.stopError) pending.push({ term, snapshot: s, anchor, row });
   }
   if (blocked && blockError) markBlocked(pending, blockError);
   // One shared comparison per run: up to 4 terms + the anchor per Google request, so every
@@ -147,11 +170,11 @@ export async function validateTerms(input: (string | LeadInput)[], opts: Validat
       continue;
     }
     const timeline = (comparison.data?.interestOverTime as InterestOverTime)?.timeline ?? [];
-    const anchorPoints = timeline.map(p => ({ time: p.time, value: p.values[anchorSlot] ?? 0 }));
-    batch.forEach((b, j) => {
+    const anchorPoints = timeline.map(p => toCalibrationPoint(p, anchorSlot));
+    for (const [j, b] of batch.entries()) {
       const anchor = b.anchor;
-      if (comparison.status === 'error' || !timeline.length) return;
-      const termPoints = timeline.map(p => ({ time: p.time, value: p.values[termSlots[j]] ?? 0 }));
+      if (comparison.status === 'error' || !timeline.length) continue;
+      const termPoints = timeline.map(p => toCalibrationPoint(p, termSlots[j]));
       // Same pure calibration helper as trends_snapshot: gap-aware means over the full
       // shared-scale comparison, so the ratio and daily band are directly comparable.
       const c = calibrateTraffic(termPoints, anchorPoints, { filter, dailySearches: daily, tolerance });
@@ -162,7 +185,18 @@ export async function validateTerms(input: (string | LeadInput)[], opts: Validat
       if (c.warning) anchor.warning = c.warning;
       else if (scopeWarning) anchor.warning = scopeWarning;
       else delete anchor.warning;
-    });
+      const validation: SnapshotValidation = {
+        anchorTerm,
+        dailySearches: anchor.dailySearches,
+        tolerance,
+        ratio: anchor.ratio,
+        band: anchor.band,
+        traffic: anchor.traffic,
+        note: anchor.note,
+        ...(anchor.warning ? { warning: anchor.warning } : {}),
+      };
+      await store.save({ ...b.snapshot, validation });
+    }
   }
   return results;
 }

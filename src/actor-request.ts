@@ -9,7 +9,26 @@ import { currentMekaBaselineVersion } from './dsh-baselines.js';
 
 export const ACTOR_RESPONSE_KEY = 'TOOL_RESPONSE';
 export const ACTOR_REQUEST_PROTOCOL = 1;
-const point = z.object({ time: z.string(), value: z.number().finite() });
+const point = z.object({ time: z.string(), value: z.number().finite(), hasData: z.boolean().optional() });
+const validationSchema = z.object({
+  anchorTerm: z.string(),
+  dailySearches: z.number().nullable(),
+  tolerance: z.number().nullable(),
+  ratio: z.number().nullable(),
+  band: z.enum(['high', 'mid', 'low']).nullable(),
+  traffic: z.object({
+    unit: z.literal('searches/day'),
+    average: z.number().nullable(),
+    latest: z.number().nullable(),
+    settledLatest: z.number().nullable(),
+    peak: z.number().nullable(),
+    low: z.number().nullable(),
+    high: z.number().nullable(),
+    gapCount: z.number().int().nonnegative(),
+  }),
+  note: z.string(),
+  warning: z.string().optional(),
+});
 // SnapshotStore incorporates the id and timestamp in a filename. Validate these
 // before accepting history from a caller or saving remote history locally.
 export const storedSnapshotSchema = z.object({
@@ -20,6 +39,7 @@ export const storedSnapshotSchema = z.object({
   warnings: z.array(z.string()).optional(),
   interest: z.object({ points: z.array(point).max(10000), latest: z.number(), peak: z.number(), settledLatest: z.number() }),
   anchor: z.object({ term: z.string(), points: z.array(point).max(10000) }).optional(),
+  validation: validationSchema.optional(),
   popular: z.array(z.object({ rank: z.number(), query: z.string(), value: z.number() })),
   rising: z.array(z.object({ rank: z.number(), query: z.string(), value: z.number(), formattedValue: z.string().optional(), breakout: z.boolean() })),
   regions: z.array(z.object({ rank: z.number(), code: z.string(), name: z.string(), value: z.number() })),

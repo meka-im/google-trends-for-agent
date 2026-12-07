@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { TrendsResponse } from './api.js';
-import { ANCHOR_WEAK_WARNING, round2, type CalibrationPoint } from './calibration.js';
+import { ANCHOR_WEAK_WARNING, nullTraffic, round2, toCalibrationPoint, type CalibrationPoint } from './calibration.js';
 import { renderTrafficChart, type TrafficChartPoint } from './chart.js';
 import type { InterestOverTime } from './core.js';
 import { retryAnchors } from './dashboard-single.js';
@@ -114,16 +114,28 @@ async function resolveChartTimeZone(explicit: string | undefined, chart: { svg: 
   return resolveTimeZone(undefined);
 }
 
+const SAMPLES_UNAVAILABLE_NOTE = 'Insufficient settled target samples for reliable calibration; traffic omitted';
+const ANCHOR_UNAVAILABLE_NOTE = 'Anchor calibration unreliable for this window (sparse/weak or out-of-range anchor); traffic omitted';
+
+function withSnapshotHasData(
+  pts: CalibrationPoint[],
+  raw: readonly { time: string; hasData?: boolean }[] | undefined,
+): CalibrationPoint[] {
+  if (!raw?.some(p => p.hasData === false)) return pts;
+  const falseTimes = new Set(raw.filter(p => p.hasData === false).map(p => p.time));
+  return pts.map(p => (p.hasData !== false && falseTimes.has(p.time) ? { ...p, hasData: false } : p));
+}
+
 /** Extract numeric 0-100 timeline points per keyword from a raw TrendsResponse. */
 function batchSeriesFromResponse(keywords: string[], follow: TrendsResponse): Map<string, CalibrationPoint[]> {
   const timeline = (follow.data?.interestOverTime as InterestOverTime | undefined)?.timeline ?? [];
   return new Map(keywords.map((keyword, index) => [
     normalizeTerm(keyword),
     timeline.flatMap(point => {
-      const score = point.values[index] ?? 0;
-      return typeof point.time === 'string' && Number.isFinite(Date.parse(point.time)) &&
-        typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 100
-        ? [{ time: point.time, value: score }]
+      const cp = toCalibrationPoint(point, index);
+      return typeof cp.time === 'string' && Number.isFinite(Date.parse(cp.time)) &&
+        typeof cp.value === 'number' && Number.isFinite(cp.value) && cp.value >= 0 && cp.value <= 100
+        ? [cp]
         : [];
     }),
   ]));
@@ -149,8 +161,8 @@ export async function applySnapshotMultiTierCalibration(
   };
   const refs = volumeReferences(volFilter, volSettings);
   const seriesObj = row(env.series);
-  const targetPts = pointsOf(seriesObj.points, 'score');
-  const refPts = pointsOf(seriesObj.anchorPoints, 'score');
+  const targetPts = withSnapshotHasData(pointsOf(seriesObj.points, 'score'), snap.interest.points);
+  const refPts = withSnapshotHasData(pointsOf(seriesObj.anchorPoints, 'score'), snap.anchor?.points);
   const actualAnchor = row(env.anchor).term;
   const used = typeof actualAnchor === 'string' ? refs.lookup(actualAnchor) : undefined;
   let estimate = estimateVolume(term, targetPts, used ? [{ anchor: used, points: refPts }] : [], volFilter, 'baseline');
@@ -226,9 +238,53 @@ export async function applySnapshotMultiTierCalibration(
             error: followStopError,
           }
         : undefined;
+    const calibrationUnavailable = !rescuedByMultiTier &&
+      !estimate.anchor &&
+      !estimate.range &&
+      calibration.status === 'unavailable' &&
+      (calibration.reasonCode === 'samples' || calibration.reasonCode === 'anchor') &&
+      !cachedUsableCalibration;
+    const unavailableNote = calibration.reasonCode === 'anchor'
+      ? ANCHOR_UNAVAILABLE_NOTE
+      : SAMPLES_UNAVAILABLE_NOTE;
+    const nextTraffic = calibrationUnavailable ? nullTraffic(env.traffic.gapCount) : env.traffic;
+    const nextAnchor = calibrationUnavailable
+      ? { ...env.anchor, ratio: null, note: unavailableNote }
+      : env.anchor;
+    const nextVerdict = calibrationUnavailable
+      ? { ...env.verdict, prioritize: false }
+      : env.verdict;
+    const effectiveStatus = elevatedError ? elevatedError.status : env.status;
+    const nextSummary = calibrationUnavailable
+      ? formatSnapshotSummary(
+          snap.term,
+          effectiveStatus,
+          filter,
+          nextTraffic.average,
+          nextAnchor.ratio,
+          nextAnchor.term,
+          nextVerdict.label,
+        )
+      : env.summary;
+    const nextSeries = calibrationUnavailable && Array.isArray(env.series?.points)
+      ? { ...env.series, points: env.series.points.map(p => ({ ...p, traffic: null })) }
+      : env.series;
+    const rawWarnings = Array.isArray(env.meta.warnings) ? env.meta.warnings : [];
+    const nextMeta = calibrationUnavailable
+      ? { ...env.meta, warnings: [...new Set([...rawWarnings, unavailableNote])] }
+      : env.meta;
     return projectSnapshotPoints({
       ...env,
       ...elevatedError,
+      ...(calibrationUnavailable ? {
+        summary: nextSummary,
+        anchor: nextAnchor,
+        traffic: nextTraffic,
+        ...(filter.time === 'now 7-d' ? { anchor7d: nextAnchor, traffic7d: nextTraffic } : {}),
+        series: nextSeries,
+        verdict: nextVerdict,
+        meta: nextMeta,
+      } : {}),
       calibration: {
         ...calibration,
         status: estimate.range ? 'ok' : calibration.status,
@@ -338,7 +394,11 @@ export async function applySnapshotMultiTierCalibration(
     }
     upgradedChart = { svg: includeSvg ? renderedSvg : '', path: env.chart.path };
     if (filter.time === 'now 7-d') {
-      upgradedChart7d = { svg: includeSvg ? renderedSvg : '', path: env.chart7d.path };
+      upgradedChart7d = {
+        svg: includeSvg ? renderedSvg : '',
+        path: env.chart7d.path,
+        ...(env.chart7d.path === null && 'reason' in env.chart7d && env.chart7d.reason ? { reason: env.chart7d.reason } : {}),
+      };
     }
   }
 
@@ -346,8 +406,10 @@ export async function applySnapshotMultiTierCalibration(
     ? new Set([LOW_SAMPLE_WARNING, ANCHOR_WEAK_WARNING])
     : new Set<string>();
   const rawWarnings = Array.isArray(env.meta.warnings) ? env.meta.warnings : [];
+  const verdictWarnings = rescuedWithRound2 && Array.isArray(upgradedVerdict.warnings) ? upgradedVerdict.warnings : [];
   const filteredWarnings = [...new Set([
     ...rawWarnings.filter(w => !staleWarnings.has(w)),
+    ...verdictWarnings,
     ...(writeFailed ? [CHART_WRITE_WARNING] : []),
   ])];
   const { warnings: _ignoredWarnings, ...metaRest } = env.meta;

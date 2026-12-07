@@ -46,7 +46,11 @@ export function pointsOf(value: unknown, scoreKey = 'value'): CalibrationPoint[]
     const score = point[scoreKey];
     return typeof point.t === 'string' && Number.isFinite(Date.parse(point.t)) &&
       typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 100
-      ? [{ time: point.t, value: score }] : [];
+      ? [{
+          time: point.t,
+          value: score,
+          ...(point.hasData === false || point.gap === true ? { hasData: false } : {}),
+        }] : [];
   });
 }
 

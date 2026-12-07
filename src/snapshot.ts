@@ -1,4 +1,5 @@
 import { summarizeInterest } from './gaps.js';
+import { toCalibrationPoint, type TrafficEstimate } from './calibration.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -6,6 +7,16 @@ import { queryTrends, type TrendsResponse } from './api.js';
 import { isAbortError } from './transport.js';
 import type { InterestOverTime, RelatedQueries, GeoResult, GeoRow } from './core.js';
 import { resolveFilter, filterInput, settledPoints, type TrendsFilter } from './filter.js';
+export interface SnapshotValidation {
+  anchorTerm: string;
+  dailySearches: number | null;
+  tolerance: number | null;
+  ratio: number | null;
+  band: 'high' | 'mid' | 'low' | null;
+  traffic: TrafficEstimate;
+  note: string;
+  warning?: string;
+}
 export interface TermSnapshot {
   schema: 'term-snapshot/1'; id: string; term: string; filter: TrendsFilter; fetchedAt: string;
   status: 'ok' | 'no_data' | 'partial' | 'blocked' | 'error'; error?: TrendsResponse['error'];
@@ -13,9 +24,11 @@ export interface TermSnapshot {
   stopError?: { code: 'BLOCKED' | 'RATE_LIMITED'; message: string; retryAfterSec?: number };
   /** Upstream warnings retained from the fetch (e.g. a partial response). */
   warnings?: string[];
-  interest: { points: { time: string; value: number }[]; latest: number; peak: number; settledLatest: number };
+  interest: { points: { time: string; value: number; hasData?: boolean }[]; latest: number; peak: number; settledLatest: number };
   /** Shared-scale anchor curve captured with the term by trends_snapshot. */
-  anchor?: { term: string; points: { time: string; value: number }[] };
+  anchor?: { term: string; points: { time: string; value: number; hasData?: boolean }[] };
+  /** Cached anchor calibration validation captured by trends_ask(validate: true). */
+  validation?: SnapshotValidation;
   popular: { rank: number; query: string; value: number }[];
   rising: { rank: number; query: string; value: number; formattedValue?: string; breakout: boolean }[];
   regions: { rank: number; code: string; name: string; value: number }[];
@@ -41,7 +54,7 @@ export async function snapshotTerm(term: string, filter: Partial<TrendsFilter> =
     if (isAbortError(e)) throw e;
     r = { status: 'error', input: term, error: { code: 'NETWORK_ERROR', message: String(e) }, meta: { fetchedAt: new Date().toISOString(), upstreamRequests: 0, durationMs: 0, warnings: [] } };
   }
-  const points = ((r.data?.interestOverTime as InterestOverTime)?.timeline ?? []).map(p => ({ time: p.time, value: p.values[0] }));
+  const points = ((r.data?.interestOverTime as InterestOverTime)?.timeline ?? []).map(p => toCalibrationPoint(p, 0));
   const related = r.data?.relatedQueries as RelatedQueries | undefined;
   const rows = (r.data?.interestBySubregion as GeoResult<GeoRow>)?.rows ?? [];
   return gateLowSample({ schema: 'term-snapshot/1', id: randomUUID(), term, filter: f, fetchedAt: r.meta.fetchedAt,
@@ -54,14 +67,48 @@ export async function snapshotTerm(term: string, filter: Partial<TrendsFilter> =
     rising: (related?.rising ?? []).map((p, i) => ({ rank: i + 1, query: p.query, value: p.value, formattedValue: p.formattedValue, breakout: /breakout/i.test(p.formattedValue) })),
     regions: [...rows].sort((a, b) => b.values[0] - a.values[0]).map((p, i) => ({ rank: i + 1, code: p.geoCode, name: p.geoName, value: p.values[0] })) });
 }
+const READONLY_FS_CODES = new Set(['EPERM', 'EACCES', 'EROFS']);
+
 export class SnapshotStore {
+  private readonly fallback = new Map<string, TermSnapshot[]>();
   constructor(public dir = '.gtfa/snapshots') {}
   key(term: string, filter: TrendsFilter, anchorTerm?: string) { return normalizeKeyword(term).replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 60) + '-' + createHash('sha256').update(JSON.stringify([normalizeKeyword(term), filter.geo, filter.time, filter.category, filter.property, filter.hl ?? '', ...(anchorTerm ? ['anchor', normalizeKeyword(anchorTerm)] : [])])).digest('hex').slice(0, 16); }
-  async save(s: TermSnapshot) { const path = join(this.dir, this.key(s.term, s.filter, s.anchor?.term), s.fetchedAt.replace(/:/g, '-') + '-' + s.id + '.json'); await atomicJson(path, s); return path; }
+  async save(s: TermSnapshot): Promise<string | null> {
+    const key = this.key(s.term, s.filter, s.anchor?.term);
+    const stem = s.fetchedAt.replace(/:/g, '-') + '-' + s.id;
+    const path = join(this.dir, key, stem + '.json');
+    try {
+      await atomicJson(path, s);
+      return path;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code && READONLY_FS_CODES.has(code)) {
+        const existing = this.fallback.get(key) ?? [];
+        const rowStem = (row: TermSnapshot) => row.fetchedAt.replace(/:/g, '-') + '-' + row.id;
+        this.fallback.set(key, [structuredClone(s), ...existing.filter(row => rowStem(row) !== stem)]);
+        return null;
+      }
+      throw e;
+    }
+  }
   async history(term: string, filter: Partial<TrendsFilter> = {}, limit = Infinity, anchorTerm?: string): Promise<TermSnapshot[]> {
-    const dir = join(this.dir, this.key(term, resolveFilter(filter), anchorTerm));
-    try { const files = (await readdir(dir)).filter(f => f.endsWith('.json')); const rows = await Promise.all(files.map(async f => JSON.parse(await readFile(join(dir, f), 'utf8')) as TermSnapshot)); return rows.sort((a, b) => b.fetchedAt.localeCompare(a.fetchedAt)).slice(0, limit); }
-    catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []; throw e; }
+    const key = this.key(term, resolveFilter(filter), anchorTerm);
+    const dir = join(this.dir, key);
+    let disk: TermSnapshot[] = [];
+    try {
+      const files = (await readdir(dir)).filter(f => f.endsWith('.json'));
+      disk = await Promise.all(files.map(async f => JSON.parse(await readFile(join(dir, f), 'utf8')) as TermSnapshot));
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && !(code && READONLY_FS_CODES.has(code) && this.fallback.has(key))) throw e;
+    }
+    const mem = this.fallback.get(key) ?? [];
+    if (!mem.length) return disk.sort((a, b) => b.fetchedAt.localeCompare(a.fetchedAt)).slice(0, limit);
+    const byStem = new Map<string, TermSnapshot>();
+    const rowStem = (row: TermSnapshot) => row.fetchedAt.replace(/:/g, '-') + '-' + row.id;
+    for (const row of disk) byStem.set(rowStem(row), row);
+    for (const row of mem) byStem.set(rowStem(row), row);
+    return [...byStem.values()].sort((a, b) => b.fetchedAt.localeCompare(a.fetchedAt)).slice(0, limit);
   }
   async latest(term: string, filter: Partial<TrendsFilter> = {}, anchorTerm?: string) { return (await this.history(term, filter, 1, anchorTerm))[0] ?? null; }
 }
