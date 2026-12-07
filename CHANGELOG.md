@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.67 — 2026-12-07
+
+### Pre-launch zero preservation, cache freshness & verdict contract hardening
+- **Pre-launch `hasData: false` preservation on non-hourly windows (PR #70)**: Scope `hasData: false` gap marking strictly to intraday/hourly windows (`now \d+-H`), preserving legitimate pre-launch zero buckets on `now 7-d` and longer timeframes across `src/gaps.ts`, `src/calibration.ts`, `src/dashboard-batch.ts`, `src/dashboard-volume.ts`, and `src/snapshot-calibration.ts`.
+- **Cache freshness in `summary` & upfront short-window caveats (PR #70)**: Surface `, cached <N>m ago` / `, cached <N>h ago` inside `summary` whenever `meta.cached` is true and `ageMin >= 5` across `trends_snapshot`, `trends_ask`, and cached Apify Actor runs (`src/trends-snapshot.ts`, `src/tools.ts`, `src/actor-on-demand.ts`), and emit `windowNote` on `now 1-H` / `now 4-H` envelopes alongside `tables.note` pointing to `trends_compare(..., calibrate: true)` when related tables are non-empty (`src/trends-snapshot.ts`, `src/tools.ts`, `docs/mcp-api.md`).
+- **Verdict contract v2 & deduplicated warnings (PR #70)**: Add `verdict.ruleVersion = 2` (`VERDICT_RULE_VERSION`) and `verdict.basis` (`source`, `settledPoints`, `gapPoints`, `gapRatio`, `calibrationStatus?`), force `flat` with `low` confidence when `gapRatio >= 0.5`, cap uncalibrated interest-only confidence at `mid`, and keep `verdict.warnings` on `verdict` without duplicating them into `meta.warnings` (`src/trends-snapshot.ts`, `src/tools.ts`).
+
 ## 0.2.66 — 2026-12-07
 
 ### Short-window sampling, calibration gating, read-only store, version cache & Apify 5xx hardening
