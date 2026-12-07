@@ -322,4 +322,165 @@ describe('own Actor updates and runtime metadata', () => {
     expect(seen[0]).toEqual(defaultBaselines);
     expect(seen[1]).toMatchObject({ anchors: [{ term: 'req-anchor', dailySearches: 7777 }] });
   });
+
+  it('fetches full trends_snapshot via Actor, shares cache across points/svg flags, projects compact defaults, and guards truncated caches', async () => {
+    const fullSnapshot = {
+      ok: true,
+      schemaVersion: 1,
+      status: 'partial',
+      term: 'Astra',
+      filter: { geo: 'US', time: 'now 7-d', category: 0, property: 'web' },
+      traffic: { unit: 'searches/day', average: 5000, latest: 6000, settledLatest: 5000, peak: 7000, low: 2500, high: 7500, gapCount: 0 },
+      series: {
+        points: [{ t: '2026-11-01T00:00:00Z', score: 20, traffic: 5000 }],
+        anchorPoints: [{ t: '2026-11-01T00:00:00Z', score: 80 }],
+      },
+      calibration: {
+        status: 'ok',
+        reasonCode: 'ok',
+        catalogVersion: '2026-11-19',
+        settledOnly: true,
+        rounds: [['sudoku']],
+        series: [{
+          keyword: 'Astra',
+          anchor: { term: 'sudoku', dailySearches: 88000, tolerance: 0.5 },
+          traffic: { unit: 'searches/day', average: 5000, latest: 6000, settledLatest: 5000, peak: 7000, low: 2500, high: 7500, gapCount: 0 },
+          points: [{ t: '2026-11-01T00:00:00Z', value: 5000 }],
+          range: { low: 4000, high: 6000, anchors: ['sudoku'], points: [{ t: '2026-11-01T00:00:00Z', low: 4000, high: 6000 }] },
+          period: { from: '2026-11-01T00:00:00Z', to: '2026-11-01T00:00:00Z' },
+        }],
+      },
+      chart: { path: '/remote/chart.svg', svg: '<svg xmlns="http://www.w3.org/2000/svg"/>' },
+      chart7d: { path: '/remote/chart.svg', svg: '<svg xmlns="http://www.w3.org/2000/svg"/>' },
+      meta: { fetchedAt: new Date().toISOString() },
+    };
+    const starts: Array<Record<string, unknown>> = [];
+    const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).includes('/runs?')) {
+        starts.push(JSON.parse(String(init!.body)).toolRequest.input);
+        return json({ data: { id: `run-${starts.length}`, status: 'SUCCEEDED', defaultKeyValueStoreId: `store-${starts.length}` } });
+      }
+      if (String(url).endsWith('/records/TOOL_RESPONSE')) return json({ protocol: 1, result: fullSnapshot, snapshots: [] });
+      throw new Error('Unexpected request');
+    });
+    const client = new OnDemandActorClient({ fetch: fetch as typeof globalThis.fetch, pollIntervalMs: 0 });
+    const settings = { snapshotDir: await directory(), chartDir: await directory(), cache: true };
+
+    // 1. Default compact call fetches svg: true, points: true from Actor, caches full, returns compact.
+    const compact = await callActorTool(client, { token: 'secret', actorId: 'actor', name: 'trends_snapshot', input: { term: 'Astra' }, settings }) as Record<string, any>;
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({ term: 'Astra', svg: true, points: true });
+    expect(compact.series).toEqual({ pointCount: 1, anchorPointCount: 1 });
+    expect(compact.series).not.toHaveProperty('points');
+    expect(compact.series).not.toHaveProperty('anchorPoints');
+    expect(compact.calibration.series[0]).not.toHaveProperty('points');
+    expect(compact.calibration.series[0].range).toEqual({ low: 4000, high: 6000, anchors: ['sudoku'] });
+    expect(compact.chart.svg).toBe('');
+    expect(await readFile(compact.chart.path, 'utf8')).toBe(fullSnapshot.chart.svg);
+
+    // 2. Subsequent points: true, svg: true hits cache with 0 extra Actor runs and returns full points + SVG.
+    const expanded = await callActorTool(client, { token: 'secret', actorId: 'actor', name: 'trends_snapshot', input: { term: 'Astra', points: true, svg: true }, settings }) as Record<string, any>;
+    expect(starts).toHaveLength(1);
+    expect(expanded.meta.cached).toBe(true);
+    expect(expanded.series.points).toHaveLength(1);
+    expect(expanded.series.anchorPoints).toHaveLength(1);
+    expect(expanded.calibration.series[0].points).toHaveLength(1);
+    expect(expanded.calibration.series[0].range.points).toHaveLength(1);
+    expect(expanded.chart.svg).toBe(fullSnapshot.chart.svg);
+
+    // 3. Subsequent compact call also hits cache with 0 extra Actor runs.
+    const compactAgain = await callActorTool(client, { token: 'secret', actorId: 'actor', name: 'trends_snapshot', input: { term: 'Astra' }, settings }) as Record<string, any>;
+    expect(starts).toHaveLength(1);
+    expect(compactAgain.meta.cached).toBe(true);
+    expect(compactAgain.series).toEqual({ pointCount: 1, anchorPointCount: 1 });
+
+    // 4. Truncated (compact) partial snapshot from legacy/mocked Actor is accepted for compact callers
+    //    but NEVER served to a points: true caller.
+    let returnCompact = true;
+    const guardStarts: number[] = [];
+    const guardFetch = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes('/runs?')) {
+        guardStarts.push(1);
+        return json({ data: { id: `g-${guardStarts.length}`, status: 'SUCCEEDED', defaultKeyValueStoreId: `gs-${guardStarts.length}` } });
+      }
+      if (String(url).endsWith('/records/TOOL_RESPONSE')) {
+        return json({
+          protocol: 1,
+          snapshots: [],
+          result: returnCompact
+            ? { ...fullSnapshot, series: { pointCount: 1, anchorPointCount: 1 } }
+            : fullSnapshot,
+        });
+      }
+      throw new Error('Unexpected request');
+    });
+    const guardClient = new OnDemandActorClient({ fetch: guardFetch as typeof globalThis.fetch, pollIntervalMs: 0 });
+    const guardSettings = { snapshotDir: await directory(), chartDir: null, cache: true };
+    const firstGuard = await callActorTool(guardClient, { token: 'secret', actorId: 'actor', name: 'trends_snapshot', input: { term: 'Astra' }, settings: guardSettings });
+    expect(firstGuard.series).toEqual({ pointCount: 1, anchorPointCount: 1 });
+    // Compact hit reuses truncated partial cache.
+    await callActorTool(guardClient, { token: 'secret', actorId: 'actor', name: 'trends_snapshot', input: { term: 'Astra' }, settings: guardSettings });
+    expect(guardStarts).toHaveLength(1);
+    // points: true bypasses truncated cache and fetches full.
+    returnCompact = false;
+    const upgradedGuard = await callActorTool(guardClient, { token: 'secret', actorId: 'actor', name: 'trends_snapshot', input: { term: 'Astra', points: true }, settings: guardSettings }) as Record<string, any>;
+    expect(guardStarts).toHaveLength(2);
+    expect(upgradedGuard.series.points).toHaveLength(1);
+  });
+
+  it('fetches full trends_ask via Actor, shares cache across points/full flags, projects compact defaults, and guards truncated caches', async () => {
+    const fullAsk = {
+      ok: true,
+      schemaVersion: 1,
+      status: 'ok',
+      term: 'ChatGPT',
+      filter: { geo: 'US', time: 'now 7-d', category: 0, property: 'web' },
+      interest: {
+        points: [{ t: '2026-11-01T00:00:00Z', value: 50 }, { t: '2026-11-02T00:00:00Z', value: 80 }],
+        average: 65, latest: 80, settledLatest: 50, peak: 80, gapCount: 0,
+      },
+      tables: { popular: [], rising: [] },
+      regions: Array.from({ length: 14 }, (_, i) => ({ geo: `US-${i + 1}`, name: `State ${i + 1}`, value: 100 - i })),
+      diff: {
+        term: 'chatgpt',
+        from: 'a',
+        to: 'b',
+        newPopular: [],
+        droppedPopular: [],
+        newRising: [],
+        risingUp: [],
+        regionMoves: Array.from({ length: 12 }, (_, i) => ({ code: `US-${i + 1}`, fromRank: i + 1, toRank: 12 - i })),
+        interestDelta: { latestFrom: 40, latestTo: 50, delta: 10 },
+      },
+      meta: { cached: false, ageMin: 0, fetchedAt: new Date().toISOString(), snapshotId: 'b', exploreUrl: 'https://trends.google.com/trends/explore?q=ChatGPT' },
+    };
+    const starts: Array<Record<string, unknown>> = [];
+    const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).includes('/runs?')) {
+        starts.push(JSON.parse(String(init!.body)).toolRequest.input);
+        return json({ data: { id: `run-${starts.length}`, status: 'SUCCEEDED', defaultKeyValueStoreId: `store-${starts.length}` } });
+      }
+      if (String(url).endsWith('/records/TOOL_RESPONSE')) return json({ protocol: 1, result: fullAsk, snapshots: [] });
+      throw new Error('Unexpected request');
+    });
+    const client = new OnDemandActorClient({ fetch: fetch as typeof globalThis.fetch, pollIntervalMs: 0 });
+    const settings = { snapshotDir: await directory(), chartDir: null, cache: true };
+
+    const compact = await callActorTool(client, { token: 'secret', actorId: 'actor', name: 'trends_ask', input: { term: 'ChatGPT' }, settings }) as Record<string, any>;
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({ term: 'ChatGPT', points: true, full: true });
+    expect(compact.interest).not.toHaveProperty('points');
+    expect(compact.regions).toHaveLength(10);
+    expect(compact.diff.regionMoves).toHaveLength(10);
+    expect(compact.meta).toMatchObject({ regionsTotal: 14, regionMovesTotal: 12 });
+
+    const expanded = await callActorTool(client, { token: 'secret', actorId: 'actor', name: 'trends_ask', input: { term: 'ChatGPT', points: true, full: true }, settings }) as Record<string, any>;
+    expect(starts).toHaveLength(1);
+    expect(expanded.meta.cached).toBe(true);
+    expect(expanded.interest.points).toHaveLength(2);
+    expect(expanded.regions).toHaveLength(14);
+    expect(expanded.diff.regionMoves).toHaveLength(12);
+    expect(expanded.meta).not.toHaveProperty('regionsTotal');
+    expect(expanded.meta).not.toHaveProperty('regionMovesTotal');
+  });
 });

@@ -251,8 +251,8 @@ Host 将最近 1,000 次手动和 Agent 调用（包含失败及结果副本）�
 
 | 工具 | 用途 |
 | --- | --- |
-| `trends_ask` | 兴趣、热门/上升查询、地区，可选 verdict 和 diff（默认 `US`、`now 7-d`）。 |
-| `trends_snapshot` | 基于 MEKA 多档位自动校准的每日搜索量（首轮超量程时自动换锚二轮重试）、锚点/流量/`calibration` 块、verdict、`chart7d` / `traffic7d`。 |
+| `trends_ask` | 兴趣、热门/上升查询（`rising[].value` 为百分比增幅，`>= 5000` 显示 `"Breakout"`，非搜索量）、Top 10 地区/`regionMoves`（`full: true` 返回全量），可选 verdict 和 diff（默认 `US`、`now 7-d`）。 |
+| `trends_snapshot` | 基于 MEKA 多档位自动校准的每日搜索量（首轮超量程时自动换锚二轮重试）、锚点/流量/`calibration` 摘要（`points: true` 返回完整数组，`svg: true` 返回内联 SVG）、verdict、`chart7d` / `traffic7d`。 |
 | `trends_compare` | 1–5 个不同关键词在同一共享尺度上的相对 0–100 兴趣；可选 `calibrate: true` 附带多档位 `batchVolume` 批量估算。 |
 | `trends_now` | 按国家/地区获取 Trending Now，含排名、增长、分类和链接。 |
 
@@ -262,8 +262,8 @@ Host 将最近 1,000 次手动和 Agent 调用（包含失败及结果副本）�
 
 | 命令 | 用途 |
 | --- | --- |
-| `gtfa ask <term>` | 单个词（默认 `US`、`now 7-d`），可选 `--validate`、`--diff`、`--points`、批量 `--from`、`--egress`、单次请求 `--timeout MS` 和 `--pretty`。 |
-| `gtfa snapshot <term>` | 多档位校准流量、相关查询、verdict、SVG 图表、`--egress` 与单次请求 `--timeout MS`。 |
+| `gtfa ask <term>` | 单个词（默认 `US`、`now 7-d`），可选 `--validate`、`--diff`、`--points`、`--full`、批量 `--from`、`--egress`、单次请求 `--timeout MS` 和 `--pretty`。 |
+| `gtfa snapshot <term>` | 多档位校准流量、相关查询、verdict、SVG 图表路径（`--svg` 内联、`--points` 返回完整数组）、`--egress` 与单次请求 `--timeout MS`。 |
 | `gtfa compare <kw> [<kw> ...]` | 1–5 个不同关键词的相对兴趣（也支持 `--query` 模式），可选 `--calibrate` 附带 `batchVolume` 及 `--egress`。 |
 | `gtfa now --geo US` | 按国家/地区获取 Trending Now；`--hours` 是 Now 窗口；支持 `--egress`。 |
 | `gtfa baselines [--sync]` | 查看当前生效的 MEKA 校准基线状态，或手动从 `meka.im` 同步最新基线。 |
@@ -279,7 +279,7 @@ Host 将最近 1,000 次手动和 Agent 调用（包含失败及结果副本）�
 
 全端（Library API、CLI、MCP、Apify Actor 与 dsh 插件）统一使用同一套 **MEKA v1 校准基线**（59 个 Google Ads Keyword Planner 锚点，覆盖 7 个地区，版本 `2026-11-19`；安装/首次启动自动同步一次，之后可通过 `gtfa baselines --sync` 或 dsh 设置页手动同步）。`trends_snapshot` 在未固定锚点且首轮超出量程时，会自动执行第二轮多档位换锚重试，成功时回填更准确的 `anchor` 与 `traffic`。
 
-标定基线（包括 version 2 文件和用户提供的锚点行）只适用于 **Web、category 0**。CLI 使用其他 property 或分类过滤时仍可返回相对兴趣，`traffic` / `traffic7d` 对象继续存在，但其中的每日搜索量字段为 `null` 并附带说明；version 2 格式没有扩展。只有 Snapshot 的 Popular/Rising 行保留 `estDaily` 以兼容公开 schema，且它始终为 `null`：相关查询榜单与主词并不共享同一兴趣标尺。Ask 的相关词表不包含 `estDaily`。
+标定基线（包括 version 2 文件和用户提供的锚点行）只适用于 **Web、category 0**。CLI 使用其他 property 或分类过滤时仍可返回相对兴趣，`traffic` / `traffic7d` 对象继续存在，但其中的每日搜索量字段为 `null` 并附带说明；version 2 格式没有扩展。只有 Snapshot 的 Popular/Rising 行保留 `estDaily` 以兼容公开 schema，且它始终为 `null`：相关查询榜单是组内相对分值，与主词并不共享同一标尺（如需子词每日搜索量估算，请调用 `trends_compare(..., calibrate: true)`）；`rising[].value` 为 Google Trends 原始百分比增幅（`>= 5000` 显示 `"Breakout"`），不是搜索量。Ask 的相关词表不包含 `estDaily`。
 
 Snapshot 默认时间窗口为 `now 7-d`（直接复用主序列作为 `chart7d` / `traffic7d`，不再发第二次请求）。主窗口不是 `now 7-d` 时，主尝试结束后，只要结果不是 `BLOCKED` / `RATE_LIMITED`，就尝试一次单独的 7 天请求；普通 `NETWORK_ERROR` 等错误本身不会阻止这次尝试。请求被跳过时返回空图表、null 流量和基线元数据，同时附带 warning。调用方取消或整体 deadline 会传播到整个 snapshot，不会被转换成上述正常兜底字段。
 

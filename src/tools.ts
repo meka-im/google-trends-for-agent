@@ -111,10 +111,76 @@ const err = (e?: TrendsResponse['error']) => e ? { error: { code: e.code, messag
 export function verdictEnvelope(v: TermVerdict): Record<string, unknown> {
   return { label: v.verdict, confidence: v.confidence, reasons: v.reasons, traffic: v.anchor.traffic, anchor: { term: v.anchor.term, dailySearches: v.anchor.dailySearches, ratio: v.anchor.ratio, band: v.anchor.band, note: v.anchor.note }, ...(v.anchor.warning ? { warnings: [v.anchor.warning] } : {}), ...(v.freshSpike ? { freshSpike: v.freshSpike } : {}), ...(v.trendingNow ? { trendingNow: v.trendingNow } : {}), ...(v.retryAfterSec !== undefined ? { retryAfterSec: v.retryAfterSec } : {}) };
 }
+const TOP_ASK_REGIONS = 10;
+const TOP_ASK_REGION_MOVES = 10;
+
+function compactRegionMoves<T extends { fromRank: number; toRank: number }>(moves: readonly T[]): T[] {
+  if (moves.length <= TOP_ASK_REGION_MOVES) return [...moves];
+  return [...moves]
+    .sort((a, b) => (Math.abs(b.fromRank - b.toRank) - Math.abs(a.fromRank - a.toRank)) || (a.toRank - b.toRank))
+    .slice(0, TOP_ASK_REGION_MOVES);
+}
+
+/** Project a trends_ask envelope for compact defaults (`points=false`, `full=false`) or expanded views. */
+export function projectAskEnvelope<T extends Record<string, unknown>>(
+  envelope: T,
+  opts: { points?: boolean; full?: boolean } = {},
+): T {
+  const includePoints = opts.points === true;
+  const includeFull = opts.full === true;
+
+  const interestRaw = envelope.interest;
+  let nextInterest = interestRaw;
+  if (!includePoints && interestRaw && typeof interestRaw === 'object' && !Array.isArray(interestRaw)) {
+    const { points: _points, ...restInterest } = interestRaw as Record<string, unknown>;
+    nextInterest = restInterest;
+  }
+
+  let nextRegions = envelope.regions;
+  let regionsTotal: number | undefined;
+  if (!includeFull && Array.isArray(envelope.regions) && envelope.regions.length > TOP_ASK_REGIONS) {
+    regionsTotal = envelope.regions.length;
+    nextRegions = envelope.regions.slice(0, TOP_ASK_REGIONS);
+  }
+
+  let nextDiff = envelope.diff;
+  let regionMovesTotal: number | undefined;
+  if (!includeFull && envelope.diff && typeof envelope.diff === 'object' && !Array.isArray(envelope.diff)) {
+    const diffObj = envelope.diff as Record<string, unknown>;
+    if (Array.isArray(diffObj.regionMoves) && diffObj.regionMoves.length > TOP_ASK_REGION_MOVES) {
+      regionMovesTotal = diffObj.regionMoves.length;
+      nextDiff = {
+        ...diffObj,
+        regionMoves: compactRegionMoves(diffObj.regionMoves as Array<{ fromRank: number; toRank: number }>),
+      };
+    }
+  }
+
+  const metaRaw = envelope.meta;
+  let nextMeta = metaRaw;
+  if (metaRaw && typeof metaRaw === 'object' && !Array.isArray(metaRaw)) {
+    const { regionsTotal: _rt, regionMovesTotal: _rmt, warnings, ...metaRest } = metaRaw as Record<string, unknown>;
+    nextMeta = {
+      ...metaRest,
+      ...(regionsTotal !== undefined ? { regionsTotal } : {}),
+      ...(regionMovesTotal !== undefined ? { regionMovesTotal } : {}),
+      ...(warnings !== undefined ? { warnings } : {}),
+    };
+  }
+
+  return {
+    ...envelope,
+    ...(envelope.interest !== undefined ? { interest: nextInterest } : {}),
+    ...(envelope.regions !== undefined ? { regions: nextRegions } : {}),
+    ...(envelope.diff !== undefined ? { diff: nextDiff } : {}),
+    ...(envelope.meta !== undefined ? { meta: nextMeta } : {}),
+  };
+}
+
 /** Map a term snapshot (plus optional verdict/diff) to the stable trends_ask envelope.
- * Full interest points are omitted by default to keep agent context small; pass
- * `includePoints: true` (MCP `points` / CLI `--points`) to include them. */
-export function askEnvelope(snap: TermSnapshot, extra: { cached: boolean; ageMin: number; verdict?: Record<string, unknown>; diff: unknown; diffReason?: string; includePoints?: boolean; warnings?: string[] }) {
+ * Full interest points are omitted by default (`includePoints: true` / `points=true` to include);
+ * regions and diff.regionMoves are capped to top 10 by default (`full: true` for complete lists). */
+export function askEnvelope(snap: TermSnapshot, extra: { cached: boolean; ageMin: number; verdict?: Record<string, unknown>; diff: unknown; diffReason?: string; includePoints?: boolean; full?: boolean; warnings?: string[] }) {
   snap = gateLowSample(snap);
   const ok = ['ok', 'no_data', 'partial'].includes(snap.status);
   const interest = summarizeInterest(snap.interest.points, snap.filter);
@@ -122,6 +188,22 @@ export function askEnvelope(snap: TermSnapshot, extra: { cached: boolean; ageMin
   if (interest.gapCount) warnings.push(`${interest.gapCount} low-sample gap point${interest.gapCount === 1 ? '' : 's'} in interest series (zero values between nonzero points) excluded from aggregates and verdict`);
   if (snap.warnings?.length) warnings.push(...snap.warnings);
   if (extra.warnings?.length) warnings.push(...extra.warnings);
+  const allRegions = snap.regions.map(r => ({ geo: r.code, name: r.name, value: r.value }));
+  const full = extra.full === true;
+  const regionsTotal = !full && allRegions.length > TOP_ASK_REGIONS ? allRegions.length : undefined;
+  const regions = regionsTotal !== undefined ? allRegions.slice(0, TOP_ASK_REGIONS) : allRegions;
+  let diff = extra.diff ?? null;
+  let regionMovesTotal: number | undefined;
+  if (!full && diff && typeof diff === 'object' && !Array.isArray(diff)) {
+    const diffObj = diff as Record<string, unknown>;
+    if (Array.isArray(diffObj.regionMoves) && diffObj.regionMoves.length > TOP_ASK_REGION_MOVES) {
+      regionMovesTotal = diffObj.regionMoves.length;
+      diff = {
+        ...diffObj,
+        regionMoves: compactRegionMoves(diffObj.regionMoves as Array<{ fromRank: number; toRank: number }>),
+      };
+    }
+  }
   return {
     ok, schemaVersion: SCHEMA_VERSION, status: snap.status, term: snap.term,
     summary: ok ? `${snap.term}: latest ${interest.settledLatest}, peak ${interest.peak}; ${snap.popular.length} popular, ${snap.rising.length} rising` + (snap.rising[0] ? `; top rising "${snap.rising[0].query}"` : '') : `${snap.term}: ${snap.status}`,
@@ -131,12 +213,14 @@ export function askEnvelope(snap: TermSnapshot, extra: { cached: boolean; ageMin
       popular: snap.popular.map(r => ({ rank: r.rank, query: r.query, value: r.value, formattedValue: String(r.value) })),
       rising: snap.rising.map(r => ({ rank: r.rank, query: r.query, value: r.value, formattedValue: r.breakout ? 'Breakout' : `+${r.value}%`, breakout: r.breakout })),
     },
-    regions: snap.regions.map(r => ({ geo: r.code, name: r.name, value: r.value })),
+    regions,
     ...(extra.verdict ? { verdict: extra.verdict } : {}),
-    diff: extra.diff ?? null, ...(extra.diffReason ? { diffReason: extra.diffReason } : {}),
+    diff, ...(extra.diffReason ? { diffReason: extra.diffReason } : {}),
     ...err(snap.error),
     meta: { cached: extra.cached, ageMin: Math.round(extra.ageMin * 10) / 10, fetchedAt: snap.fetchedAt, snapshotId: snap.id,
       exploreUrl: 'https://trends.google.com/trends/explore?' + new URLSearchParams({ q: snap.term, geo: snap.filter.geo, date: snap.filter.time }),
+      ...(regionsTotal !== undefined ? { regionsTotal } : {}),
+      ...(regionMovesTotal !== undefined ? { regionMovesTotal } : {}),
       ...(warnings.length ? { warnings } : {}) },
   };
 }
@@ -182,9 +266,9 @@ export function nowEnvelope(results: TrendingResponse[], hours: TrendingHours) {
     ...err(results.find(x => x.error)?.error), meta: { fetchedAt: new Date().toISOString() } };
 }
 
-const ASK_DOC = `${REGIONAL_CALIBRATION_GUIDANCE} Input: term (required); geo (default US; "" = Worldwide; supported country codes are normalized to uppercase); time (now 1-H|now 4-H|now 1-d|now 7-d|today 1-m|today 3-m|today 12-m|today 5-y|all, default now 7-d); fresh (default false: reuse a saved snapshot under 360 min); validate (default false: add verdict; anchor automatic by region and window); points (default false: include the full interest series); timeoutMs (optional, 1000–60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS}). Requests use web search and category 0; calibration baselines cover only web search/category 0. Output: ok, schemaVersion, status (ok|no_data|partial|blocked|error), term, summary, filter{geo,time,category,property}, interest{average,latest,settledLatest,peak,gapCount,points?[{t,value,gap?}]} (points omitted by default; set points=true), tables{popular[{rank,query,value,formattedValue}], rising[{rank,query,value,formattedValue,breakout}]}, regions[{geo,name,value}], verdict? {label,confidence,reasons,traffic{unit:"searches/day",average,latest,settledLatest,peak,low,high,gapCount}|null,anchor{term,dailySearches,ratio,band,note},warnings?,freshSpike?,trendingNow?,retryAfterSec?} (same calibration helper and reliability gates as trends_snapshot; interest.average < 1 with empty Popular/Rising tables means low-confidence no_data and null numeric traffic), diff (current vs latest usable prior successful snapshot, including on cache hits; case-insensitive keyword matching, original display spelling; null with diffReason for failed/no-data current data, no usable prior success, or incompatible history; failures are saved for diagnostics but never reused as cache or diff baselines; use fresh=true to save a new snapshot), error?{code,message,retryAfterSec?}, meta{cached,ageMin,fetchedAt,snapshotId,exploreUrl,warnings?}.`;
-const SNAPSHOT_DOC = `${REGIONAL_CALIBRATION_GUIDANCE} Input: term (required); geo (default US; "" = Worldwide; supported country codes are normalized to uppercase); time (same enum, default now 7-d); anchor (optional; omit for automatic multi-tier selection by region and window; an explicit anchor forces both the primary and 7-day fetches); fresh (default false: reuse a saved snapshot under 360 min); svg (default false: embed inline SVG text; chart/chart7d.svg is "" by default and path is still written); tz (IANA time zone for chart labels; default GTFA_TZ, then UTC; invalid names return INVALID_INPUT); timeoutMs (optional, 1000–60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS}). Primary and now 7-d requests use web search/category 0; calibration baselines cover only web search/category 0. One shared-scale interest comparison [term, anchor] plus the term's Popular/Rising related queries, with automatic second-round multi-tier anchor retry when no explicit anchor is pinned and round 1 is out of range. A BLOCKED/RATE_LIMITED primary skips the extra now 7-d fetch. Output: ok, schemaVersion, status (ok|no_data|partial|blocked|error), term, summary, filter{geo,time,category,property}, anchor{term,dailySearches,tolerance,level,ratio,source,note} (primary window; level keeps 2 decimals; ratio null when the anchor is too sparse/weak), anchor7d{term,dailySearches,tolerance,level,ratio,source,note} (the extra now 7-d window and the baseline it used; equals anchor when time is already now 7-d, and is baseline-only when the 7-day fetch is unavailable), traffic{unit:"searches/day",average,latest,settledLatest,peak,low,high,gapCount} (numeric fields null without calibration, when the anchor reliability gate fails, or when term average < 1 and Popular/Rising tables are empty (low-confidence no_data)), calibration?{status,reasonCode,catalogVersion,settledOnly,anchor?,series,rounds?}, series{points[{t,score,traffic,gap?}],anchorPoints[{t,score}]}, chart{svg,path}, chart7d{svg,path} (always present: the now 7-d curve, same calibration; reuses chart when time is already now 7-d; \`{svg:"",path:null}\` when the 7-day fetch is unavailable), traffic7d{same fields as traffic} (always present; null numeric fields when the 7-day fetch is unavailable), tables{popular[{rank,query,value,formattedValue,estDaily}],rising[{rank,query,value,formattedValue,breakout,estDaily}]} (related-query estDaily is always null), verdict{label,confidence,reasons,prioritize}, error?{code,message,retryAfterSec?}, meta{cached,ageMin,fetchedAt,snapshotId,exploreUrl,warnings?}.`;
-const COMPARE_DOC = `Input: keywords (1-5 distinct, required); geo (default US; "" = Worldwide; supported country codes are normalized to uppercase); time (same enum, default now 7-d); calibrate (default false: run multi-tier MEKA batch volume calibration and attach batchVolume with per-keyword estimated searches/day); timeoutMs (optional, 1000–60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS}). Requests use web search and category 0. Output: ok, schemaVersion, status (ok|partial|error), filter{geo,time}, summary (one line), series[{keyword,points[{t,value}],average,latest,peak}], batchVolume?{requestId,series,rounds,runs,complete,error?}, error?{code,message,retryAfterSec?}, meta{fetchedAt,upstreamRequests,durationMs,warnings}. Values are relative 0-100 across all keywords in the call; latest/peak are gap-aware.`;
+const ASK_DOC = `${REGIONAL_CALIBRATION_GUIDANCE} Input: term (required); geo (default US; "" = Worldwide; supported country codes are normalized to uppercase); time (now 1-H|now 4-H|now 1-d|now 7-d|today 1-m|today 3-m|today 12-m|today 5-y|all, default now 7-d); fresh (default false: reuse a saved snapshot under 360 min); validate (default false: add verdict; anchor automatic by region and window); points (default false: include the full interest series); full (default false: return all regions and diff.regionMoves instead of top 10); timeoutMs (optional, 1000–60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS}). Requests use web search and category 0; calibration baselines cover only web search/category 0. Output: ok, schemaVersion, status (ok|no_data|partial|blocked|error), term, summary, filter{geo,time,category,property}, interest{average,latest,settledLatest,peak,gapCount,points?[{t,value,gap?}]} (points omitted by default; set points=true), tables{popular[{rank,query,value,formattedValue}], rising[{rank,query,value,formattedValue,breakout}]} (rising[].value is Google Trends raw percent-growth number, e.g. 250 = +250%, and values >= 5000 such as 282150 display as "Breakout" in formattedValue, NOT search volume; use trends_compare(..., calibrate: true) for sub-term daily search estimates), regions[{geo,name,value}] (capped to top 10 by default; set full=true for all), verdict? {label,confidence,reasons,traffic{unit:"searches/day",average,latest,settledLatest,peak,low,high,gapCount}|null,anchor{term,dailySearches,ratio,band,note},warnings?,freshSpike?,trendingNow?,retryAfterSec?} (same calibration helper and reliability gates as trends_snapshot; interest.average < 1 with empty Popular/Rising tables means low-confidence no_data and null numeric traffic), diff (current vs latest usable prior successful snapshot, including on cache hits; case-insensitive keyword matching, original display spelling; regionMoves capped to top 10 largest |fromRank - toRank| moves by default with full=true for all; null with diffReason for failed/no-data current data, no usable prior success, or incompatible history; failures are saved for diagnostics but never reused as cache or diff baselines; use fresh=true to save a new snapshot), error?{code,message,retryAfterSec?}, meta{cached,ageMin,fetchedAt,snapshotId,exploreUrl,regionsTotal?,regionMovesTotal?,warnings?}.`;
+const SNAPSHOT_DOC = `${REGIONAL_CALIBRATION_GUIDANCE} Input: term (required); geo (default US; "" = Worldwide; supported country codes are normalized to uppercase); time (same enum, default now 7-d); anchor (optional; omit for automatic multi-tier selection by region and window; an explicit anchor forces both the primary and 7-day fetches); fresh (default false: reuse a saved snapshot under 360 min); svg (default false: embed inline SVG text; chart/chart7d.svg is "" by default and chart.path is still written—set svg=true when inline SVG text is needed directly instead of chart.path); points (default false: include series.points, series.anchorPoints, and calibration.series[*].points/range.points; omitted by default to keep context compact while keeping series.pointCount and calibration summaries); tz (IANA time zone for chart labels; default GTFA_TZ, then UTC; invalid names return INVALID_INPUT); timeoutMs (optional, 1000–60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS}). Primary and now 7-d requests use web search/category 0; calibration baselines cover only web search/category 0. One shared-scale interest comparison [term, anchor] plus the term's Popular/Rising related queries, with automatic second-round multi-tier anchor retry when no explicit anchor is pinned and round 1 is out of range. A BLOCKED/RATE_LIMITED primary skips the extra now 7-d fetch. Output: ok, schemaVersion, status (ok|no_data|partial|blocked|error), term, summary, filter{geo,time,category,property}, anchor{term,dailySearches,tolerance,level,ratio,source,note} (primary window; level keeps 2 decimals; ratio null when the anchor is too sparse/weak), anchor7d{term,dailySearches,tolerance,level,ratio,source,note} (the extra now 7-d window and the baseline it used; equals anchor when time is already now 7-d, and is baseline-only when the 7-day fetch is unavailable), traffic{unit:"searches/day",average,latest,settledLatest,peak,low,high,gapCount} (numeric fields null without calibration, when the anchor reliability gate fails, or when term average < 1 and Popular/Rising tables are empty (low-confidence no_data)), calibration?{status,reasonCode,catalogVersion,settledOnly,anchor?,series,rounds?} (calibration.series[*].points and range.points are omitted unless points=true), series{pointCount,anchorPointCount,points?[{t,score,traffic,gap?}],anchorPoints?[{t,score}]} (points and anchorPoints omitted by default; set points=true), chart{svg,path}, chart7d{svg,path} (always present: the now 7-d curve, same calibration; reuses chart when time is already now 7-d; \`{svg:"",path:null}\` when the 7-day fetch is unavailable), traffic7d{same fields as traffic} (always present; null numeric fields when the 7-day fetch is unavailable), tables{popular[{rank,query,value,formattedValue,estDaily}],rising[{rank,query,value,formattedValue,breakout,estDaily}]} (rising[].value is Google Trends raw percent-growth number, e.g. 250 = +250%, values >= 5000 such as 282150 display as "Breakout" in formattedValue, NOT search volume; tables.*.estDaily is always null because related queries are intra-group relative scores rather than shared-scale volume—use trends_compare(..., calibrate: true) for sub-term daily search estimates), verdict{label,confidence,reasons,prioritize}, error?{code,message,retryAfterSec?}, meta{cached,ageMin,fetchedAt,snapshotId,exploreUrl,warnings?}.`;
+const COMPARE_DOC = `Input: keywords (1-5 distinct, required); geo (default US; "" = Worldwide; supported country codes are normalized to uppercase); time (same enum, default now 7-d); calibrate (default false: run multi-tier MEKA batch volume calibration and attach batchVolume with per-keyword estimated searches/day—also the recommended way to get daily search estimates for sub-terms/related queries from trends_ask or trends_snapshot, where tables.*.estDaily is null); timeoutMs (optional, 1000–60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS}). Requests use web search and category 0. Output: ok, schemaVersion, status (ok|partial|error), filter{geo,time}, summary (one line), series[{keyword,points[{t,value}],average,latest,peak}], batchVolume?{requestId,series,rounds,runs,complete,error?}, error?{code,message,retryAfterSec?}, meta{fetchedAt,upstreamRequests,durationMs,warnings}. Values are relative 0-100 across all keywords in the call; latest/peak are gap-aware.`;
 const trendingDoc = () => `Input: geos (list of up to 30 country codes, uppercased and deduped in order | "default" | "all"; default "default" = ${DEFAULT_TRENDING_GEOS.map(g => g.code).join(' ')}); hours (Trending Now window in hours, 4|24|48|168, default 24; not the Explore time enum); limit (per geo, default 10); timeoutMs (optional, 1000–60000; Trending Now default 15000). Stops after the first block. Supported geos: ${TRENDING_GEOS.map(g => g.code).join(' ')}. Output: ok, schemaVersion, status (ok|partial|error), hours, geos, summary{geos,ok,failed}, byGeo[{geo,ok,fetchedAt,items[{rank,title,query,traffic,trafficLabel,growthPct,startedAt,endedAt,active,categories,relatedQueries,newsCount,link}],error?}], error? (first failure), meta{fetchedAt}.`;
 
 /** The four agent-facing tools. Everything else stays in the library. */
@@ -233,12 +317,13 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
       fresh: z.boolean().default(false),
       validate: z.boolean().default(false),
       points: z.boolean().default(false),
+      full: z.boolean().default(false),
       timeoutMs: timeoutMsField,
     }),
     async execute(raw, context) {
       const parsed = ask.inputSchema.safeParse(raw ?? {});
       if (!parsed.success) return zodRejectionEnvelope(parsed.error);
-      const { term, geo, time: range, fresh, validate, points, timeoutMs } = parsed.data as { term: string; geo?: string; time: (typeof TIME_RANGES)[number]; fresh: boolean; validate: boolean; points: boolean; timeoutMs?: number };
+      const { term, geo, time: range, fresh, validate, points, full, timeoutMs } = parsed.data as { term: string; geo?: string; time: (typeof TIME_RANGES)[number]; fresh: boolean; validate: boolean; points: boolean; full: boolean; timeoutMs?: number };
       const settings = live(geo, context);
       const { query, shared } = scoped(context, timeoutMs);
       const store = new SnapshotStore(settings.snapshotDir);
@@ -259,7 +344,7 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
       }
       snap = { ...snap, term };
       const diff = snapshotDiff(snap, history ?? await store.history(term, filter));
-      return response(blockedVerdict(askEnvelope(snap, { cached, ageMin, verdict, ...diff, includePoints: points, ...(validationWarnings.length ? { warnings: validationWarnings } : {}) })));
+      return response(blockedVerdict(askEnvelope(snap, { cached, ageMin, verdict, ...diff, includePoints: points, full, ...(validationWarnings.length ? { warnings: validationWarnings } : {}) })));
     },
   };
 
@@ -273,13 +358,14 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
       anchor: z.string().trim().min(1).max(100).optional(),
       fresh: z.boolean().default(false),
       svg: z.boolean().default(false),
+      points: z.boolean().default(false),
       tz: z.string().trim().min(1).max(100).optional(),
       timeoutMs: timeoutMsField,
     }),
     async execute(raw, context) {
       const parsed = snapshot.inputSchema.safeParse(raw ?? {});
       if (!parsed.success) return zodRejectionEnvelope(parsed.error);
-      const { term, geo, time: range, anchor, fresh, svg, tz, timeoutMs } = parsed.data as { term: string; geo?: string; time: (typeof TIME_RANGES)[number]; anchor?: string; fresh: boolean; svg: boolean; tz?: string; timeoutMs?: number };
+      const { term, geo, time: range, anchor, fresh, svg, points, tz, timeoutMs } = parsed.data as { term: string; geo?: string; time: (typeof TIME_RANGES)[number]; anchor?: string; fresh: boolean; svg: boolean; points: boolean; tz?: string; timeoutMs?: number };
       const settings = live(geo, context);
       const { client, query } = scoped(context, timeoutMs);
       const store = new SnapshotStore(settings.snapshotDir);
@@ -294,6 +380,7 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
           ...(forcedAnchor ? { anchor: forcedAnchor } : {}),
           ...(settings.baselines ? { baselines: settings.baselines } : {}),
           svg,
+          points,
           ...(tz !== undefined ? { timeZone: tz } : {}),
           runCompare: keywords => compareTrends(keywords, {
             geo: volFilter.geo,

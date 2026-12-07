@@ -251,8 +251,8 @@ Relative `snapshotDir` and `chartDir` paths resolve from the directory where `ds
 
 | Tool | What it does |
 | --- | --- |
-| `trends_ask` | Interest, Popular/Rising queries, regions, optional verdict and diff (default: `US`, `now 7-d`). |
-| `trends_snapshot` | Calibrated searches/day with multi-tier MEKA auto-calibration (automatic 2nd-round tier retry when out of range), anchor/traffic/calibration blocks, verdict, `chart7d` / `traffic7d`. |
+| `trends_ask` | Interest, Popular/Rising queries (`rising[].value` is raw % growth, `>= 5000` -> `"Breakout"`, not volume), top 10 regions/`regionMoves` (`full: true` for all), optional verdict and diff (default: `US`, `now 7-d`). |
+| `trends_snapshot` | Calibrated searches/day with multi-tier MEKA auto-calibration (automatic 2nd-round tier retry when out of range), anchor/traffic/calibration summaries (`points: true` for full arrays, `svg: true` for inline SVG), verdict, `chart7d` / `traffic7d`. |
 | `trends_compare` | Relative 0–100 interest for 1–5 distinct keywords on one shared scale; optional `calibrate: true` attaches multi-tier `batchVolume` estimates. |
 | `trends_now` | Trending Now by country, with rank, growth, categories, and links. |
 
@@ -262,8 +262,8 @@ Inputs, time windows, defaults, and envelope fields are in the [reference](docs/
 
 | Command | What it does |
 | --- | --- |
-| `gtfa ask <term>` | One term (default `US`, `now 7-d`), with optional `--validate`, `--diff`, `--points`, batch `--from`, `--egress`, per-request `--timeout MS`, and `--pretty`. |
-| `gtfa snapshot <term>` | Multi-tier calibrated traffic, related queries, verdict, SVG charts, `--egress`, and per-request `--timeout MS`. |
+| `gtfa ask <term>` | One term (default `US`, `now 7-d`), with optional `--validate`, `--diff`, `--points`, `--full`, batch `--from`, `--egress`, per-request `--timeout MS`, and `--pretty`. |
+| `gtfa snapshot <term>` | Multi-tier calibrated traffic, related queries, verdict, SVG chart path (`--svg` inline, `--points` full arrays), `--egress`, and per-request `--timeout MS`. |
 | `gtfa compare <kw> [<kw> ...]` | Relative interest for 1–5 distinct keywords (also `--query` mode); optional `--calibrate` for `batchVolume` and `--egress`. |
 | `gtfa now --geo US` | Trending Now by country; `--hours` is the Now window; supports `--egress`. |
 | `gtfa baselines [--sync]` | Inspect the active MEKA calibration baseline catalog or manually sync the latest catalog from `meka.im`. |
@@ -279,7 +279,7 @@ Full flags and examples: [reference](docs/reference.md#cli-surface).
 
 All surfaces (Library API, CLI, MCP, Apify Actor, and dsh) share the same **MEKA v1 baseline catalog** (59 Google Ads Keyword Planner anchors across 7 regions, revision `2026-11-19`, synced once on initial install/first boot and updated manually via `gtfa baselines --sync` or dsh Settings). When `trends_snapshot` runs without a pinned anchor and round 1 is out of range, it automatically performs one second-round multi-tier MEKA retry and upgrades `anchor` / `traffic` if rescued.
 
-Calibration baselines—including version 2 files and user-provided anchor rows—apply only to **web searches in category 0**. A CLI filter using another property or category can still return relative interest, but `traffic` / `traffic7d` objects remain with their searches/day fields set to `null` and an explanation; the version 2 format is unchanged. Only snapshot Popular/Rising rows retain `estDaily` for schema compatibility, and it is always `null`: those related lists do not share the primary term's scale. Ask tables do not contain `estDaily`.
+Calibration baselines—including version 2 files and user-provided anchor rows—apply only to **web searches in category 0**. A CLI filter using another property or category can still return relative interest, but `traffic` / `traffic7d` objects remain with their searches/day fields set to `null` and an explanation; the version 2 format is unchanged. Only snapshot Popular/Rising rows retain `estDaily` for schema compatibility, and it is always `null` because those related lists are intra-group relative scores rather than shared-scale volume (use `trends_compare(..., calibrate: true)` to estimate daily searches for sub-terms); `rising[].value` is Google Trends' raw percent-growth number (values `>= 5000` display as `"Breakout"`). Ask tables do not contain `estDaily`.
 
 Snapshot defaults to `now 7-d` (reusing the primary series for `chart7d` / `traffic7d` with no extra request). For a primary window other than `now 7-d`, it tries the separate 7-day request sequentially after the primary attempt finishes unless the primary ended in `BLOCKED` or `RATE_LIMITED`; other errors such as `NETWORK_ERROR` do not by themselves prevent that attempt. If the attempt is skipped, the empty chart, null traffic, and baseline metadata are returned with a warning. Caller cancellation or the overall deadline propagates through the whole snapshot and is not converted into those normal fallback fields.
 

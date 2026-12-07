@@ -74,7 +74,7 @@ export async function singleVolume(input: Envelope, settings: VolumeSettings, pr
     available.find(a => typeof cachedFirst === 'string' && normalizeTerm(a.term) === normalizeTerm(cachedFirst)) ??
     available.find(a => typeof priorTerm === 'string' && normalizeTerm(a.term) === normalizeTerm(priorTerm)) ??
     [...available].sort((a, b) => byDistance(a) - byDistance(b))[0];
-  const initial = await execute('trends_snapshot', first ? { ...input, anchor: first.term } : input);
+  const initial = await execute('trends_snapshot', { ...input, ...(first ? { anchor: first.term } : {}), points: true });
   if (!initial.ok || initial.status === 'blocked') return initial;
   calibrating();
   const series = row(initial.series);

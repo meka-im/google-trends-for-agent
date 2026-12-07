@@ -4,7 +4,7 @@
 
 # google-trends-for-agent · Agent API
 
-本机 MCP、CLI 与 dsh 原生插件提供 **四个工具**（及同名语义的 CLI），且均支持通过 `--egress actor-public` / `actor-own`（或 `GTFA_EGRESS` / `GTFA_APIFY_ACTOR` 配合 `APIFY_TOKEN`）走 Apify 按需云端住宅代理。`trends_ask` / `trends_compare` / `trends_snapshot` 默认 **美国 · 近 7 天（`now 7-d`）· Web · 全部分类**；`trends_now` 默认拉 **30 国** 的 Trending Now（`hours=24`）。`trends_snapshot` 与 `trends_compare`（`calibrate: true`）统一使用 **MEKA v1 多档位校准基线**（59 个锚点，覆盖 US/CA/GB/DE/FR/JP/全球；详见[地区基准](baselines.md)）；`trends_snapshot` 在未固定锚点且首轮超量程时会自动执行二轮换锚重试，并在 `calibration` 字段返回过程详情。正常返回时，`chart7d` / `traffic7d` / `anchor7d` 字段形状固定（默认主窗口就是 `now 7-d`，直接复用不发额外请求）。主窗口不是 `now 7-d` 时，主尝试结束后，只要结果不是 `BLOCKED` / `RATE_LIMITED`，就顺序尝试一次额外的 `now 7-d` 请求；普通 `NETWORK_ERROR` 等错误本身不会阻止该尝试。主窗口为这两类停止错误时不发额外请求，仍返回空图、null 流量、基线信息与 warning。调用方取消或整体 deadline 会向上传播，不承诺返回该正常信封。默认信封为 Agent 做了瘦身：`trends_ask` 不返回完整 `interest.points`（`points: true` / `--points` 才返回），`trends_snapshot` 不内联 SVG 文本（`svg: true` / `--svg` 才返回，`chart.path` 仍会写入）。图表时间轴默认使用 **UTC**，可用 `tz` / `--tz` / 库 `timeZone` 或 `GTFA_TZ` 指定 IANA 时区。`trends_ask`（`validate: true`）与 `trends_snapshot` 共用同一套标定公式和锚点可靠性门。本文只描述本版本的入参与稳定输出信封，字段以 `src/mcp.ts` / `src/tools.ts` / `src/trends-snapshot.ts` / `src/calibration.ts` 为准。英文总览与安装见 [README](../README.md)。
+本机 MCP、CLI 与 dsh 原生插件提供 **四个工具**（及同名语义的 CLI），且均支持通过 `--egress actor-public` / `actor-own`（或 `GTFA_EGRESS` / `GTFA_APIFY_ACTOR` 配合 `APIFY_TOKEN`）走 Apify 按需云端住宅代理。`trends_ask` / `trends_compare` / `trends_snapshot` 默认 **美国 · 近 7 天（`now 7-d`）· Web · 全部分类**；`trends_now` 默认拉 **30 国** 的 Trending Now（`hours=24`）。`trends_snapshot` 与 `trends_compare`（`calibrate: true`）统一使用 **MEKA v1 多档位校准基线**（59 个锚点，覆盖 US/CA/GB/DE/FR/JP/全球；详见[地区基准](baselines.md)）；`trends_snapshot` 在未固定锚点且首轮超量程时会自动执行二轮换锚重试，并在 `calibration` 字段返回过程详情。正常返回时，`chart7d` / `traffic7d` / `anchor7d` 字段形状固定（默认主窗口就是 `now 7-d`，直接复用不发额外请求）。主窗口不是 `now 7-d` 时，主尝试结束后，只要结果不是 `BLOCKED` / `RATE_LIMITED`，就顺序尝试一次额外的 `now 7-d` 请求；普通 `NETWORK_ERROR` 等错误本身不会阻止该尝试。主窗口为这两类停止错误时不发额外请求，仍返回空图、null 流量、基线信息与 warning。调用方取消或整体 deadline 会向上传播，不承诺返回该正常信封。默认信封为 Agent 做了瘦身：`trends_ask` 不返回完整 `interest.points`（`points: true` / `--points` 才返回），且默认只返回 Top 10 `regions` 与 Top 10 排名变动最大的 `diff.regionMoves`（`full: true` / `--full` 才返回完整列表，截断时在 `meta.regionsTotal` / `meta.regionMovesTotal` 标出总数）；`trends_snapshot` 默认不内联 SVG 文本（需要直接拿到 SVG 文本而非 `chart.path` 时设置 `svg: true` / `--svg`），且默认省略 `series.points`、`series.anchorPoints` 与 `calibration.series[*].points` / `range.points`（保留 `series.pointCount` / `anchorPointCount` 与汇总指标，`points: true` / `--points` 才返回完整逐点数组）。图表时间轴默认使用 **UTC**，可用 `tz` / `--tz` / 库 `timeZone` 或 `GTFA_TZ` 指定 IANA 时区。`trends_ask`（`validate: true`）与 `trends_snapshot` 共用同一套标定公式和锚点可靠性门。本文只描述本版本的入参与稳定输出信封，字段以 `src/mcp.ts` / `src/tools.ts` / `src/trends-snapshot.ts` / `src/calibration.ts` 为准。英文总览与安装见 [README](../README.md)。
 
 所有内建及 version 2 用户标定基线当前只适用于 **Web、category 0**。CLI 将 `property` 过滤为其他值或将 `category` 设为非 0 时仍可返回相对兴趣，`traffic` / `traffic7d` 对象继续存在，但其中的数值字段全为 `null`，并在 warning 中说明没有匹配的标定；version 2 格式不因此扩展。
 
@@ -44,8 +44,8 @@
 
 | CLI | MCP |
 | --- | --- |
-| `gtfa ask <term> [--fresh] [--validate] [--diff …] [--points] [--category N] [--property PROPERTY] [--egress MODE] [--actor ID] [--timeout MS] [--pretty]` | `trends_ask`（`--diff` 强制 JSON 输出） |
-| `gtfa snapshot <term> [--json] [--svg] [--tz IANA] [--egress MODE] [--actor ID] [--timeout MS]` | `trends_snapshot` |
+| `gtfa ask <term> [--fresh] [--validate] [--diff …] [--points] [--full] [--category N] [--property PROPERTY] [--egress MODE] [--actor ID] [--timeout MS] [--pretty]` | `trends_ask`（`--diff` 强制 JSON 输出） |
+| `gtfa snapshot <term> [--json] [--svg] [--points] [--tz IANA] [--egress MODE] [--actor ID] [--timeout MS]` | `trends_snapshot` |
 | `gtfa compare a b … [--calibrate] [--egress MODE] [--actor ID]` 或 `--query a --query b` | `trends_compare` |
 | `gtfa now --geo SG [--hours 24] [--limit 10] [--egress MODE] [--actor ID]` | `trends_now` |
 | `gtfa baselines [--sync] [--store DIR] [--json]` | 查看/手动同步 MEKA v1 校准基线（MCP 首次启动也会自动同步一次） |
@@ -72,6 +72,7 @@ CLI-only：`gtfa ask --validate --from` 的 JSON 结果会为每行加入 `input
 | `fresh` | boolean | 否 | `false` | `false`：复用 &lt;360 分钟的快照；`true`：强制现拉 |
 | `validate` | boolean | 否 | `false` | `true`：附加裁决；锚点按地区与窗口自动，见[地区基准](baselines.md) |
 | `points` | boolean | 否 | `false` | `true`：返回完整 `interest.points`；默认省略以控制 Agent 上下文 |
+| `full` | boolean | 否 | `false` | `true`：返回完整 `regions` 与 `diff.regionMoves`；默认各截断为 Top 10（截断时 `meta.regionsTotal` / `meta.regionMovesTotal` 给出原总数） |
 | `timeoutMs` | integer（1000–60000） | 否 | 30000 | 本次命令中每个 Explore 请求的超时（毫秒） |
 
 ### 请求示例
@@ -202,17 +203,18 @@ CLI-only：`gtfa ask --validate --from` 的 JSON 结果会为每行加入 `input
 | `interest.points[]` | 可选；默认省略。`points: true` / `--points` 时返回相对兴趣 0–100；低样本缺口点额外带 `gap: true`，原始 `value` 仍为 `0` |
 | `interest.gapCount` | 被识别为缺口的点数；没有缺口时为 `0` |
 | `interest.average` / `latest` / `settledLatest` / `peak` | 均排除 `gap: true` 的点；`settledLatest` 还会去掉未 settle 的尾点 |
-| `tables.popular` | Top 相关查询（约 25 行量级） |
-| `tables.rising` | Rising；`value` 为增幅，`formattedValue` 为 `+N%` 或 `Breakout` |
-| `regions` | 分区兴趣，高到低 |
+| `tables.popular` | Top 相关查询（约 25 行量级，组内相对 0–100 分值，非绝对搜索量；如需子词日均搜索量估算，请调用 `trends_compare(..., calibrate: true)`） |
+| `tables.rising` | Rising 相关查询；`value` 为 Google Trends 原始百分比增幅数值（例如 `250` 表示 `+250%`，`>= 5000` 如 `282150` 在 `formattedValue` 显示为 `"Breakout"`），**不是**搜索量 |
+| `regions` | 分区兴趣，高到低；默认返回 Top 10（`full: true` 返回完整列表；截断时 `meta.regionsTotal` 记录原始条数） |
 | `verdict.label` | `spiking` · `rising` · `steady` · `flat` · `no_data` · `blocked` |
 | `verdict.traffic` | **searches/day**，字段与 `trends_snapshot.traffic` 相同；与 snapshot 共用 `traffic = score ÷ anchorLevel × dailySearches`。无标定或锚点可靠性门失败时数值字段为 `null` |
 | `verdict.anchor` | 本窗口使用的锚点：`term` / `dailySearches`（基线，便于直接看到换算尺子）/ `ratio` / `band` / `note` |
 | `verdict.warnings` | 可选；锚点过稀/过弱时包含 `anchor too sparse/weak for calibration; traffic omitted` |
 | `diff` | 相对同 term+filter 的最近一份可用成功快照；始终返回（或 `null`） |
-| `diff` 字段 | 有效快照对由库函数 `diffSnapshots(prev, next)` 返回（MCP 不裁剪）：`term`、`filter{geo,time,category,property,hl?}`（快照内部 filter，web 搜索时 `property` 为 `""`，与顶层 `filter.property: "web"` 不同）、`from` / `to`（上一 / 本次快照 id）、`newPopular[]`（query 字符串）、`droppedPopular[]`、`newRising[{rank,query,value,breakout}]`、`risingUp[{query,from,to}]`、`regionMoves[{code,fromRank,toRank}]`、`interestDelta{latestFrom,latestTo,delta}`（基于 `settledLatest`） |
+| `diff` 字段 | 有效快照对由库函数 `diffSnapshots(prev, next)` 返回：`term`、`filter{geo,time,category,property,hl?}`（快照内部 filter，web 搜索时 `property` 为 `""`，与顶层 `filter.property: "web"` 不同）、`from` / `to`（上一 / 本次快照 id）、`newPopular[]`（query 字符串）、`droppedPopular[]`、`newRising[{rank,query,value,breakout}]`、`risingUp[{query,from,to}]`、`regionMoves[{code,fromRank,toRank}]`（`trends_ask` 默认按 `\|fromRank - toRank\|` 降序、同幅按 `toRank` 升序截断为 Top 10，`full: true` 返回全量，截断时 `meta.regionMovesTotal` 记录原总数）、`interestDelta{latestFrom,latestTo,delta}`（基于 `settledLatest`） |
 | `interest` 一致性 | `peak` = 所有非缺口点最大值；`latest` = 最后一个非缺口点；`settledLatest` = 去掉未定型尾点并排除缺口后的最后一点（`now *` 窗口去掉 1 点）；`summary` 里的 latest 即 `settledLatest` |
 | `meta.cached` | `true` = 复用了本地快照 |
+| `meta.regionsTotal` / `regionMovesTotal` | 可选；仅当默认 `full: false` 发生截断时出现，分别记录 `regions` 与 `diff.regionMoves` 截断前的原始条数 |
 | `meta.warnings` | 上游 `partial` 响应会保留其 warnings；另有低样本缺口（`interest.gapCount > 0`）排除说明 |
 
 **低样本缺口（gap）规则：** Google 在低样本曲线（尤其 `now` / 1 天窗口）偶尔会把中间的点返回为 `0`。当整条曲线**超过 50% 的点非零**，且某个 `0` 点位于**第一个非零点与最后一个非零点之间**时，该点标记为 `gap: true`；开头/结尾连续为 `0` 的区间保留为零，不标 gap。缺口点的原始 `value` 保持 `0`，但会从 `average`、`latest` / `settledLatest`、`peak` 以及裁决（verdict）计算中排除，并计入 `interest.gapCount`；`gapCount > 0` 时 `meta.warnings` 会提示。顶层 `filter.property` 在快照属性为空字符串时统一输出 `"web"`（MCP 与 CLI 相同）。
@@ -250,7 +252,8 @@ ratio       = round2(mean(non-gap term scores) / anchorLevel)
 | `time` | 上表枚举 | 否 | `now 7-d` | Explore 时间窗；与 `trends_ask` 相同 |
 | `anchor` | string（1–100，trim） | 否 | 自动 | 共享尺度锚点词。省略时按地区自动选择并允许二轮多档位重试，见[地区基准](baselines.md)；显式指定会锁定锚点并同时用于主窗口和额外 7d 窗口。内建 MEKA 标定覆盖 US、CA、GB、DE、FR、JP 和 Worldwide 的 Web/category 0 |
 | `fresh` | boolean | 否 | `false` | `false`：复用 &lt;360 分钟的同类快照；`true`：强制现拉 |
-| `svg` | boolean | 否 | `false` | `true`：内联 `chart.svg` / `chart7d.svg` 文本；默认 `svg: ""`，但 `path` 仍会写入 |
+| `svg` | boolean | 否 | `false` | `true`：内联 `chart.svg` / `chart7d.svg` 文本（需直接读取内联 SVG 时使用，替代读取 `chart.path` 文件）；默认 `svg: ""`，`path` 仍会写入 |
+| `points` | boolean | 否 | `false` | `true`：返回 `series.points`、`series.anchorPoints` 及 `calibration.series[*].points` / `range.points` 完整逐点数组；默认省略（保留 `series.pointCount` / `anchorPointCount` 与汇总指标）以缩减上下文体积 |
 | `tz` | IANA string | 否 | `GTFA_TZ`，再退回 `UTC` | 图表时间轴时区（如 `Asia/Shanghai`）；非法名称返回 `INVALID_INPUT` |
 | `timeoutMs` | integer（1000–60000） | 否 | 30000 | 主窗口及额外 7d 的每个 Explore 请求超时（毫秒） |
 
@@ -308,15 +311,8 @@ ratio       = round2(mean(non-gap term scores) / anchorLevel)
     "gapCount": 1
   },
   "series": {
-    "points": [
-      { "t": "2026-10-31T00:00:00.000Z", "score": 40, "traffic": 25200 },
-      { "t": "2026-10-31T01:00:00.000Z", "score": 0, "traffic": 0, "gap": true },
-      { "t": "2026-10-31T02:00:00.000Z", "score": 50, "traffic": 31500 }
-    ],
-    "anchorPoints": [
-      { "t": "2026-10-31T00:00:00.000Z", "score": 100 },
-      { "t": "2026-10-31T01:00:00.000Z", "score": 0 }
-    ]
+    "pointCount": 3,
+    "anchorPointCount": 2
   },
   "chart": {
     "svg": "",
@@ -371,16 +367,15 @@ ratio       = round2(mean(non-gap term scores) / anchorLevel)
 | `anchor` | 主窗口使用的锚点：`term` / `dailySearches` / `tolerance` / `level`（锚点窗口均值，已排除 gap；保留 2 位小数，稀疏时例如 `0.18` 而不是 `0`）/ `ratio`（term 均值 ÷ 锚点均值，2 位小数；锚点可靠性门失败时为 `null`）/ `source: "baseline"` / `note` |
 | `anchor7d` | 7d 窗口使用的锚点，形状与 `anchor` 相同；主窗口已经是 `now 7-d` 时复用主快照；普通 7d 错误导致没有快照，或因主窗口 `BLOCKED` / `RATE_LIMITED` 而跳过时，只返回基线信息（`level` / `ratio` 为 `null`）。调用方取消或整体 deadline 不进入该兜底 |
 | `traffic` | `unit: "searches/day"`；`average` / `latest` / `settledLatest` / `peak` 排除 gap；`low` / `high` 由 `average × (1±tolerance)` 取整；`gapCount` |
-| `series.points` | 原始 0–100 `score` 与逐点 `traffic`；gap 点带 `gap: true`（原始 `score` 仍为 0） |
-| `series.anchorPoints` | 锚点原始 `{t, score}`；同一次对比、同一标尺 |
-| `chart.svg` | 默认 `""`（不内联，控制 Agent 上下文）；`svg: true` / `--svg` 时返回 720×300 的内联 SVG（时间轴使用规范化后的 IANA 时区，默认 `UTC`；gap 点不连线，峰值 / latest 带时间标记，锚点虚线；标题 / aria / `<title>` 显示时区标签，如 `(UTC)`、`(Asia/Shanghai)`） |
+| `series` | 默认仅返回 `{ pointCount, anchorPointCount }`；传 `points: true` / `--points` 时额外返回 `series.points`（原始 0–100 `score` 与逐点 `traffic`，gap 点带 `gap: true` 且 `score` 为 0）和 `series.anchorPoints`（锚点 `{t, score}`） |
+| `chart.svg` | 默认 `""`（不内联，控制 Agent 上下文）；当需要直接获取内联 SVG 文本而非读取 `chart.path` 文件时，传 `svg: true` / `--svg` 返回 720×300 的内联 SVG（时间轴使用规范化后的 IANA 时区，默认 `UTC`；gap 点不连线，峰值 / latest 带时间标记，锚点虚线；标题 / aria / `<title>` 显示时区标签，如 `(UTC)`、`(Asia/Shanghai)`） |
 | `chart.path` | 写入 `.gtfa/charts/<snapshotId>-<tz-slug>-<sha1-8>.svg` 的路径（时区 slug 如 `utc-bdfd4d8d`、`asia-shanghai-b485a3cf`；短 SHA-1 后缀基于规范化 IANA 名称并避免不同时区碰撞）；`null` 表示文件写入被禁用/失败 |
 | `chart7d` | 正常返回时固定存在的 7d 曲线字段，形状与 `chart` 相同（`{ svg, path }`）；主窗口不是 `now 7-d` 时，在主尝试结束后只要不是 `BLOCKED` / `RATE_LIMITED` 就尝试拉取。普通 7d 错误没有快照或被跳过时为 `{ "svg": "", "path": null }` 并写入 warning；调用方取消/整体 deadline 不承诺返回该字段 |
 | `traffic7d` | 正常返回时固定存在的 7d 流量块，字段与 `traffic` 完全相同；主窗口已是 `now 7-d` 时直接复用主结果；其他窗口成功拉取时用 `anchor7d` 的基线（美国默认 MEKA `sudoku` 88,000 次/日，±50%；其他地区见[地区基准](baselines.md)）和同一 gap 排除规则标定；普通 7d 错误或跳过时数值字段为 `null`、`gapCount: 0`。调用方取消/整体 deadline 不进入该兜底 |
-| `calibration` | 多档位 MEKA 校准详情：`status`、`rounds`（每一轮使用的锚点列表；超量程自动二轮换锚时长度为 2）、`series` 及可选 `retryError`。若二轮重试成功，顶层 `anchor` / `traffic` 同步升级为更精确的档位结果 |
-| `tables.popular[].estDaily` | 兼容字段，**始终为 `null`**。Popular 的 `value` 不是主词绝对量，不能据此推导每日搜索量 |
-| `tables.rising[].estDaily` | 兼容字段，**始终为 `null`**。升幅 / Breakout 与主词兴趣不共享可用于绝对量换算的标尺 |
-| `tables.rising[]` | 保留 `formattedValue` / `breakout`；`value` 是升幅或 Breakout 标记，不是 searches/day |
+| `calibration` | 多档位 MEKA 校准详情：`status`、`reasonCode`、`catalogVersion`、`settledOnly`、`anchor`、`rounds`（每一轮使用的锚点列表；超量程自动二轮换锚时长度为 2）、`series` 及可选 `retryError`。默认省略 `calibration.series[*].points`（及 `range.points`），保留 `keyword`、`anchor`、`traffic`、`period`、`range`（`low`、`high`、`anchors`）、`reason` 等汇总；传 `points: true` 时保留完整数组。若二轮重试成功，顶层 `anchor` / `traffic` 同步升级为更精确的档位结果 |
+| `tables.popular[].estDaily` | 兼容字段，**始终为 `null`**。Popular 的 `value` 是组内相对 0–100 分值（不与主词共享标定锚点尺度），不能据此推导每日搜索量；如需子词日均搜索量估算，请调用 `trends_compare(..., calibrate: true)` |
+| `tables.rising[].estDaily` | 兼容字段，**始终为 `null`**。Rising 是组内相对增幅，与主词兴趣不共享可用于绝对量换算的标尺；如需子词日均搜索量估算，请调用 `trends_compare(..., calibrate: true)` |
+| `tables.rising[]` | `value` 是 Google Trends 原始百分比增幅数值（例如 `250` = `+250%`，`>= 5000` 如 `282150` 在 `formattedValue` 中显示为 `"Breakout"`，`breakout: true`），**不是** searches/day 搜索量 |
 | `verdict.label` | `spiking` · `rising` · `steady` · `flat` · `no_data` · `blocked` |
 | `verdict.prioritize` | `traffic.settledLatest >= 300`；无标定时为 `false` |
 | `meta` | `cached` / `ageMin` / `fetchedAt` / `snapshotId` / `exploreUrl` / 可选 `warnings`（上游 partial、7d 不可用、gap 排除等） |
@@ -435,7 +430,7 @@ ratio         = round2(mean(non-gap term scores) / anchorLevel)
 | `keywords` | string[1–5]，每项 1–100 | 是 | — | 要对比的不同关键词 |
 | `geo` | string | 否 | `US` | 国家 / 地区 |
 | `time` | Explore 枚举 | 否 | `now 7-d` | 时间窗 |
-| `calibrate` | boolean | 否 | `false` | `true` 时附带多档位 MEKA `batchVolume` 批量搜索量估算（CLI 为 `--calibrate`） |
+| `calibrate` | boolean | 否 | `false` | `true` 时附带多档位 MEKA `batchVolume` 批量搜索量估算（CLI 为 `--calibrate`）；也是估算 `trends_ask` / `trends_snapshot` 相关词（`tables.*.estDaily` 恒为 `null`）日均搜索量的标准方式 |
 | `timeoutMs` | integer（1000–60000） | 否 | 30000 | 本次 Explore 请求超时（毫秒） |
 
 > **去重：** trim + 大小写折叠后若有重复，直接 `INVALID_INPUT`，不发请求。

@@ -655,7 +655,16 @@ describe('trends_snapshot schema and CLI', () => {
       return timeline(pts.map(time => ({ time, term: 0, anchor: 100 })));
     });
 
-    const r = await runSnapshotCli(['niche-term', '--time', 'today 1-m', '--json', '--store', storeDir, '--chart-dir', chartDir], { query: query as never });
+    const compactStoreDir = temp(), compactChartDir = temp();
+    const compactCli = await runSnapshotCli(['niche-term', '--time', 'today 1-m', '--json', '--store', compactStoreDir, '--chart-dir', compactChartDir], { query: query as never });
+    expect(compactCli.code).toBe(0);
+    const compactOut = JSON.parse(compactCli.stdout);
+    expect(compactOut.status).toBe('ok');
+    expect(compactOut.series).toEqual({ pointCount: days.length, anchorPointCount: days.length });
+    expect(compactOut.calibration.series[0]).not.toHaveProperty('points');
+    expect(compactOut.calibration.series[0]).toMatchObject({ keyword: 'niche-term', anchor: { term: 'psi to bar' }, traffic: { average: 579 } });
+
+    const r = await runSnapshotCli(['niche-term', '--time', 'today 1-m', '--points', '--json', '--store', storeDir, '--chart-dir', chartDir], { query: query as never });
     expect(r.code).toBe(0);
     const out = JSON.parse(r.stdout);
     expect(out.status).toBe('ok');
@@ -669,6 +678,7 @@ describe('trends_snapshot schema and CLI', () => {
     expect(out.series.points[0]).toMatchObject({ score: 15 });
     expect(out.series.points.at(-1)).toMatchObject({ score: 45 });
     expect(out.series.anchorPoints[0]).toMatchObject({ score: 24 });
+    expect(JSON.stringify(compactOut).length).toBeLessThan(JSON.stringify(out).length);
   });
 
   it('CLI snapshot honors GTFA_SNAPSHOT_DIR and GTFA_CHART_DIR with explicit flags taking precedence', async () => {
@@ -867,7 +877,7 @@ describe('trends_snapshot schema and CLI', () => {
       return timeline(pts.map(time => ({ time, term: 0, anchor: 100 })));
     });
 
-    const r = await runSnapshotCli(['spike-term', '--time', 'today 1-m', '--json', '--store', storeDir], { query: query as never, chartDir: null });
+    const r = await runSnapshotCli(['spike-term', '--time', 'today 1-m', '--points', '--json', '--store', storeDir], { query: query as never, chartDir: null });
     expect(r.code).toBe(0);
     const out = JSON.parse(r.stdout);
     // Settled anchor mean is 40 (ignoring trailing unsettled 100s), settled factor = 1600 / 40 = 40.
@@ -1004,7 +1014,17 @@ describe('trends_snapshot schema and CLI', () => {
     primarySnap.interest.points = primarySnap.interest.points.map(p => ({ ...p, value: 0 }));
     const baseEnv = await trafficSnapshotEnvelope(primarySnap, { cached: false, ageMin: 0, chartDir });
     const { applySnapshotMultiTierCalibration } = await import('../src/snapshot-calibration.js');
+    const elevatedCompact = await applySnapshotMultiTierCalibration(primarySnap, baseEnv, {
+      runCompare: async () => ({
+        status: 'error',
+        input: {},
+        error: { code: 'RATE_LIMITED', message: 'round 2 limited', retryAfterSec: 120 },
+        meta: { fetchedAt: new Date().toISOString(), upstreamRequests: 1, durationMs: 1, warnings: [] },
+      }),
+    });
+    expect(elevatedCompact.series).toEqual({ pointCount: primarySnap.interest.points.length, anchorPointCount: primarySnap.anchor!.points.length });
     const elevated = await applySnapshotMultiTierCalibration(primarySnap, baseEnv, {
+      points: true,
       runCompare: async () => ({
         status: 'error',
         input: {},
@@ -1017,5 +1037,129 @@ describe('trends_snapshot schema and CLI', () => {
     expect(elevated.error).toMatchObject({ code: 'RATE_LIMITED', retryAfterSec: 120 });
     expect(elevated.calibration).toMatchObject({ retryError: 'RATE_LIMITED', retryAfterSec: 120 });
     expect(elevated.series.points.length).toBe(primarySnap.interest.points.length);
+  });
+
+  it('defaults trends_snapshot to compact series & calibration (omitting 3x points) while preserving math, charts, and range metadata', async () => {
+    const storeDir = temp(), chartDir = temp();
+    const hours = Array.from({ length: 168 }, (_, i) => new Date(Date.UTC(2026, 10, 1, i)).toISOString());
+    const transport: Transport = async req => {
+      if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=x; Path=/' }, body: '' };
+      const url = new URL(req.url);
+      if (url.pathname.endsWith('/explore')) {
+        const parsed = JSON.parse(url.searchParams.get('req') ?? '{}') as { comparisonItem?: Array<{ keyword: string }> };
+        const items = parsed.comparisonItem ?? [];
+        return {
+          status: 200,
+          headers: {},
+          body: `)]}'\n${JSON.stringify({
+            widgets: [
+              {
+                id: 'TIMESERIES',
+                token: 'tok-ts',
+                request: {
+                  time: '2026-11-01 2026-11-08',
+                  resolution: 'HOUR',
+                  locale: 'en-US',
+                  requestOptions: { property: '', backend: 'IZG', category: 0 },
+                  comparisonItem: items.map(item => ({ geo: { country: 'US' }, complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] } })),
+                },
+              },
+              ...items.map((item, index) => ({
+                id: items.length === 1 ? 'RELATED_QUERIES' : `RELATED_QUERIES_${index}`,
+                token: `tok-rq-${index}`,
+                request: {
+                  restriction: {
+                    geo: { country: 'US' },
+                    time: '2026-11-01 2026-11-08',
+                    complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] },
+                  },
+                  metric: ['TOP', 'RISING'],
+                  requestOptions: { property: '', backend: 'IZG', category: 0 },
+                },
+              })),
+            ],
+          })}`,
+        };
+      }
+      if (url.pathname.endsWith('/multiline')) {
+        const points = hours.map((iso, index) => ({
+          time: String(Math.floor(Date.parse(iso) / 1000)),
+          formattedTime: iso.slice(0, 16),
+          formattedAxisTime: iso.slice(11, 16),
+          value: [40, 80],
+          hasData: [true, true],
+          formattedValue: ['40', '80'],
+          isPartial: index === hours.length - 1,
+        }));
+        return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { timelineData: points } })}` };
+      }
+      if (url.pathname.endsWith('/relatedsearches')) {
+        return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { rankedList: [{ rankedKeyword: [] }, { rankedKeyword: [] }] } })}` };
+      }
+      throw new Error(`Unexpected request: ${req.url}`);
+    };
+
+    const snapshotTool = createTools({ transport, minIntervalMs: 0, snapshotDir: storeDir, chartDir }).find(t => t.name === 'trends_snapshot')!;
+    const compact = await snapshotTool.execute({ term: 'compact-test', geo: 'US', time: 'now 7-d' }) as Record<string, any>;
+    const full = await snapshotTool.execute({ term: 'compact-test', geo: 'US', time: 'now 7-d', points: true }) as Record<string, any>;
+
+    expect(compact.traffic).toEqual(full.traffic);
+    expect(compact.anchor).toEqual(full.anchor);
+    expect(compact.verdict).toEqual(full.verdict);
+    expect(compact.chart.path).toBeTruthy();
+    expect(readFileSync(compact.chart.path, 'utf8')).toBe(readFileSync(full.chart.path, 'utf8'));
+    expect(compact.series).toEqual({ pointCount: 168, anchorPointCount: 168 });
+    expect(compact.series).not.toHaveProperty('points');
+    expect(compact.series).not.toHaveProperty('anchorPoints');
+    expect(compact.calibration).toMatchObject({
+      status: 'ok',
+      reasonCode: 'ok',
+      catalogVersion: full.calibration.catalogVersion,
+      rounds: [['sudoku']],
+    });
+    expect(compact.calibration.series[0]).toMatchObject({
+      keyword: 'compact-test',
+      anchor: { term: 'sudoku' },
+      traffic: full.traffic,
+      period: full.calibration.series[0].period,
+    });
+    expect(compact.calibration.series[0]).not.toHaveProperty('points');
+
+    expect(full.series.points).toHaveLength(168);
+    expect(full.series.anchorPoints).toHaveLength(168);
+    expect(full.calibration.series[0].points).toHaveLength(168);
+
+    const compactBytes = JSON.stringify(compact).length;
+    const fullBytes = JSON.stringify(full).length;
+    expect(compactBytes).toBeLessThan(fullBytes * 0.25);
+
+    // Also verify calibration.series[*].range.points is omitted when points=false and preserved when points=true.
+    const { projectSnapshotPoints } = await import('../src/snapshot-calibration.js');
+    const withRange = {
+      series: { points: [{ t: '1', score: 10 }], anchorPoints: [{ t: '1', score: 20 }] },
+      calibration: {
+        status: 'ok',
+        reasonCode: 'disagreement',
+        catalogVersion: 'v1',
+        rounds: [['sudoku'], ['a', 'b']],
+        series: [{
+          keyword: 'k',
+          reason: 'disagreement',
+          traffic: { unit: 'searches/day', average: null },
+          points: [],
+          range: { low: 100, high: 500, anchors: ['a', 'b'], points: [{ t: '1', low: 100, high: 500 }] },
+          period: { from: '1', to: '1' },
+        }],
+      },
+    };
+    const projectedCompact = projectSnapshotPoints(withRange, false);
+    expect(projectedCompact.series).toEqual({ pointCount: 1, anchorPointCount: 1 });
+    expect(projectedCompact.calibration.series[0]).not.toHaveProperty('points');
+    expect(projectedCompact.calibration.series[0]!.range).toEqual({ low: 100, high: 500, anchors: ['a', 'b'] });
+    const projectedFull = projectSnapshotPoints(withRange, true);
+    expect(projectedFull.calibration.series[0]!.range.points).toEqual([{ t: '1', low: 100, high: 500 }]);
+
+    const help = await runSnapshotCli(['--help']);
+    expect(JSON.parse(help.stdout).help).toContain('--points');
   });
 });

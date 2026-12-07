@@ -370,4 +370,124 @@ describe('dsh query history and dashboard', () => {
     expect(second.actorRuns.find((r: { runId: string }) => r.runId === 'run-01').costUsd).toBe(0.0005);
     expect(second.actorRuns.find((r: { runId: string }) => r.runId === 'run-02').costUsd).toBe(0.0005);
   });
+
+  it('keeps Dashboard UI queries populated with full points while Agent tool calls default to compact envelopes', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'gtfa-dashboard-compact-')); directories.push(directory);
+    const start = Date.UTC(2026, 10, 12, 0, 0, 0);
+    const transport = vi.fn(async (req: { url: string; method?: string }) => {
+      if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=x; Path=/' }, body: '' };
+      const url = new URL(req.url);
+      if (url.pathname.endsWith('/explore')) {
+        const parsed = JSON.parse(url.searchParams.get('req') ?? '{}') as { comparisonItem?: Array<{ keyword: string }> };
+        const items = parsed.comparisonItem ?? [];
+        return {
+          status: 200,
+          headers: {},
+          body: `)]}'\n${JSON.stringify({
+            widgets: [
+              {
+                id: 'TIMESERIES',
+                token: 'tok-ts',
+                request: {
+                  time: '2026-11-12 2026-11-19',
+                  resolution: 'HOUR',
+                  locale: 'en-US',
+                  requestOptions: { property: '', backend: 'IZG', category: 0 },
+                  comparisonItem: items.map(item => ({ geo: { country: 'US' }, complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] } })),
+                },
+              },
+              {
+                id: 'GEO_MAP',
+                token: 'tok-geo',
+                request: {
+                  geo: { country: 'US' },
+                  comparisonItem: items.map(item => ({ complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] } })),
+                  resolution: 'REGION',
+                  locale: 'en-US',
+                  requestOptions: { property: '', backend: 'IZG', category: 0 },
+                  dataMode: 'PERCENTAGES',
+                },
+              },
+              ...items.map((item, index) => ({
+                id: items.length === 1 ? 'RELATED_QUERIES' : `RELATED_QUERIES_${index}`,
+                token: `tok-rq-${index}`,
+                request: {
+                  restriction: {
+                    geo: { country: 'US' },
+                    time: '2026-11-12 2026-11-19',
+                    complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] },
+                  },
+                  metric: ['TOP', 'RISING'],
+                  requestOptions: { property: '', backend: 'IZG', category: 0 },
+                },
+              })),
+            ],
+          })}`,
+        };
+      }
+      if (url.pathname.endsWith('/multiline')) {
+        const count = (JSON.parse(url.searchParams.get('req') ?? '{}').comparisonItem as unknown[] | undefined)?.length ?? 1;
+        const timelineData = Array.from({ length: 12 }, (_, index) => ({
+          time: String(Math.floor((start + index * 3600_000) / 1000)),
+          formattedTime: `Nov 12 ${index}:00`,
+          formattedAxisTime: `${index}:00`,
+          value: Array.from({ length: count }, (_, slot) => slot === 0 ? 45 : 70),
+          hasData: Array.from({ length: count }, () => true),
+          formattedValue: Array.from({ length: count }, (_, slot) => slot === 0 ? '45' : '70'),
+          isPartial: index === 11,
+        }));
+        return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { timelineData } })}` };
+      }
+      if (url.pathname.endsWith('/comparedgeo')) {
+        return {
+          status: 200,
+          headers: {},
+          body: `)]}',\n${JSON.stringify({
+            default: {
+              geoMapData: Array.from({ length: 14 }, (_, i) => ({ geoCode: `US-${i + 1}`, geoName: `State ${i + 1}`, value: [100 - i], formattedValue: [String(100 - i)], hasData: [true] })),
+            },
+          })}`,
+        };
+      }
+      if (url.pathname.endsWith('/relatedsearches')) {
+        return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { rankedList: [{ rankedKeyword: [] }, { rankedKeyword: [] }] } })}` };
+      }
+      throw new Error(`unexpected ${url.pathname}`);
+    });
+    const tools = new Map<string, { execute(args: unknown, options: { signal?: AbortSignal }): Promise<Record<string, unknown>> }>();
+    const routes = new Map<string, Route>();
+    await register(
+      {
+        tools: { register(tool: GtfaTool) { tools.set(tool.name, tool as never); } },
+        get: (name: string) => name === 'connection' ? { fetch: { register(route: Route & { path: string }) { routes.set(route.path, route); return async () => {}; } } } : undefined,
+      },
+      { snapshotDir: directory, chartDir: null },
+      { transport: transport as never, minIntervalMs: 0 },
+    );
+    const call = (body: unknown) => routes.get('/api/gtfa.dashboard')!.fetch(new Request('http://localhost/api/gtfa.dashboard', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }));
+
+    const agentSnap = await tools.get('trends_snapshot')!.execute({ term: 'ChatGPT', time: 'now 7-d' }, {});
+    expect(agentSnap.ok).toBe(true);
+    expect(agentSnap.series).toEqual({ pointCount: 12, anchorPointCount: 12 });
+    expect((agentSnap.series as Record<string, unknown>).points).toBeUndefined();
+
+    const agentAsk = await tools.get('trends_ask')!.execute({ term: 'ChatGPT', time: 'now 7-d' }, {});
+    expect(agentAsk.ok).toBe(true);
+    expect((agentAsk.interest as Record<string, unknown>).points).toBeUndefined();
+    expect(agentAsk.regions as unknown[]).toHaveLength(10);
+    expect(agentAsk.meta).toMatchObject({ regionsTotal: 14 });
+
+    const dashSnap = (await (await call({ action: 'query', name: 'trends_snapshot', input: { term: 'ChatGPT', time: 'now 7-d' } })).json()).result;
+    expect(dashSnap.ok).toBe(true);
+    expect(dashSnap.series.points).toHaveLength(12);
+    expect(dashSnap.series.anchorPoints).toHaveLength(12);
+
+    const dashAsk = (await (await call({ action: 'query', name: 'trends_ask', input: { term: 'ChatGPT', time: 'now 7-d' } })).json()).result;
+    expect(dashAsk.ok).toBe(true);
+    expect(dashAsk.interest.points).toHaveLength(12);
+    expect(dashAsk.regions).toHaveLength(14);
+  });
 });

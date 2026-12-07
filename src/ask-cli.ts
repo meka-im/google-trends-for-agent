@@ -25,6 +25,7 @@ export const askHelp = `Usage: gtfa ask <term> [options]
   --trending          With --validate: also check Trending Now
   --diff              Fetch fresh and save, then diff vs the previous snapshot; implies JSON, overrides --refresh
   --points            Include the full interest series (omitted by default to keep agent context small)
+  --full              Include full regions and diff.regionMoves (default: top 10)
   --fresh             Force live data; --refresh always|never|if-stale
   --max-age MIN       Reuse saved snapshots younger than MIN minutes (default 360)
   --timeout MS        Per-request timeout (integer 1000-60000; Explore default ${DEFAULT_EXPLORE_TIMEOUT_MS})
@@ -147,7 +148,7 @@ export async function runAskCli(args: string[], options: { query?: typeof queryT
       from: { type: 'string' }, geo: { type: 'string' }, time: { type: 'string' }, category: { type: 'string' }, property: { type: 'string' },
       anchor: { type: 'string' }, 'no-anchor': { type: 'boolean' }, trending: { type: 'boolean' }, 'max-age': { type: 'string' },
       store: { type: 'string' }, egress: { type: 'string' }, actor: { type: 'string' }, json: { type: 'boolean' }, refresh: { type: 'string' }, fresh: { type: 'boolean' },
-      validate: { type: 'boolean' }, diff: { type: 'boolean' }, points: { type: 'boolean' }, timeout: { type: 'string' }, pretty: { type: 'boolean' }, help: { type: 'boolean' },
+      validate: { type: 'boolean' }, diff: { type: 'boolean' }, points: { type: 'boolean' }, full: { type: 'boolean' }, timeout: { type: 'string' }, pretty: { type: 'boolean' }, help: { type: 'boolean' },
     } });
     pretty = v.pretty ?? false;
     if (v.help) return { code: 0, stdout: process.stdout.isTTY && !v.json ? askHelp : outputJson({ help: askHelp }), stderr: '' };
@@ -212,6 +213,7 @@ export async function runAskCli(args: string[], options: { query?: typeof queryT
       }).find(item => item.name === 'trends_ask')!;
       const fresh = Boolean(v.fresh || v.diff || v.refresh === 'always');
       const points = Boolean(v.points);
+      const full = Boolean(v.full);
       if (v.validate) {
         type AskOut = { ok?: boolean; status?: string; error?: { code?: string; message?: string; retryAfterSec?: number }; [key: string]: unknown };
         const out: AskOut[] = [];
@@ -237,6 +239,7 @@ export async function runAskCli(args: string[], options: { query?: typeof queryT
             fresh,
             validate: true,
             points,
+            full,
             ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           }) as AskOut;
           if (envelopeExitCode(envelope) === 3) {
@@ -268,6 +271,7 @@ export async function runAskCli(args: string[], options: { query?: typeof queryT
         fresh,
         validate: false,
         points,
+        full,
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       }) as { ok?: boolean; status?: string; error?: { code?: string; message?: string } };
       return {
@@ -295,7 +299,7 @@ export async function runAskCli(args: string[], options: { query?: typeof queryT
         if (!saved) return r;
         const snap = { ...saved, term: r.term };
         const diff = snapshotDiff(snap, histories[i]);
-        return { ...blockedVerdict(askEnvelope(snap, { cached: r.source === 'cache', ageMin: Math.max(0, (Date.now() - Date.parse(r.fetchedAt)) / 60000), verdict: verdictEnvelope(r), ...diff, includePoints: v.points, ...(r.anchor.warning ? { warnings: [r.anchor.warning] } : {}) })), input: r.input };
+        return { ...blockedVerdict(askEnvelope(snap, { cached: r.source === 'cache', ageMin: Math.max(0, (Date.now() - Date.parse(r.fetchedAt)) / 60000), verdict: verdictEnvelope(r), ...diff, includePoints: v.points, full: v.full, ...(r.anchor.warning ? { warnings: [r.anchor.warning] } : {}) })), input: r.input };
       }));
       const code = rows.some(r => r.verdict === 'blocked') ? 3 : batchExitCode(out as Array<{ ok?: boolean; status?: string; error?: { code?: string } }>);
       if (!v.json && !v.diff) return { code, stdout: ['term | verdict | conf | est/day | band | latest/peak | top popular | top rising | top region', ...rows.map(r => [r.term, r.verdict, r.confidence, r.anchor.traffic.average === null ? '无法估' : String(r.anchor.traffic.average), r.anchor.band ?? '-', String(r.interest.settledLatest) + (r.freshSpike ? ' ⚡' + r.freshSpike.ratio.toFixed(0) + '× recheck ~' + r.freshSpike.recheckAfterMin + 'm' : '') + '/' + r.interest.peak, r.popular[0]?.query ?? '-', r.rising[0]?.query ?? '-', r.regions[0]?.name ?? '-'].join(' | '))].join('\n'), stderr };
@@ -303,7 +307,7 @@ export async function runAskCli(args: string[], options: { query?: typeof queryT
     }
     const a = await askTerm(rawTerm, { filter, store, maxAgeMin, query, refresh });
     const diff = await withDiff(a.snapshot);
-    const envelope = blockedVerdict(askEnvelope(a.snapshot, { cached: a.source === 'cache', ageMin: a.ageMin, ...diff, includePoints: v.points }));
+    const envelope = blockedVerdict(askEnvelope(a.snapshot, { cached: a.source === 'cache', ageMin: a.ageMin, ...diff, includePoints: v.points, full: v.full }));
     if (a.snapshot.status === 'blocked') stderr = 'Warning: BLOCKED/RATE_LIMITED';
     return { code: envelopeExitCode(envelope), stdout: outputJson(envelope), stderr };
   } catch (e) {

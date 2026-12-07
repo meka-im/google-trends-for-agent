@@ -440,9 +440,17 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
   const run = async (tool: GtfaTool, args: unknown, signal: AbortSignal | undefined, source: QueryRecord['source'], progress?: (phase: QueryPhase) => void) => {
     throwIfAborted(signal);
     const current = settings(), startedAt = Date.now();
+    const rawObj = args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {};
     const parsed = tool.inputSchema.safeParse(args ?? {});
     if (!parsed.success) return zodRejectionEnvelope(parsed.error);
-    const input = parsed.data as Record<string, unknown>;
+    const parsedInput = parsed.data as Record<string, unknown>;
+    const input = source === 'manual' && (tool.name === 'trends_snapshot' || tool.name === 'trends_ask')
+      ? {
+          ...parsedInput,
+          ...(rawObj.points === undefined ? { points: true } : {}),
+          ...(tool.name === 'trends_ask' && rawObj.full === undefined ? { full: true } : {}),
+        }
+      : parsedInput;
     if (tool.name === 'trends_compare' && findDuplicateKeyword(input.keywords as string[])) return invalidInputEnvelope('Compare keywords must be distinct.');
     const single = source === 'manual' && tool.name === 'trends_snapshot';
     const actorIds: string[] = [];

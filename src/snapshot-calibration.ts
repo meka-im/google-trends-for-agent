@@ -29,8 +29,67 @@ export interface SnapshotMultiTierCalibrationOptions {
   anchor?: string;
   baselines?: Baselines;
   svg?: boolean;
+  points?: boolean;
   timeZone?: string;
   runCompare: (keywords: string[]) => Promise<TrendsResponse | undefined>;
+}
+
+/** Project a trends_snapshot envelope for compact (points=false) or full (points=true) callers. */
+export function projectSnapshotPoints<T extends Record<string, unknown>>(envelope: T, includePoints: boolean): T {
+  const seriesObj = row(envelope.series);
+  const hasSeries = envelope.series !== undefined && envelope.series !== null && typeof envelope.series === 'object' && !Array.isArray(envelope.series);
+  const nextSeries = hasSeries
+    ? (() => {
+        const pointCount = Array.isArray(seriesObj.points)
+          ? seriesObj.points.length
+          : typeof seriesObj.pointCount === 'number'
+            ? seriesObj.pointCount
+            : 0;
+        const anchorPointCount = Array.isArray(seriesObj.anchorPoints)
+          ? seriesObj.anchorPoints.length
+          : typeof seriesObj.anchorPointCount === 'number'
+            ? seriesObj.anchorPointCount
+            : 0;
+        if (includePoints) {
+          return {
+            ...seriesObj,
+            pointCount,
+            anchorPointCount,
+          };
+        }
+        const { points: _points, anchorPoints: _anchorPoints, ...restSeries } = seriesObj;
+        return {
+          ...restSeries,
+          pointCount,
+          anchorPointCount,
+        };
+      })()
+    : envelope.series;
+
+  const calObj = row(envelope.calibration);
+  const hasCal = envelope.calibration !== undefined && envelope.calibration !== null && typeof envelope.calibration === 'object' && !Array.isArray(envelope.calibration);
+  const nextCalibration = hasCal && Array.isArray(calObj.series)
+    ? includePoints
+      ? envelope.calibration
+      : {
+          ...calObj,
+          series: calObj.series.map(item => {
+            const entry = row(item);
+            const { points: _points, range, ...restEntry } = entry;
+            if (range && typeof range === 'object' && !Array.isArray(range)) {
+              const { points: _rangePoints, ...restRange } = range as Record<string, unknown>;
+              return { ...restEntry, range: restRange };
+            }
+            return { ...restEntry, ...(range !== undefined ? { range } : {}) };
+          }),
+        }
+    : envelope.calibration;
+
+  return {
+    ...envelope,
+    ...(hasSeries ? { series: nextSeries } : {}),
+    ...(hasCal ? { calibration: nextCalibration } : {}),
+  };
 }
 
 const CHART_WRITE_WARNING = 'chart file could not be written; chart.svg is empty unless svg=true';
@@ -76,7 +135,8 @@ export async function applySnapshotMultiTierCalibration(
   env: TrafficSnapshotEnvelope,
   opts: SnapshotMultiTierCalibrationOptions,
 ) {
-  if (!env.ok || env.status === 'blocked') return env;
+  const includePoints = opts.points === true;
+  if (!env.ok || env.status === 'blocked') return projectSnapshotPoints(env, includePoints);
 
   const term = snap.term;
   const filter = snap.filter;
@@ -166,7 +226,7 @@ export async function applySnapshotMultiTierCalibration(
             error: followStopError,
           }
         : undefined;
-    return {
+    return projectSnapshotPoints({
       ...env,
       ...elevatedError,
       calibration: {
@@ -176,7 +236,7 @@ export async function applySnapshotMultiTierCalibration(
         ...(retryError ? { retryError } : {}),
         ...(followStopError?.retryAfterSec !== undefined ? { retryAfterSec: followStopError.retryAfterSec } : {}),
       },
-    };
+    }, includePoints);
   }
 
   const upgradedTraffic = estimate.traffic;
@@ -293,7 +353,7 @@ export async function applySnapshotMultiTierCalibration(
   const { warnings: _ignoredWarnings, ...metaRest } = env.meta;
   const upgradedMeta = filteredWarnings.length ? { ...metaRest, warnings: filteredWarnings } : metaRest;
 
-  return {
+  return projectSnapshotPoints({
     ...env,
     status: upgradedStatus,
     summary: upgradedSummary,
@@ -311,5 +371,5 @@ export async function applySnapshotMultiTierCalibration(
       rounds,
       ...(retryError ? { retryError } : {}),
     },
-  };
+  }, includePoints);
 }

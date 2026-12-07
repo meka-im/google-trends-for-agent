@@ -196,12 +196,14 @@ export function relativeDshResult(result: Record<string, unknown>, snapshot: boo
   const reference = { ...anchor, tolerance: null, level: null, source: 'baseline' };
   const chart = { path: null, svg: '' };
   const series = row(result.series), meta = row(result.meta);
-  const points = rows(series.points).map(point => ({ ...point, traffic: null }));
+  const nextSeries = Array.isArray(series.points)
+    ? { ...series, points: rows(series.points).map(point => ({ ...point, traffic: null })), anchorPoints: [] }
+    : series;
   return {
     ...result,
     ...(result.ok ? { summary: `${String(result.term)} (${geo || 'Worldwide'}) · ${note}` } : {}),
     anchor: reference, anchor7d: reference, traffic: nullTraffic(), traffic7d: nullTraffic(),
-    chart, chart7d: chart, series: { ...series, points, anchorPoints: [] },
+    chart, chart7d: chart, series: nextSeries,
     verdict: { ...verdict, prioritize: false },
     meta: { ...meta, warnings: [...(Array.isArray(meta.warnings) ? meta.warnings : []), note] },
   };

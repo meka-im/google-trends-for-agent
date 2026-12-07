@@ -301,7 +301,7 @@ describe('single-keyword automatic calibration', () => {
 
     const pinned = vi.fn().mockResolvedValue(snapshot(constant(0), constant(75), 'sudoku'));
     await singleVolume({ ...input, anchor: 'sudoku' }, { geo: 'US' }, null, pinned, vi.fn());
-    expect(pinned).toHaveBeenCalledExactlyOnceWith('trends_snapshot', { ...input, anchor: 'sudoku' });
+    expect(pinned).toHaveBeenCalledExactlyOnceWith('trends_snapshot', { ...input, anchor: 'sudoku', points: true });
   });
 
   it.each([[0, 60, ['psi to bar', 'kph to mph']], [60, 0, ['gmail', 'amazon']]] as const)(

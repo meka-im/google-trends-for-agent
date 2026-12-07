@@ -8,7 +8,8 @@ import { ACTOR_REQUEST_PROTOCOL, ACTOR_RESPONSE_KEY, storedSnapshotSchema, type 
 import { baselinesForActor, defaultAnchorFor } from './traffic.js';
 import { BASELINE_CATALOG_REVISION } from './baseline-catalog.js';
 import { currentMekaBaselineVersion } from './dsh-baselines.js';
-import type { GtfaTool, ToolLiveSettings } from './tools.js';
+import { projectAskEnvelope, type GtfaTool, type ToolLiveSettings } from './tools.js';
+import { projectSnapshotPoints } from './snapshot-calibration.js';
 import { parseActorRuntime } from './actor-runtime.js';
 import { VERSION } from './version.js';
 import { describeActorRuntimeDrift } from './version-check.js';
@@ -224,13 +225,13 @@ export function rewriteActorErrorMessage(result: Record<string, unknown>): Recor
   return { ...result, error: { ...err, message: nextMessage } };
 }
 
-const ACTOR_CACHE_SCHEMA_VERSION = 2;
+const ACTOR_CACHE_SCHEMA_VERSION = 3;
 
 function canonicalizeCacheInput(name: GtfaTool['name'], input: Record<string, unknown>, geo: string, calibrates: boolean, cloudSettings: Record<string, unknown>) {
-  const { fresh: _fresh, timeoutMs: _timeoutMs, svg: _svg, ...rest } = input;
+  const { fresh: _fresh, timeoutMs: _timeoutMs, svg: _svg, points: _points, full: _full, ...rest } = input;
   const normalized: Record<string, unknown> = {
     time: 'now 7-d',
-    ...(name === 'trends_ask' ? { validate: false, points: false } : {}),
+    ...(name === 'trends_ask' ? { validate: false } : {}),
     ...(name === 'trends_compare' ? { calibrate: false } : {}),
     ...rest,
     geo: geo.trim().toUpperCase(),
@@ -250,7 +251,11 @@ function canonicalizeCacheInput(name: GtfaTool['name'], input: Record<string, un
 
 function hasPrimaryTimeline(name: GtfaTool['name'], envelope: Record<string, unknown>): boolean {
   if (name === 'trends_ask') return row(envelope.interest).average !== null && row(envelope.interest).average !== undefined;
-  if (name === 'trends_snapshot') return Array.isArray(row(envelope.series).points) && (row(envelope.series).points as unknown[]).length > 0;
+  if (name === 'trends_snapshot') {
+    const series = row(envelope.series);
+    return (Array.isArray(series.points) && series.points.length > 0) ||
+      (typeof series.pointCount === 'number' && series.pointCount > 0);
+  }
   if (name === 'trends_compare') {
     return Array.isArray(envelope.series) && envelope.series.some(s => Array.isArray(row(s).points) && (row(s).points as unknown[]).length > 0);
   }
@@ -306,13 +311,26 @@ export async function callActorTool(client: OnDemandActorClient, options: {
     if (status === 'ok' || status === 'no_data') return true;
     return status === 'partial' && hasPrimaryTimeline(name, envelope);
   };
+  const hasRequestedDetail = (envelope: Record<string, unknown>) => {
+    if (name === 'trends_snapshot' && input.points === true) {
+      return Array.isArray(row(envelope.series).points);
+    }
+    if (name === 'trends_ask') {
+      if (input.points === true && !Array.isArray(row(envelope.interest).points)) return false;
+      if (input.full === true) {
+        const meta = row(envelope.meta);
+        if (typeof meta.regionsTotal === 'number' || typeof meta.regionMovesTotal === 'number') return false;
+      }
+    }
+    return true;
+  };
   let result: Record<string, unknown> | undefined;
   if (cacheable && settings.cache !== false && !input.fresh) {
     try {
       const cached = row(JSON.parse(await readFile(cachePath, 'utf8')));
       const envelope = row(cached.result), meta = row(envelope.meta);
       const age = Date.now() - Date.parse(String(meta.fetchedAt));
-      if (age >= 0 && age < 360 * 60_000 && reusableEnvelope(envelope)) {
+      if (age >= 0 && age < 360 * 60_000 && reusableEnvelope(envelope) && hasRequestedDetail(envelope)) {
         options.progress?.('cache');
         result = remapCachedLabels(name, { ...envelope, meta: { ...meta, cached: true, ageMin: Math.round(age / 6000) / 10 } }, input);
       }
@@ -329,8 +347,13 @@ export async function callActorTool(client: OnDemandActorClient, options: {
         }
       }
     }
+    const actorInput = name === 'trends_snapshot'
+      ? { ...input, svg: true, points: true }
+      : name === 'trends_ask'
+        ? { ...input, points: true, full: true }
+        : input;
     const output = await client.call(options.token, options.actorId, {
-      protocol: ACTOR_REQUEST_PROTOCOL, name, input: name === 'trends_snapshot' ? { ...input, svg: true } : input,
+      protocol: ACTOR_REQUEST_PROTOCOL, name, input: actorInput,
       settings: cloudSettings, history: history.slice(0, 12),
     }, options.signal, options.progress, options.started, options.onRunFinished);
     throwIfAborted(options.signal);
@@ -358,6 +381,9 @@ export async function callActorTool(client: OnDemandActorClient, options: {
       }
       result[field] = { ...chart, path, svg: input.svg ? chart.svg ?? '' : '' };
     }
+    result = projectSnapshotPoints(result, input.points === true);
+  } else if (name === 'trends_ask') {
+    result = projectAskEnvelope(structuredClone(result), { points: input.points === true, full: input.full === true });
   }
   throwIfAborted(options.signal);
   return result;
