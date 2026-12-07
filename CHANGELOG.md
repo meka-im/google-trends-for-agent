@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.65 — 2026-12-07
+
+### Compact default Agent envelopes & clearer tool schemas
+- **Compact `trends_snapshot` default & 3x deduplication (PR #66)**: Add `points` flag (`default: false`, CLI `--points`) and `projectSnapshotPoints()` (`src/snapshot-calibration.ts`, `src/tools.ts`, `src/snapshot-cli.ts`). Default Agent responses omit redundant `series.points`, `series.anchorPoints`, and `calibration.series[*].points` / `range.points` (keeping `series: { pointCount, anchorPointCount }` and full calibration/chart outputs), cutting default payload size by >75% while preserving full points for Dashboard UI (`src/dashboard-single.ts`, `src/dashboard-routes.ts`, `src/dsh.ts`) and Apify Dataset v1 (`src/actor-run.ts`).
+- **Compact `trends_ask` default regions & diff moves (PR #66)**: Add `full` flag (`default: false`, CLI `--full`, `src/tools.ts`, `src/ask-cli.ts`) capping `regions` and `diff.regionMoves` (sorted by largest rank delta) to top 10 with `meta.regionsTotal` / `meta.regionMovesTotal` when truncated, while keeping full lists for Dashboard UI and opt-in callers.
+- **On-demand Actor cache projection (PR #66)**: Bump `ACTOR_CACHE_SCHEMA_VERSION = 3` in `src/actor-on-demand.ts`, fetch full payloads from Apify Actor (`points: true`, `full: true`, `svg: true`), strip `points`/`full` from cache keys, and project compact envelopes locally without redundant Actor runs.
+- **Schema & documentation clarity (PR #66)**: Clearly document `rising[].value` (raw percent-growth number; `>= 5000` displays as `"Breakout"`, not search volume), `tables.*.estDaily: null` (pointing to `trends_compare(..., calibrate: true)`), `points`/`full` defaults, and `svg: true` vs `chart.path` across `src/tools.ts`, `src/mcp.ts`, `docs/mcp-api.md`, `docs/reference.md`, `README*.md`, `dsh/skill.md`, and `.actor/README.md`.
+
 ## 0.2.64 — 2026-12-07
 
 ### Transport, doctor, calibration, MCP, Actor, CLI, and dsh hardening
