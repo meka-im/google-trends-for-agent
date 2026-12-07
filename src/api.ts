@@ -8,7 +8,13 @@ export interface TrendsResponse {
   input: unknown;
   data?: Record<string, unknown>;
   error?: { code: TrendsErrorCode; message: string; retryAfterSec?: number };
-  meta: { upstreamRequests: number; durationMs: number; warnings: string[]; fetchedAt: string };
+  meta: {
+    upstreamRequests: number;
+    durationMs: number;
+    warnings: string[];
+    fetchedAt: string;
+    stopError?: { code: 'BLOCKED' | 'RATE_LIMITED'; message: string; retryAfterSec?: number };
+  };
 }
 export interface QueryOptions extends ClientOptions { client?: TrendsClient }
 export type TrendsInput = Partial<GTrendsInput> & { queries: string[] };
@@ -27,8 +33,8 @@ export async function queryTrends(input: unknown, options: QueryOptions = {}): P
   }
 }
 export function compareTrends(keywords: string[], opts: Omit<TrendsInput, 'queries'> & QueryOptions = {}): Promise<TrendsResponse> {
-  const { transport, minIntervalMs, now, sleep, client, limiter, signal, timeoutSurface, defaultMaxRetries, rotatedMaxRetries, origins, ...input } = opts;
-  return queryTrends({ ...input, queries: keywords }, { transport, minIntervalMs, now, sleep, client, limiter, signal, timeoutSurface, defaultMaxRetries, rotatedMaxRetries, origins });
+  const { transport, minIntervalMs, now, sleep, client, limiter, signal, timeoutSurface, defaultMaxRetries, rotatedMaxRetries, origins, strictBootstrapRateLimit, ...input } = opts;
+  return queryTrends({ ...input, queries: keywords }, { transport, minIntervalMs, now, sleep, client, limiter, signal, timeoutSurface, defaultMaxRetries, rotatedMaxRetries, origins, strictBootstrapRateLimit });
 }
 export interface BatchOptions extends QueryOptions { stopOnBlocked?: boolean }
 export async function batchTrends(items: readonly unknown[], opts: BatchOptions = {}): Promise<{ status: TrendsResponse['status']; results: (TrendsResponse & { index: number })[] }> {
@@ -47,7 +53,8 @@ export async function batchTrends(items: readonly unknown[], opts: BatchOptions 
       result = await queryTrends(input, { client, signal: opts.signal });
     }
     results.push({ ...result, index });
-    if (opts.stopOnBlocked !== false && ['BLOCKED', 'RATE_LIMITED'].includes(result.error?.code ?? '')) stopError = result.error;
+    const stop = ['BLOCKED', 'RATE_LIMITED'].includes(result.error?.code ?? '') ? result.error : result.meta.stopError;
+    if (opts.stopOnBlocked !== false && stop) stopError = stop;
   }
   return { status: results.length && results.every(r => r.status === 'ok') ? 'ok' : results.every(r => r.status === 'error') ? 'error' : 'partial', results };
 }

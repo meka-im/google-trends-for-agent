@@ -1,11 +1,52 @@
+import { parseArgs } from 'node:util';
 import { REGIONAL_CALIBRATION_GUIDANCE } from './baseline-catalog.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { createTools, schemaRejectionEnvelope, type ToolsOptions } from './tools.js';
 import { wrapToolsWithEgress, type EgressOptions } from './egress.js';
+import { resolveEgress, type EgressMode } from './options.js';
 import { combineRequestSignals, currentRequestSignal } from './request-context.js';
 import { VERSION } from './version.js';
 
 export type McpServerOptions = ToolsOptions & Pick<EgressOptions, 'egress' | 'apifyToken' | 'apifyActor' | 'onDemand' | 'env'>;
+
+export interface ParsedMcpCliOptions {
+  http: boolean;
+  portRaw?: string;
+  egress: EgressMode;
+  apifyActor?: string;
+}
+
+/** Parse gtfa-mcp CLI flags and env overrides so explicit `--egress local` always wins over `GTFA_EGRESS`. */
+export function resolveMcpCliOptions(args: string[], env: NodeJS.ProcessEnv = process.env): ParsedMcpCliOptions {
+  const { values } = parseArgs({
+    args,
+    allowPositionals: false,
+    options: {
+      http: { type: 'boolean' },
+      port: { type: 'string' },
+      egress: { type: 'string' },
+      actor: { type: 'string' },
+    },
+  });
+  if (values.egress !== undefined && !values.egress.trim()) {
+    throw new Error('egress must be local, actor-public, or actor-own');
+  }
+  const rawEgress = values.egress ?? env.GTFA_EGRESS;
+  const resolved = resolveEgress(rawEgress);
+  if (resolved.notice === 'unknown') {
+    throw new Error(`invalid egress "${String(rawEgress).trim()}"; expected local, actor-public, or actor-own`);
+  }
+  if (values.actor !== undefined && !values.actor.trim()) {
+    throw new Error('actor must not be empty');
+  }
+  const apifyActor = (values.actor ?? env.GTFA_APIFY_ACTOR ?? env.APIFY_ACTOR)?.trim() || undefined;
+  return {
+    http: Boolean(values.http),
+    portRaw: values.port ?? env.PORT ?? undefined,
+    egress: resolved.egress,
+    ...(apifyActor ? { apifyActor } : {}),
+  };
+}
 
 function response(result: { ok: boolean } & Record<string, unknown>) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], structuredContent: result, ...(result.ok ? {} : { isError: true }) };

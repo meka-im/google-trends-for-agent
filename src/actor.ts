@@ -104,6 +104,7 @@ try {
   if (input.toolRequest !== undefined) {
     const response = await runToolRequest(input.toolRequest, {
       snapshotDir, chartDir,
+      ...(baselines ? { defaultBaselines: baselines } : {}),
       create: settings => createTools({ ...settings, settings: () => settings, ...(proxyTransport ? { transport: proxyTransport } : {}), origins: actorOrigins, minIntervalMs, ...retryOptions }),
     });
     await Actor.setValue(ACTOR_RESPONSE_KEY, response);

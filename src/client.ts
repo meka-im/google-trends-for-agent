@@ -8,7 +8,12 @@ export interface TrendsResult {
   input?: Record<string, unknown>;
   data: Record<string, unknown>;
   error?: { code: string; message: string; retryAfterSec?: number };
-  meta: { upstreamRequests: number; durationMs: number; warnings: string[] };
+  meta: {
+    upstreamRequests: number;
+    durationMs: number;
+    warnings: string[];
+    stopError?: { code: 'BLOCKED' | 'RATE_LIMITED'; message: string; retryAfterSec?: number };
+  };
 }
 export interface ClientOptions extends RateLimitOptions {
   transport?: Transport;
@@ -18,6 +23,7 @@ export interface ClientOptions extends RateLimitOptions {
   defaultMaxRetries?: 0 | 1 | 2 | 3 | 4;
   rotatedMaxRetries?: number;
   origins?: readonly string[];
+  strictBootstrapRateLimit?: boolean;
 }
 export class TrendsClient {
   private readonly transport: Transport;
@@ -27,6 +33,7 @@ export class TrendsClient {
   private readonly defaultMaxRetries: 0 | 1 | 2 | 3 | 4 | undefined;
   private readonly rotatedMaxRetries: number | undefined;
   private readonly origins: readonly string[];
+  private readonly strictBootstrapRateLimit: boolean;
   private originCursor = 0;
   constructor(options: ClientOptions = {}) {
     if (options.rotatedMaxRetries !== undefined && (!Number.isSafeInteger(options.rotatedMaxRetries) || options.rotatedMaxRetries < 0 || options.rotatedMaxRetries > 15)) {
@@ -46,6 +53,7 @@ export class TrendsClient {
     this.timeoutSurface = options.timeoutSurface;
     this.defaultMaxRetries = options.defaultMaxRetries;
     this.rotatedMaxRetries = options.rotatedMaxRetries;
+    this.strictBootstrapRateLimit = options.strictBootstrapRateLimit ?? false;
   }
   async query(raw: unknown): Promise<TrendsResult> {
     throwIfAborted(this.signal);
@@ -54,7 +62,19 @@ export class TrendsClient {
     const data: Record<string, unknown> = {};
     const warnings: string[] = [];
     let input: core.GTrendsInput | undefined;
-    const meta = () => ({ upstreamRequests: session.upstreamRequests, durationMs: this.limiter.now() - started, warnings });
+    let optionalRateLimitError: core.GTrendsError | undefined;
+    const meta = () => ({
+      upstreamRequests: session.upstreamRequests,
+      durationMs: this.limiter.now() - started,
+      warnings,
+      ...(optionalRateLimitError ? {
+        stopError: {
+          code: 'RATE_LIMITED' as const,
+          message: optionalRateLimitError.message,
+          ...(optionalRateLimitError.retryAfterSec != null ? { retryAfterSec: optionalRateLimitError.retryAfterSec } : {}),
+        },
+      } : {}),
+    });
     try {
       const explicitRawMaxRetries = raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).maxRetries !== undefined;
       const effectiveRaw = this.defaultMaxRetries !== undefined && raw && typeof raw === 'object' && !Array.isArray(raw) && !explicitRawMaxRetries
@@ -106,7 +126,7 @@ export class TrendsClient {
           signal: this.signal,
           timeoutSurface: this.timeoutSurface,
           headers,
-        });
+        }, { strictRateLimit: this.strictBootstrapRateLimit });
         const headOk = head.status >= 200 && head.status < 300;
         if (head.hasCookies || (headOk && !sawRateLimit)) return;
         const explorePage = await session.bootstrap({
@@ -116,7 +136,7 @@ export class TrendsClient {
           signal: this.signal,
           timeoutSurface: this.timeoutSurface,
           headers,
-        });
+        }, { strictRateLimit: this.strictBootstrapRateLimit });
         const exploreOk = explorePage.status >= 200 && explorePage.status < 300;
         if (!explorePage.hasCookies && !exploreOk) {
           throw new core.GTrendsError(
@@ -281,6 +301,7 @@ export class TrendsClient {
                 if (e instanceof core.GTrendsError && e.code === 'BLOCKED') throw e;
                 if (e instanceof core.GTrendsError && e.code === 'RATE_LIMITED') {
                   if (!hasPrimaryData()) throw e;
+                  optionalRateLimitError ??= e;
                   for (let j = index; j < i.queries.length; j++) {
                     entries.push({ query: i.queries[j], top: null, rising: null });
                     warnings.push(`${type}[queryIndex=${j}]: RATE_LIMITED`);
@@ -299,6 +320,7 @@ export class TrendsClient {
           if (e instanceof core.GTrendsError && e.code === 'BLOCKED') throw e;
           if (e instanceof core.GTrendsError && e.code === 'RATE_LIMITED') {
             if (type === primaryType || !hasPrimaryData()) throw e;
+            optionalRateLimitError ??= e;
             rateLimitedOptional = true;
             data[type] = null;
             warnings.push(`${type}: RATE_LIMITED`);

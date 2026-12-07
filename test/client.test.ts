@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi } from 'vitest';
 import { CHROME_USER_AGENT, TrendsClient } from '../src/client.js';
 import { GTrendsError } from '../src/core.js';
-import { RateLimiter, Session, createDefaultTransport, errorLabel, parseRetryAfter, type Transport, type TransportRequest } from '../src/transport.js';
+import { batchTrends } from '../src/api.js';
+import { RateLimiter, Session, createDefaultTransport, errorLabel, parseRetryAfter, raceAbort, type Transport, type TransportRequest } from '../src/transport.js';
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const response = (body = '', status = 200, headers: Record<string,string> = {}) => ({ body, status, headers });
 const json = (value: unknown) => ")]}'\n" + JSON.stringify(value);
@@ -264,6 +265,9 @@ describe('transport and request spacing', () => {
     expect(parseRetryAfter({}, () => nowMs)).toEqual({ delayMs: 0, retryAfterSec: undefined });
     expect(parseRetryAfter({ 'retry-after': '-5' }, () => nowMs)).toEqual({ delayMs: 0, retryAfterSec: undefined });
     expect(parseRetryAfter({ 'retry-after': 'not-a-date' }, () => nowMs)).toEqual({ delayMs: 0, retryAfterSec: undefined });
+    expect(parseRetryAfter({ 'retry-after': '2027-01-02T00:00:00Z' }, () => nowMs)).toEqual({ delayMs: 0, retryAfterSec: undefined });
+    expect(parseRetryAfter({ 'retry-after': 'Jan 02 2027' }, () => nowMs)).toEqual({ delayMs: 0, retryAfterSec: undefined });
+    expect(parseRetryAfter({ 'retry-after': '99999999999999999999' }, () => nowMs)).toEqual({ delayMs: 0, retryAfterSec: undefined });
 
     for (const value of ['0', 'Thu, 01 Jan 2026 00:00:00 GMT']) {
       const session = new Session(
@@ -335,8 +339,9 @@ describe('transport and request spacing', () => {
     expect(run).not.toHaveBeenCalled();
   });
   it('uses global fetch with manual redirects and preserves Set-Cookie headers', async () => {
-    const upper = process.env.HTTPS_PROXY, lower = process.env.https_proxy;
-    delete process.env.HTTPS_PROXY; delete process.env.https_proxy;
+    const proxyKeys = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'] as const;
+    const saved = Object.fromEntries(proxyKeys.map(key => [key, process.env[key]]));
+    for (const key of proxyKeys) delete process.env[key];
     const mock = vi.fn().mockResolvedValue(new Response('body', { headers: { 'set-cookie': 'NID=x; Path=/' } }));
     vi.stubGlobal('fetch', mock);
     try {
@@ -345,8 +350,10 @@ describe('transport and request spacing', () => {
       expect(r.headers['set-cookie']).toContain('NID=x');
       expect(mock.mock.calls[0][1].redirect).toBe('manual');
     } finally {
-      if (upper !== undefined) process.env.HTTPS_PROXY = upper;
-      if (lower !== undefined) process.env.https_proxy = lower;
+      for (const key of proxyKeys) {
+        if (saved[key] !== undefined) process.env[key] = saved[key];
+        else delete process.env[key];
+      }
       vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Network is disabled in tests'); }));
     }
   });
@@ -800,5 +807,44 @@ describe('safe error labels and bounded retries', () => {
       'GET https://trends.google.ca/trends/api/explore',
       'GET https://trends.google.ca/trends/api/widgetdata/multiline',
     ]);
+  });
+
+  it('preserves meta.stopError and retryAfterSec on optional-widget 429 and halts batchTrends', async () => {
+    const f = fixtureTransport();
+    let calls = 0;
+    const transport: Transport = async req => {
+      calls++;
+      if (new URL(req.url).pathname.endsWith('/relatedsearches')) {
+        return response('', 429, { 'retry-after': '120' });
+      }
+      return f.transport(req);
+    };
+    const batch = await batchTrends([
+      { queries: ['bitcoin'], dataTypes: ['interestOverTime', 'relatedQueries'], maxRetries: 0 },
+      { queries: ['ethereum'], dataTypes: ['interestOverTime'], maxRetries: 0 },
+    ], { transport, minIntervalMs: 0, sleep: async () => {} });
+
+    expect(calls).toBe(4); // bootstrap + explore + multiline + relatedsearches; second item skipped
+    expect(batch.results[0].status).toBe('partial');
+    expect(batch.results[0].error).toBeUndefined();
+    expect(batch.results[0].meta.stopError).toMatchObject({ code: 'RATE_LIMITED', retryAfterSec: 120 });
+    expect(batch.results[1].status).toBe('error');
+    expect(batch.results[1].error).toMatchObject({ code: 'RATE_LIMITED', retryAfterSec: 120 });
+  });
+
+  it('does not leave unhandled rejections when raceAbort receives an already-aborted signal', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const controller = new AbortController();
+      controller.abort(new Error('already cancelled'));
+      const failingPromise = Promise.reject(new Error('transport boom'));
+      await expect(raceAbort(failingPromise, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });

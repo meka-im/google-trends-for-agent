@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { createTools, invalidInputEnvelope, zodRejectionEnvelope, type GtfaTool, type ToolLiveSettings } from './tools.js';
 import { SnapshotStore, type TermSnapshot } from './snapshot.js';
-import { defaultAnchorFor, parseBaselines } from './traffic.js';
+import { defaultAnchorFor, parseBaselines, type Baselines } from './traffic.js';
 import { normalizeGeo } from './options.js';
 import { CONNECTION_PROBE_PROTOCOL } from './connection-check.js';
 import { VERSION } from './version.js';
@@ -40,6 +40,7 @@ export type ActorToolRequest = z.input<typeof requestSchema>;
 /** Execute exactly one native tool, without opening any HTTP or MCP listener. */
 export async function runToolRequest(value: unknown, options: {
   snapshotDir: string; chartDir: string;
+  defaultBaselines?: Baselines;
   create?: (settings: ToolLiveSettings) => GtfaTool[];
 }) {
   const parsed = requestSchema.safeParse(value);
@@ -48,10 +49,13 @@ export async function runToolRequest(value: unknown, options: {
   const store = new SnapshotStore(options.snapshotDir);
   let settings: ToolLiveSettings;
   try {
+    const baselines = request.settings.baselines
+      ? parseBaselines(request.settings.baselines, 'Actor request baselines')
+      : options.defaultBaselines;
     settings = {
       defaultGeo: normalizeGeo(request.settings.defaultGeo ?? 'US'),
       ...(request.settings.anchor ? { anchor: request.settings.anchor } : {}),
-      ...(request.settings.baselines ? { baselines: parseBaselines(request.settings.baselines, 'Actor request baselines') } : {}),
+      ...(baselines ? { baselines } : {}),
       cache: request.settings.cache ?? true, snapshotDir: options.snapshotDir,
       chartDir: request.settings.charts === false ? null : options.chartDir,
     };

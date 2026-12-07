@@ -83,18 +83,10 @@ export async function runTrendingCli(args: string[], options: TrendingOptions = 
         ...(input.limit !== undefined ? { limit: input.limit } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       }) as { ok?: boolean; status?: string; error?: { code?: string; message?: string }; byGeo?: TrendsNowEnvelope['byGeo'] };
-      if (format === 'csv') {
-        results = Array.isArray(envelope.byGeo)
-          ? trendsNowToTrendingResponses({ hours: input.hours, byGeo: envelope.byGeo }, input.hours)
-          : [{ status: 'error', geo: '', hours: input.hours, fetchedAt: new Date().toISOString(), items: [], error: (envelope.error as TrendingResponse['error']) ?? { code: 'NETWORK_ERROR', message: 'error' }, meta: { upstreamRequests: 0, durationMs: 0 } }];
-        result = envelope;
-      } else {
-        const code = !envelope.ok
-          ? (['BLOCKED', 'RATE_LIMITED'].includes(envelope.error?.code ?? '') ? 3 : envelope.error?.code === 'INVALID_INPUT' ? 4 : 1)
-          : envelope.status === 'partial' ? 2 : 0;
-        const stderr = !envelope.ok ? `${envelope.error?.code ?? 'ERROR'}: ${envelope.error?.message ?? envelope.status ?? 'error'}` : '';
-        return { code, stdout: JSON.stringify(envelope, null, pretty ? 2 : undefined), stderr };
-      }
+      results = Array.isArray(envelope.byGeo)
+        ? trendsNowToTrendingResponses({ hours: input.hours, byGeo: envelope.byGeo }, input.hours)
+        : [{ status: 'error', geo: '', hours: input.hours, fetchedAt: new Date().toISOString(), items: [], error: (envelope.error as TrendingResponse['error']) ?? { code: 'NETWORK_ERROR', message: 'error' }, meta: { upstreamRequests: 0, durationMs: 0 } }];
+      result = envelope;
     }
     else if (v.json) { const batch = await listTrending({ ...input, geos }, opts); const invalid = batch.results.find(r => r.error?.code === 'INVALID_INPUT'); result = invalid ? schemaRejectionEnvelope(invalid.error!.message) : nowEnvelope(batch.results, input.hours as TrendingHours); results = batch.results; }
     else if (!all && geos.length === 1) { const response = await fetchTrending({ ...input, geo: geos[0] }, opts); result = response; results = [response]; }

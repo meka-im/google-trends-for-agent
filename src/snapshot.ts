@@ -9,6 +9,8 @@ import { resolveFilter, filterInput, settledPoints, type TrendsFilter } from './
 export interface TermSnapshot {
   schema: 'term-snapshot/1'; id: string; term: string; filter: TrendsFilter; fetchedAt: string;
   status: 'ok' | 'no_data' | 'partial' | 'blocked' | 'error'; error?: TrendsResponse['error'];
+  /** Upstream stop error from optional widgets on a partial response (prevents batch amplification). */
+  stopError?: { code: 'BLOCKED' | 'RATE_LIMITED'; message: string; retryAfterSec?: number };
   /** Upstream warnings retained from the fetch (e.g. a partial response). */
   warnings?: string[];
   interest: { points: { time: string; value: number }[]; latest: number; peak: number; settledLatest: number };
@@ -45,6 +47,7 @@ export async function snapshotTerm(term: string, filter: Partial<TrendsFilter> =
   return gateLowSample({ schema: 'term-snapshot/1', id: randomUUID(), term, filter: f, fetchedAt: r.meta.fetchedAt,
     status: ['BLOCKED', 'RATE_LIMITED'].includes(r.error?.code ?? '') ? 'blocked' : r.status === 'partial' ? 'partial' : r.status === 'error' ? 'error' : points.some(p => p.value > 0) ? 'ok' : 'no_data',
     ...(r.error ? { error: r.error } : {}),
+    ...(r.meta.stopError ? { stopError: r.meta.stopError } : {}),
     ...(r.meta.warnings.length ? { warnings: [...r.meta.warnings] } : {}),
     interest: { points, latest: points.at(-1)?.value ?? 0, peak: Math.max(0, ...points.map(p => p.value)), settledLatest: settledPoints(points, f).at(-1)?.value ?? 0 },
     popular: (related?.top ?? []).map((p, i) => ({ rank: i + 1, query: p.query, value: p.value })),

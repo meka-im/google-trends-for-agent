@@ -165,7 +165,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
   }
   const reachability = await reachabilityCheck(transport, transportError, timeoutMs);
   const checks: DoctorCheck[] = [nodeCheck(nodeVersion), reachability.check, proxy.check];
-  const query = options.query ?? (transport && proxy.valid ? (input: Record<string, unknown>) => queryTrends(input, { transport }) : undefined);
+  const query = options.query ?? (transport && proxy.valid ? (input: Record<string, unknown>) => queryTrends(input, { transport, strictBootstrapRateLimit: true }) : undefined);
   checks.push(reachability.stopFetchCode
     ? { name: 'fetch', ok: false, detail: `skipped after upstream ${reachability.stopFetchCode}`,
       hint: hintFor(reachability.stopFetchCode, reachability.check.retryAfterSec), ...cooldown(reachability.check.retryAfterSec) }

@@ -19,6 +19,8 @@ const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
 export interface MekaBaselineSyncResult {
   ok: boolean;
   updated?: boolean;
+  persisted?: boolean;
+  persistError?: string;
   code?: 'network' | 'http' | 'invalid';
   httpStatus?: number;
   message?: string;
@@ -173,6 +175,8 @@ export function createMekaBaselinesSync(options: MekaBaselineSyncOptions): MekaB
       };
       const updated = before.version !== parsed.version || anchorsChanged(before.anchors, parsed.anchors);
       const path = cachePath();
+      let persisted = true;
+      let persistError: string | undefined;
       try {
         await writeCacheAtomically(path, {
           schemaVersion: 1,
@@ -181,13 +185,17 @@ export function createMekaBaselinesSync(options: MekaBaselineSyncOptions): MekaB
           anchors: parsed.anchors,
         });
         loadedFromPath = path;
-      } catch {
-        // Keep in-memory updated catalog even if disk is read-only.
+      } catch (error) {
+        // Keep in-memory updated catalog for long-lived hosts even if disk is read-only, but surface persistence failure.
+        persisted = false;
+        persistError = error instanceof Error ? error.message : 'could not write baselines cache';
       }
       setActiveMekaBaselines(nextState);
       return {
         ok: true,
         updated,
+        persisted,
+        ...(persistError ? { persistError } : {}),
         status: summarizeMekaCatalog(nextState),
       };
     } catch {

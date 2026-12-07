@@ -61,4 +61,25 @@ describe('wrapToolsWithEgress pre-validation', () => {
     expect(resolveEgress('mcp')).toEqual({ egress: 'local', notice: 'unknown' });
     expect(resolveEgress('apify')).toEqual({ egress: 'actor-own', notice: 'renamed' });
   });
+
+  it('does not inject an automatic anchor as pinned or narrow baselines for unpinned Actor trends_snapshot', async () => {
+    let postedBody: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/runs?')) {
+        postedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return Response.json({ data: { id: 'run-1', status: 'SUCCEEDED', defaultKeyValueStoreId: 'store-1' } });
+      }
+      if (target.endsWith('/records/TOOL_RESPONSE')) {
+        return Response.json({ protocol: 1, snapshots: [], result: { ok: true, status: 'ok' } });
+      }
+      throw new Error(`unexpected ${target}`);
+    });
+    const tools = byName(fetchMock as unknown as typeof fetch);
+    await tools.trends_snapshot!.execute({ term: 'ai upscaler', geo: 'US', time: 'now 1-d', fresh: true });
+    const req = postedBody?.toolRequest as { input: Record<string, unknown>; settings: { anchor?: string; baselines?: { anchors?: unknown[] } } };
+    expect(req.input).not.toHaveProperty('anchor');
+    expect(req.settings.anchor).toBeUndefined();
+    expect((req.settings.baselines?.anchors ?? []).length).toBeGreaterThan(1);
+  });
 });

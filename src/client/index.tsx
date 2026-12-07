@@ -2300,8 +2300,10 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
 
   useEffect(() => { if (draft.egress !== 'actor-own') resetDeployment(); }, [draft.egress, resetDeployment]);
 
+  const activeAdvancedTab = advancedTab === 'token' && draft.egress === 'local' ? 'anchors' : advancedTab;
+
   useEffect(() => {
-    if (!advancedOpen || advancedTab !== 'anchors' || baselinesLoaded.current) return;
+    if (!advancedOpen || activeAdvancedTab !== 'anchors' || baselinesLoaded.current) return;
     const controller = new AbortController();
     void loadMekaBaselines(controller.signal).then(status => {
       if (controller.signal.aborted || !status) return;
@@ -2310,7 +2312,7 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
       setMekaCatalog(status);
     });
     return () => controller.abort();
-  }, [advancedOpen, advancedTab]);
+  }, [advancedOpen, activeAdvancedTab]);
 
   const syncBaselines = async () => {
     if (syncingBaselines) return;
@@ -2741,7 +2743,6 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
   const ownEgress = draft.egress === 'actor-own';
 
   const oauthConnected = oauth.status === 'ready' && oauth.data.connected;
-  const activeAdvancedTab = advancedTab === 'token' && !actorEgress ? 'anchors' : advancedTab;
   const advancedTabs = [
     { id: 'anchors' as const, label: t('advancedAnchors') },
     ...(actorEgress ? [{ id: 'token' as const, label: t('advancedToken') }] : []),

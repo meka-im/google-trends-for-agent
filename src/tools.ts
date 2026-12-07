@@ -373,6 +373,21 @@ export function createTools(options: ToolsOptions = {}): GtfaTool[] {
         async () => {},
         async () => null,
       );
+      if (batchVolume.error === 'BLOCKED' || batchVolume.error === 'RATE_LIMITED') {
+        return response({
+          ...env,
+          ok: false,
+          status: 'blocked',
+          error: {
+            code: batchVolume.error,
+            message: batchVolume.errorMessage ?? (batchVolume.error === 'RATE_LIMITED'
+              ? 'Google Trends rate limit (HTTP 429) during calibration comparison.'
+              : 'Google Trends blocked calibration comparison.'),
+            ...(batchVolume.retryAfterSec !== undefined ? { retryAfterSec: batchVolume.retryAfterSec } : {}),
+          },
+          batchVolume,
+        });
+      }
       return response({ ...env, batchVolume });
     },
   };

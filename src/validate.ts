@@ -115,11 +115,20 @@ export async function validateTerms(input: (string | LeadInput)[], opts: Validat
       ...(scopeWarning ? { warning: scopeWarning } : {}),
     };
     const match = trending?.items.find(i => i.title.toLowerCase().includes(term.toLowerCase()) || i.query.toLowerCase().includes(term.toLowerCase()));
+    if (s.stopError) {
+      if (s.stopError.retryAfterSec !== undefined) retryAfterSec ??= s.stopError.retryAfterSec;
+      blockError ??= s.stopError;
+      if (opts.stopOnBlocked !== false) {
+        blocked = true;
+        anchor.note = s.stopError.message;
+        if (!reasons.includes(s.stopError.code)) reasons.push(s.stopError.code);
+      }
+    }
     const row: TermVerdict = { term, input: lead, filter, verdict, ...(spike && verdict === 'spiking' ? { freshSpike: spike } : {}), confidence: verdict === 'spiking' ? 'mid' : verdict === 'blocked' || verdict === 'no_data' || values.length < 4 ? 'low' : values.length >= 12 ? 'high' : 'mid', reasons,
       interest: { ...s.interest, points: interest.points, latest: interest.latest, peak: interest.peak, settledLatest: interest.settledLatest }, popular: s.popular.slice(0, 5), rising: s.rising.slice(0, 5), regions: s.regions.slice(0, 5), anchor, ...(match ? { trendingNow: match } : {}), ...(retryAfterSec !== undefined ? { retryAfterSec } : {}),
       snapshotId: s.id, fetchedAt: s.fetchedAt, source: answer.source, exploreUrl: 'https://trends.google.com/trends/explore?' + new URLSearchParams({ q: term, geo: filter.geo, date: filter.time, cat: String(filter.category), gprop: filter.property }) };
     results.push(row);
-    if (anchorTerm && verdict !== 'blocked' && verdict !== 'no_data' && !blocked) pending.push({ term, anchor, row });
+    if (anchorTerm && verdict !== 'blocked' && verdict !== 'no_data' && !blocked && !s.stopError) pending.push({ term, anchor, row });
   }
   if (blocked && blockError) markBlocked(pending, blockError);
   // One shared comparison per run: up to 4 terms + the anchor per Google request, so every

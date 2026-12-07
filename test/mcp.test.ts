@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createServer } from '../src/mcp.js';
+import { createServer, resolveMcpCliOptions } from '../src/mcp.js';
 import { VERSION } from '../src/version.js';
 import { TRENDING_GEOS } from '../src/geos.js';
 import { askEnvelope, compareEnvelope, blockedVerdict, SCHEMA_VERSION } from '../src/tools.js';
@@ -330,4 +330,36 @@ describe('trends_ask history regressions over MCP', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20000);
+
+  it('lets explicit --egress local override GTFA_EGRESS and rejects empty/unknown egress flags', () => {
+    const cli = resolveMcpCliOptions(['--egress', 'local'], { GTFA_EGRESS: 'actor-public' });
+    expect(cli.egress).toBe('local');
+    expect(() => resolveMcpCliOptions(['--egress', ''], {})).toThrow(/egress must be/);
+    expect(() => resolveMcpCliOptions(['--egress', 'bogus'], {})).toThrow(/invalid egress/);
+  });
+
+  it('elevates batchVolume RATE_LIMITED with retryAfterSec on calibrated trends_compare', async () => {
+    const fExplore = readFileSync(new URL('./fixtures/explore-multi.txt', import.meta.url), 'utf8');
+    const fSeries = readFileSync(new URL('./fixtures/multiline-multi.txt', import.meta.url), 'utf8');
+    let exploreCalls = 0;
+    const client = await connect(async req => {
+      const path = new URL(req.url).pathname;
+      if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=1; Path=/' }, body: '' };
+      if (path.endsWith('/explore')) {
+        exploreCalls++;
+        if (exploreCalls === 1) return { status: 200, headers: {}, body: fExplore };
+        return { status: 429, headers: { 'retry-after': '120' }, body: '' };
+      }
+      if (path.endsWith('/multiline')) return { status: 200, headers: {}, body: fSeries };
+      throw new Error(`Unexpected ${path}`);
+    });
+    const res = await client.callTool({ name: 'trends_compare', arguments: { keywords: ['chatgpt', 'claude'], geo: 'US', time: 'now 7-d', calibrate: true } });
+    expect(res.isError).toBe(true);
+    expect(res.structuredContent).toMatchObject({
+      ok: false,
+      status: 'blocked',
+      error: { code: 'RATE_LIMITED', retryAfterSec: 120 },
+      batchVolume: { error: 'RATE_LIMITED', retryAfterSec: 120 },
+    });
+  });
 });

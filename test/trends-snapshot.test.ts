@@ -959,4 +959,63 @@ describe('trends_snapshot schema and CLI', () => {
       if (prevEgress === undefined) delete process.env.GTFA_EGRESS; else process.env.GTFA_EGRESS = prevEgress;
     }
   });
+
+  it('skips the extra 7-day fetch on partial primary stopError and avoids writing empty chart7d SVG on week error', async () => {
+    const storeDir = temp(), chartDir = temp();
+    const partialQuery = vi.fn(async (input: { timeRange?: string }) => ({
+      status: 'partial' as const,
+      input,
+      data: {
+        interestOverTime: {
+          timeline: [10, 20, 30, 40, 50].map((v, i) => ({ time: new Date(Date.UTC(2026, 9, 25 + i)).toISOString(), values: [v, 80] })),
+        },
+        relatedQueriesByQuery: [{ query: 'Astra', top: null, rising: null }],
+      },
+      meta: {
+        fetchedAt: new Date().toISOString(),
+        upstreamRequests: 3,
+        durationMs: 1,
+        warnings: ['relatedQueries: RATE_LIMITED'],
+        stopError: { code: 'RATE_LIMITED' as const, message: 'limited', retryAfterSec: 90 },
+      },
+    }));
+    const skipped = await fetchTrafficSnapshot('Astra', { filter: { time: 'now 1-d' }, store: new SnapshotStore(storeDir), query: partialQuery as never });
+    expect(partialQuery).toHaveBeenCalledTimes(1);
+    expect(skipped.week).toBeUndefined();
+    expect(skipped.weekError).toContain('RATE_LIMITED');
+
+    const failedWeek = weekFixture();
+    failedWeek.status = 'error';
+    failedWeek.error = { code: 'NETWORK_ERROR', message: 'week offline' };
+    failedWeek.interest.points = [];
+    failedWeek.anchor.points = [];
+    const env = await trafficSnapshotEnvelope(fixture(), { cached: false, ageMin: 0, chartDir, week: failedWeek, svg: true });
+    expect(env.ok).toBe(true);
+    expect(env.chart7d).toEqual({ svg: '', path: null });
+    expect(env.traffic7d.average).toBeNull();
+    expect(env.meta.warnings?.some(w => w.includes('7-day window failed: week offline'))).toBe(true);
+    expect(() => readFileSync(chartPath(chartDir, failedWeek.id), 'utf8')).toThrow();
+  });
+
+  it('elevates round-2 calibration RATE_LIMITED to top-level envelope error while keeping primary series', async () => {
+    const storeDir = temp(), chartDir = temp();
+    const primarySnap = fixture();
+    primarySnap.filter = { ...primarySnap.filter, time: 'now 7-d' };
+    primarySnap.interest.points = primarySnap.interest.points.map(p => ({ ...p, value: 0 }));
+    const baseEnv = await trafficSnapshotEnvelope(primarySnap, { cached: false, ageMin: 0, chartDir });
+    const { applySnapshotMultiTierCalibration } = await import('../src/snapshot-calibration.js');
+    const elevated = await applySnapshotMultiTierCalibration(primarySnap, baseEnv, {
+      runCompare: async () => ({
+        status: 'error',
+        input: {},
+        error: { code: 'RATE_LIMITED', message: 'round 2 limited', retryAfterSec: 120 },
+        meta: { fetchedAt: new Date().toISOString(), upstreamRequests: 1, durationMs: 1, warnings: [] },
+      }),
+    });
+    expect(elevated.ok).toBe(false);
+    expect(elevated.status).toBe('blocked');
+    expect(elevated.error).toMatchObject({ code: 'RATE_LIMITED', retryAfterSec: 120 });
+    expect(elevated.calibration).toMatchObject({ retryError: 'RATE_LIMITED', retryAfterSec: 120 });
+    expect(elevated.series.points.length).toBe(primarySnap.interest.points.length);
+  });
 });
