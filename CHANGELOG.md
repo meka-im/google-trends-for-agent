@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.64 — 2026-12-07
+
+### Transport, doctor, calibration, MCP, Actor, CLI, and dsh hardening
+- **Audit Hardening (PR #64)**: Resolved 17 correctness, reliability, and contract findings across transport, doctor, calibration, MCP, Actor, CLI, and dsh:
+  - Preserve upstream rate-limit cooldowns in `fetchWithRetry` (`src/transport.ts`, `src/client.ts`) and eliminate stale cooldown classifications in `gtfa doctor` (`src/doctor.ts`).
+  - Harden `trends_snapshot` and `estimateBatch` calibration against partial/round-2 edge cases (`src/snapshot-calibration.ts`, `src/snapshot.ts`, `src/trends-snapshot.ts`, `src/dashboard-batch.ts`, `src/batch-types.ts`, `src/tools.ts`).
+  - Fix `/mcp` POST abort-race & tool lifecycle handling (`src/http.ts`, `src/mcp.ts`, `src/mcp-bin.ts`), Actor request & egress forwarding edge cases (`src/actor.ts`, `src/actor-request.ts`, `src/api.ts`, `src/egress.ts`), CLI validation/output contracts (`src/baselines-cli.ts`, `src/trending-cli.ts`, `src/validate.ts`), and dsh bridge/route/UI edge cases (`src/dsh.ts`, `src/dsh-routes.ts`, `src/dsh-baselines-sync.ts`, `src/client/index.tsx`), plus 16 new regression tests and ambient proxy-env isolation in `test/setup.ts`.
+- **Doctor Diagnostics (PR #48)**: Stop diagnostic retries and preserve active rate-limit cooldown windows during `gtfa doctor` runs (`src/doctor.ts`).
+- **Dashboard Advanced Toggle (PR #63)**: Toggle Advanced `<details>` synchronously on summary click so repeated interactions stay in sync (`src/client/dashboard.tsx`).
+
 ## 0.2.63 — 2026-12-05
 
 ### Multi-tier snapshot calibration, runtime/egress hardening, CLI/version fixes & Dashboard UI reliability
