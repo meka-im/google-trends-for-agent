@@ -2893,7 +2893,8 @@ export function ConfigPage({ ctx, t, onSaved, initialDraft, initialUsage, initia
 
     <details className="gtfa-advanced" open={advancedOpen}
       onToggle={event => { if (event.target === event.currentTarget) setAdvancedOpen(event.currentTarget.open); }}>
-      <summary style={styles.summary}>
+      <summary style={styles.summary}
+        onClick={event => { event.preventDefault(); setAdvancedOpen(open => !open); }}>
         <span className="gtfa-section-icon"><Icon name="wrench" size={15} /></span>
         <span style={{ display: 'grid', gap: 2 }}><span style={styles.sectionTitle}>{t('advanced')}</span>
           <span style={styles.sectionDescription}>{t('advancedDescription')}</span></span>

@@ -868,11 +868,13 @@ describe('OAuth page lifecycle', () => {
     ];
     const original = network.fetch.getMockImplementation()!;
     let resolveAborted!: (res: Response) => void;
+    let firstSignal: AbortSignal | undefined;
     let baselineCalls = 0;
     network.fetch.mockImplementation((url, init) => {
       if (String(url) === 'api/gtfa.baselines') {
         baselineCalls++;
         if (baselineCalls === 1) {
+          firstSignal = init?.signal ?? undefined;
           return new Promise(resolve => { resolveAborted = resolve; });
         }
         return Promise.resolve(Response.json({
@@ -889,6 +891,7 @@ describe('OAuth page lifecycle', () => {
     await waitFor(() => expect(baselineCalls).toBe(1));
     // Collapse Advanced before the first baselines fetch resolves (aborting it).
     await user.click(screen.getByText(t('advanced'), { exact: true }));
+    await waitFor(() => expect(firstSignal?.aborted).toBe(true));
     resolveAborted(Response.json(summarizeMekaCatalog()));
 
     // Reopen Advanced: baselinesLoaded must not be stuck true, so it loads the synced catalog.
