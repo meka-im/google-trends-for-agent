@@ -7,6 +7,7 @@ import {
   type RefreshRuleOptions,
 } from './trending-monitor.js';
 import type { TrendingMonitorState, TrendingRuleSnapshot } from './trending-monitor-types.js';
+import { anyAbortSignal } from './abort-signal.js';
 
 export const TRENDING_MONITOR_PATH = '/api/gtfa.trending';
 
@@ -105,7 +106,7 @@ export function trendingMonitorRoute(
         if (refreshing) return json({ ok: false, error: 'A Trending Now refresh is already running.' }, 409);
         refreshing = true;
         try {
-          const signal = AbortSignal.any([request.signal, AbortSignal.timeout(45_000)]);
+          const signal = anyAbortSignal([request.signal, AbortSignal.timeout(45_000)]);
           const { state, snapshot } = await boundary.refreshRule(op.ruleId, signal);
           return json({ ok: true, state, snapshot });
         } finally {

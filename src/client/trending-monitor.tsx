@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './icons.js';
 import { regionLabel } from '../options.js';
 import { trendingSignedGrowthLabel } from '../trending-growth.js';
@@ -268,26 +268,45 @@ export function TrendingMonitor({
     }
   };
 
-  const updateActiveRuleQuick = async (patch: Partial<TrendingMonitorRule>) => {
-    if (!activeRule) return;
-    const res = await trendingRequest<{ state: TrendingMonitorState }>({
-      action: 'saveRule',
-      rule: {
-        id: activeRule.id,
-        name: activeRule.name,
-        geos: activeRule.geos,
-        hours: activeRule.hours,
-        categories: activeRule.categories,
-        minVolume: activeRule.minVolume,
-        includeKeywords: activeRule.includeKeywords,
-        excludeKeywords: activeRule.excludeKeywords,
-        intervalMinutes: patch.intervalMinutes ?? activeRule.intervalMinutes,
-        allowActorFallback: patch.allowActorFallback ?? activeRule.allowActorFallback,
-        dailyCap: patch.dailyCap ?? activeRule.dailyCap,
-      },
-    });
-    setState(res.state);
-    syncUnread(res.state);
+  // Quick toggles run strictly one at a time against the latest server-confirmed rule, so two rapid edits
+  // (e.g. interval then fallback) each merge into the previous result instead of the stale rendered rule.
+  const latestStateRef = useRef<TrendingMonitorState | null>(state);
+  latestStateRef.current = state;
+  const quickQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const updateActiveRuleQuick = (patch: Partial<TrendingMonitorRule>): Promise<void> => {
+    const ruleId = activeRule?.id;
+    if (!ruleId) return Promise.resolve();
+    const run = async () => {
+      const rule = latestStateRef.current?.rules.find(r => r.id === ruleId);
+      if (!rule) return;
+      try {
+        const res = await trendingRequest<{ state: TrendingMonitorState }>({
+          action: 'saveRule',
+          rule: {
+            id: rule.id,
+            name: rule.name,
+            geos: rule.geos,
+            hours: rule.hours,
+            categories: rule.categories,
+            minVolume: rule.minVolume,
+            includeKeywords: rule.includeKeywords,
+            excludeKeywords: rule.excludeKeywords,
+            intervalMinutes: patch.intervalMinutes ?? rule.intervalMinutes,
+            allowActorFallback: patch.allowActorFallback ?? rule.allowActorFallback,
+            dailyCap: patch.dailyCap ?? rule.dailyCap,
+          },
+        });
+        latestStateRef.current = res.state;
+        setError('');
+        setState(res.state);
+        syncUnread(res.state);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('dashFailed'));
+      }
+    };
+    const next = quickQueueRef.current.then(run);
+    quickQueueRef.current = next;
+    return next;
   };
 
   const deleteRule = async (ruleId: string) => {

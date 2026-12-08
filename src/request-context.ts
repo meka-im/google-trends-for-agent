@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { anyAbortSignal } from './abort-signal.js';
 /** Per-HTTP-request abort signal, available to MCP tool handlers without a global. */
 const storage = new AsyncLocalStorage<AbortSignal>();
 export function runWithRequestSignal<T>(signal: AbortSignal, fn: () => T): T {
@@ -11,5 +12,5 @@ export function currentRequestSignal(): AbortSignal | undefined {
 export function combineRequestSignals(...signals: (AbortSignal | undefined)[]): AbortSignal | undefined {
   const active = signals.filter((signal): signal is AbortSignal => signal !== undefined);
   if (active.length <= 1) return active[0];
-  return AbortSignal.any(active);
+  return anyAbortSignal(active);
 }

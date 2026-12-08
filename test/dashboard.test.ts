@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -127,6 +127,48 @@ describe('dsh query history and dashboard', () => {
     expect(await h.store.list()).toHaveLength(1000);
     expect(await h.store.get(oldest.id)).toBeNull();
     await expect(stat(join(h.store.directory, `${oldest.id}.json`))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+  it('sweeps orphaned result/volume/corrupt-meta artifacts left by crashes, keeping fresh ones and valid records', async () => {
+    const h = await host();
+    const options = { tool: 'trends_snapshot' as const, input: { term: 'ChatGPT' }, result: { ok: true, status: 'ok' }, source: 'manual' as const, egress: 'local' as const, defaultGeo: 'US' };
+    const kept = await h.store.save({ ...options, startedAt: Date.now() - 1000 });
+    const [oldResult, oldVolume, oldCorrupt, fresh] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const longAgo = new Date(Date.now() - 3_600_000);
+    const put = async (name: string, content: string, old: boolean) => {
+      const path = join(h.store.directory, name);
+      await writeFile(path, content);
+      if (old) await utimes(path, longAgo, longAgo);
+    };
+    await put(`${oldResult}.json`, '{}', true);
+    await put(`${oldVolume}.volume.json`, '[]', true);
+    await put(`${oldCorrupt}.json`, '{}', true);
+    await put(`${oldCorrupt}.meta.json`, '{not json', true);
+    await put(`${fresh}.json`, '{}', false);
+    await h.store.save({ ...options, startedAt: Date.now() });
+    const names = await readdir(h.store.directory);
+    expect(names.filter(name => name.startsWith(oldResult) || name.startsWith(oldVolume) || name.startsWith(oldCorrupt))).toEqual([]);
+    expect(names).toContain(`${fresh}.json`);
+    expect(names).toContain(`${kept.id}.json`);
+    expect(names).toContain(`${kept.id}.meta.json`);
+    expect(await h.store.list()).toHaveLength(2);
+  });
+  it('never lets orphaned artifacts push the journal past the 1,000-entry budget, even when fresh', async () => {
+    const h = await host();
+    const options = { tool: 'trends_snapshot' as const, input: { term: 'ChatGPT' }, result: { ok: true, status: 'ok' }, source: 'manual' as const, egress: 'local' as const, defaultGeo: 'US' };
+    const seed = await h.store.save({ ...options, startedAt: 0 });
+    for (let offset = 0; offset < 999; offset += 25) {
+      await Promise.all(Array.from({ length: Math.min(25, 999 - offset) }, async (_, i) => {
+        const id = randomUUID(), record = { ...seed, id, createdAt: new Date(1000 + offset + i).toISOString() };
+        await writeFile(join(h.store.directory, `${id}.meta.json`), JSON.stringify(record));
+        await writeFile(join(h.store.directory, `${id}.json`), '{}');
+      }));
+    }
+    const orphans = Array.from({ length: 3 }, () => randomUUID());
+    for (const id of orphans) await writeFile(join(h.store.directory, `${id}.json`), '{}');
+    await h.store.save({ ...options, startedAt: Date.now() });
+    const ids = new Set((await readdir(h.store.directory)).map(name => name.slice(0, 36)));
+    expect(ids.size).toBe(1000);
+    for (const id of orphans) expect(ids.has(id)).toBe(false);
   });
   it('records the actual Trending Now countries rather than the default query region', async () => {
     const h = await host();

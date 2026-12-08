@@ -15,6 +15,7 @@ import type {
   WatchPoolEntry,
   WatchStatus,
 } from './radar-types.js';
+import { anyAbortSignal } from './abort-signal.js';
 
 export const RADAR_STATE_FILE = 'radar-state.json';
 const MAX_WATCH_POOL = 50;
@@ -110,7 +111,7 @@ export function emptyRadarState(): RadarScanState {
 
 async function fetchJson(url: string, fetchImpl: typeof globalThis.fetch, signal?: AbortSignal, headers?: Record<string, string>) {
   const timeout = AbortSignal.timeout(12_000);
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const combined = signal ? anyAbortSignal([signal, timeout]) : timeout;
   const res = await fetchImpl(url, {
     headers: { accept: 'application/json', 'user-agent': 'google-trends-for-agent/radar', ...headers },
     signal: combined,
@@ -362,7 +363,7 @@ async function fetchGoogleTrendsNow(localTransport?: Transport, signal?: AbortSi
 async function checkDotComAvailability(slug: string, fetchImpl: typeof globalThis.fetch, signal?: AbortSignal): Promise<boolean | null> {
   try {
     const timeout = AbortSignal.timeout(4000);
-    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const combined = signal ? anyAbortSignal([signal, timeout]) : timeout;
     const res = await fetchImpl(`https://rdap.verisign.com/com/v1/domain/${encodeURIComponent(slug)}.com`, {
       method: 'GET',
       headers: { accept: 'application/rdap+json' },
@@ -792,7 +793,7 @@ export async function analyzeRadarState(options: {
       const res = await fetchImpl(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-        signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(25_000)]) : AbortSignal.timeout(25_000),
+        signal: options.signal ? anyAbortSignal([options.signal, AbortSignal.timeout(25_000)]) : AbortSignal.timeout(25_000),
         body: JSON.stringify({
           model,
           temperature: 0.3,

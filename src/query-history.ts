@@ -1,7 +1,7 @@
 import { recoverComparisonCurves } from './dashboard-batch.js';
 import type { BatchResult } from './batch-types.js';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { normalizeTerm, row, rows } from './dashboard-volume.js';
 import type { EgressMode } from './options.js';
@@ -30,6 +30,9 @@ function extractDailyVolume(result: Record<string, unknown>, checks?: readonly V
 const queues = new Map<string, Promise<unknown>>();
 const VOLUME_SUFFIX = '.volume.json';
 const FILE_SUFFIXES = ['.json', '.meta.json', VOLUME_SUFFIX];
+/** Files without a valid `.meta.json` younger than this are left alone (a concurrent writer may still be mid-save). */
+const ORPHAN_GRACE_MS = 60_000;
+const ARTIFACT_NAME = /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\.meta|\.volume)?\.json$/;
 
 async function writeJson(path: string, value: unknown) {
   const temp = path + '.' + randomUUID() + '.tmp';
@@ -152,6 +155,38 @@ export class QueryHistoryStore {
       return { ...saved, volumeChecks };
     });
   }
+  private async remove(ids: readonly string[]): Promise<void> {
+    await Promise.all(ids.flatMap(id => FILE_SUFFIXES.map(suffix => unlink(join(this.directory, `${id}${suffix}`)).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }))));
+  }
+  /**
+   * Delete artifacts (`<id>.json`, `<id>.volume.json`, corrupt `<id>.meta.json`) that have no valid metadata, e.g. left by a crash
+   * between writing the result and its metadata. Fresh files get a grace period; if more than the remaining budget survive it,
+   * the oldest by mtime go first so the directory can never grow past HISTORY_LIMIT entries.
+   */
+  private async sweepOrphans(valid: ReadonlySet<string>): Promise<void> {
+    let names: string[];
+    try { names = await readdir(this.directory); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+    const orphanIds = new Set<string>();
+    for (const name of names) {
+      const id = ARTIFACT_NAME.exec(name)?.[1];
+      if (id && !valid.has(id)) orphanIds.add(id);
+    }
+    if (orphanIds.size === 0) return;
+    const newest = new Map<string, number>();
+    for (const id of orphanIds) {
+      let mtime = 0;
+      for (const suffix of FILE_SUFFIXES) {
+        try { mtime = Math.max(mtime, (await stat(join(this.directory, `${id}${suffix}`))).mtimeMs); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }
+      newest.set(id, mtime);
+    }
+    const now = Date.now();
+    const budget = Math.max(0, HISTORY_LIMIT - valid.size);
+    const ordered = [...newest].sort((a, b) => b[1] - a[1]);
+    await this.remove(ordered.filter(([, mtime], index) => now - mtime > ORPHAN_GRACE_MS || index >= budget).map(([id]) => id));
+  }
   async save(options: {
     tool: QueryToolName; input: Record<string, unknown>; result: Record<string, unknown>;
     source: QueryRecord['source']; egress: EgressMode; singleVolume?: QueryRecord['singleVolume']; volumeRuns?: QueryRecord['volumeRuns']; defaultGeo: string; startedAt: number;
@@ -178,8 +213,10 @@ export class QueryHistoryStore {
       await mkdir(this.directory, { recursive: true, mode: 0o700 });
       await writeJson(join(this.directory, record.id + '.json'), result);
       await writeJson(join(this.directory, record.id + '.meta.json'), record);
-      const stale = (await this.entries()).slice(HISTORY_LIMIT);
-      await Promise.all(stale.flatMap(row => FILE_SUFFIXES.map(suffix => unlink(join(this.directory, `${row.id}${suffix}`)).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }))));
+      const all = await this.entries();
+      const stale = all.slice(HISTORY_LIMIT);
+      await this.remove(stale.map(row => row.id));
+      await this.sweepOrphans(new Set(all.slice(0, HISTORY_LIMIT).map(row => row.id)));
       return record;
     });
   }

@@ -1,6 +1,7 @@
 import type { EgressMode } from '../options.js';
 import type { ActorRunRecord, QueryRecord, SavedQuery } from '../query-history-types.js';
 import type { QueryProgress } from '../query-progress.js';
+import { anyAbortSignal } from '../abort-signal.js';
 
 export type RecordsViewMode = 'queries' | 'runs';
 export interface DashboardData {
@@ -127,7 +128,7 @@ export class DashboardController {
     this.viewController?.abort();
     const operation = new AbortController(), requestId = crypto.randomUUID(), startedAt = Date.now();
     this.queryController = operation;
-    const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(130_000)]);
+    const signal = anyAbortSignal([operation.signal, AbortSignal.timeout(130_000)]);
     this.commit({ ...initialPatch, fieldError: '', error: '', operation: { requestId, startedAt, phase: 'requesting', terms } }, true);
     this.pollProgress(requestId, signal);
     try { await send(signal, requestId, startedAt); }

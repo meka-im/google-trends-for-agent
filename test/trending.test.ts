@@ -282,6 +282,20 @@ describe("trends_now converter", () => {
     expect(diffs.find(d => d.geo === "JP")!.added[0].query).toBe("jp");
   });
 
+  it("diffTrendsNow skips geos with an errored snapshot instead of diffing them as empty", () => {
+    const ok = { rank: 1, title: "Foo", query: "foo", traffic: 1000, growthPct: 10, startedAt: "t", endedAt: null, active: true };
+    const err = { code: "RATE_LIMITED", message: "slow down" };
+    const prev = { hours: 24 as const, byGeo: [{ geo: "US", items: [ok] }, { geo: "GB", ok: false, items: [], error: err }, { geo: "JP", items: [ok] }] };
+    const next = { hours: 24 as const, byGeo: [{ geo: "US", ok: false, items: [], error: err }, { geo: "GB", items: [ok] }, { geo: "JP", items: [ok] }, { geo: "DE", ok: false, items: [], error: err }] };
+    const diffs = diffTrendsNow(prev, next);
+    const by = (g: string) => diffs.find(d => d.geo === g)!;
+    expect(by("US")).toMatchObject({ skipped: "error", added: [], removed: [], unchanged: 0 });
+    expect(by("GB")).toMatchObject({ skipped: "error", added: [], removed: [] });
+    expect(by("DE")).toMatchObject({ skipped: "error", added: [] });
+    expect(by("JP").skipped).toBeUndefined();
+    expect(by("JP").unchanged).toBe(1);
+  });
+
   it("escapes CSV quotes, commas, newlines, and spreadsheet formulas", async () => {
     const r = await runTrendingCli(['--geo', 'SG', '--format', 'csv'], opts);
     expect(r.code).toBe(0);

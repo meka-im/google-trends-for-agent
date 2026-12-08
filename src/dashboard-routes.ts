@@ -9,6 +9,7 @@ import { VERSION } from './version.js';
 import { normalizeTerm } from './dashboard-volume.js';
 import type { SavedQuery, VolumeCheck } from './query-history-types.js';
 import type { QueryPhase, QueryProgress } from './query-progress.js';
+import { anyAbortSignal } from './abort-signal.js';
 
 export const DASHBOARD_PATH = '/api/gtfa.dashboard';
 export interface DashboardBoundary {
@@ -70,7 +71,7 @@ export function dashboardRoute(boundary: DashboardBoundary, reject: (request: Re
       }
       if (reconcileRuns.safeParse(body).success) {
         try {
-          const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
+          const signal = anyAbortSignal([request.signal, AbortSignal.timeout(30_000)]);
           const summary = await boundary.reconcileRuns?.(signal) ?? { updated: 0, remaining: 0 };
           const records = await history.list();
           const actorRuns = await ledger.listMerged(records);
@@ -89,7 +90,7 @@ export function dashboardRoute(boundary: DashboardBoundary, reject: (request: Re
       const deadline = timeout.signal;
       const timer = setTimeout(() => timeout.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), 120_000);
       try {
-        const signal = AbortSignal.any([request.signal, deadline]);
+        const signal = anyAbortSignal([request.signal, deadline]);
         if (operation.action === 'query') {
           const queryInput = operation.name === 'trends_snapshot'
             ? { ...operation.input, points: operation.input.points ?? true }

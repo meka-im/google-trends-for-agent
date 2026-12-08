@@ -3,6 +3,7 @@ import { safeErrorMessage } from './monitor-util.js';
 import { RadarStore, analyzeRadarState, scanMultiSourceRadar } from './radar.js';
 import type { Transport } from './transport.js';
 import type { RadarAnalysisResult, RadarScanState } from './radar-types.js';
+import { anyAbortSignal } from './abort-signal.js';
 
 export const RADAR_PATH = '/api/gtfa.radar';
 
@@ -102,7 +103,7 @@ export function radarRoute(
           const state = await store.removeFromWatchPool(op.entryId);
           return json({ ok: true, state });
         }
-        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(45_000)]);
+        const signal = anyAbortSignal([request.signal, AbortSignal.timeout(45_000)]);
         if (op.action === 'scan') {
           if (scanning) return json({ ok: false, error: 'A radar scan is already running.' }, 409);
           scanning = true;

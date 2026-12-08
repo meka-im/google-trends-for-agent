@@ -31,6 +31,7 @@ import {
   CONNECTION_FILTER, CONNECTION_KEYWORDS, CONNECTION_PROBE_PROTOCOL, connectionErrorCode,
   emptyDataCheck, summarizeConnectionProbe, type ConnectionCode, type ConnectionDiagnostics, type ConnectionResult,
 } from './connection-check.js';
+import { anyAbortSignal } from './abort-signal.js';
 
 export const APIFY_USAGE_PATH = '/api/gtfa.apify-usage';
 export const APIFY_ACTORS_PATH = '/api/gtfa.apify-actors';
@@ -302,7 +303,7 @@ export async function diagnoseConnection(options: Parameters<typeof testConnecti
 }): Promise<ConnectionDiagnostics> {
   const clock = options.now ?? Date.now, startedAt = clock();
   const deadline = AbortSignal.timeout(options.diagnosticTimeoutMs ?? 120_000);
-  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  const signal = options.signal ? anyAbortSignal([options.signal, deadline]) : deadline;
   let network: TestConnectionResult;
   try {
     throwIfAborted(signal);
