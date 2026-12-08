@@ -73,9 +73,10 @@ export function emptyMonitorState(nowIso = new Date().toISOString()): TrendingMo
     rules: defaultTrendingRules(nowIso),
     snapshots: {},
     events: [],
-    dailyRuns: { date: nowIso.slice(0, 10), count: 0 },
+    dailyRuns: { date: nowIso.slice(0, 10), count: 0, byRule: {} },
     pausedUntil: null,
     pausedReason: null,
+    pausedRuleId: null,
   };
 }
 
@@ -148,6 +149,36 @@ export function filterMonitorItems(
   });
 }
 
+function sanitizeRunsByRule(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (raw && typeof raw === 'object') {
+    for (const [id, n] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof n === 'number' && Number.isFinite(n) && n > 0) out[id] = Math.floor(n);
+    }
+  }
+  return out;
+}
+
+/**
+ * Same-day state written before per-rule tracking has only a global `count`. Seed every known rule with it
+ * (conservative: attribution is unknown) so upgrading mid-day never resets any rule's daily cap to zero.
+ */
+function loadDailyRuns(raw: Partial<TrendingMonitorState['dailyRuns']>, rules: readonly { id?: unknown }[], today: string): TrendingMonitorState['dailyRuns'] {
+  const count = typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count > 0 ? Math.floor(raw.count) : 0;
+  const hasByRule = raw.byRule !== null && typeof raw.byRule === 'object' && !Array.isArray(raw.byRule);
+  if (hasByRule) return { date: today, count, byRule: sanitizeRunsByRule(raw.byRule) };
+  const byRule: Record<string, number> = {};
+  if (count > 0) {
+    for (const rule of rules) if (rule && typeof rule.id === 'string') byRule[rule.id] = count;
+  }
+  return { date: today, count, byRule };
+}
+
+/** Runs recorded today for one rule; used by the scheduler to enforce `rule.dailyCap` per rule. */
+export function dailyRunsForRule(state: TrendingMonitorState, ruleId: string): number {
+  return state.dailyRuns.byRule?.[ruleId] ?? 0;
+}
+
 export class TrendingMonitorStore {
   readonly filePath: string;
   constructor(private readonly snapshotDir: string) {
@@ -160,17 +191,19 @@ export class TrendingMonitorStore {
       const parsed = JSON.parse(raw) as Partial<TrendingMonitorState>;
       if (parsed && parsed.version === 1 && Array.isArray(parsed.rules)) {
         const today = new Date().toISOString().slice(0, 10);
-        const dailyRuns = parsed.dailyRuns?.date === today
-          ? parsed.dailyRuns
-          : { date: today, count: 0 };
+        const dailyRuns: TrendingMonitorState['dailyRuns'] = parsed.dailyRuns?.date === today
+          ? loadDailyRuns(parsed.dailyRuns, parsed.rules, today)
+          : { date: today, count: 0, byRule: {} };
+        const pauseActive = typeof parsed.pausedUntil === 'string' && Date.parse(parsed.pausedUntil) > Date.now();
         return {
           version: 1,
           rules: parsed.rules,
           snapshots: parsed.snapshots && typeof parsed.snapshots === 'object' ? parsed.snapshots : {},
           events: Array.isArray(parsed.events) ? parsed.events.slice(0, MAX_EVENTS) : [],
           dailyRuns,
-          pausedUntil: parsed.pausedUntil ?? null,
-          pausedReason: parsed.pausedReason ?? null,
+          pausedUntil: pauseActive ? parsed.pausedUntil! : null,
+          pausedReason: pauseActive ? (parsed.pausedReason ?? null) : null,
+          pausedRuleId: pauseActive ? (parsed.pausedRuleId ?? null) : null,
         };
       }
     } catch { /* First run or missing file initializes defaults. */ }
@@ -222,8 +255,13 @@ export class TrendingMonitorStore {
     return this.update(state => {
       const snapshots = { ...state.snapshots };
       delete snapshots[ruleId];
+      const byRule = { ...(state.dailyRuns.byRule ?? {}) };
+      delete byRule[ruleId];
+      const clearsPause = state.pausedRuleId === ruleId;
       return {
         ...state,
+        dailyRuns: { ...state.dailyRuns, byRule },
+        ...(clearsPause ? { pausedUntil: null, pausedReason: null, pausedRuleId: null } : {}),
         rules: state.rules.filter(r => r.id !== ruleId),
         snapshots,
         events: state.events.filter(e => e.ruleId !== ruleId),
@@ -252,15 +290,66 @@ export interface RefreshRuleOptions {
     egress: EgressMode;
   }>;
   signal?: AbortSignal;
+  /** Informational only: scheduled and manual refreshes both keep unread notifications until `markRead`. */
   isScheduled?: boolean;
   /** Gap between per-geo upstream requests; defaults to the Trending Now limiter (1.5 s). Tests pass 0. */
   minIntervalMs?: number;
 }
 
-export async function refreshMonitorRule(options: RefreshRuleOptions): Promise<{
-  state: TrendingMonitorState;
-  snapshot: TrendingRuleSnapshot;
-}> {
+type RefreshOutcome = { state: TrendingMonitorState; snapshot: TrendingRuleSnapshot };
+
+interface Flight {
+  promise: Promise<RefreshOutcome>;
+  /** Signal handed to the shared upstream fetch; aborted only once every attached caller has aborted. */
+  controller: AbortController;
+  callers: number;
+}
+
+/** Process-wide in-flight refreshes keyed by state file + rule, shared by the scheduler and manual route. */
+const inFlightRefreshes = new Map<string, Flight>();
+
+function abortError(signal: AbortSignal): unknown {
+  return signal.reason ?? Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+}
+
+/** Attach one caller to a flight: its own abort rejects only its promise, and cancels the fetch only when it was the last caller. */
+function attachToFlight(flight: Flight, signal: AbortSignal | undefined): Promise<RefreshOutcome> {
+  flight.callers++;
+  if (!signal) return flight.promise;
+  return new Promise<RefreshOutcome>((resolve, reject) => {
+    let settled = false;
+    const finish = (settle: () => void) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      settle();
+    };
+    const onAbort = () => finish(() => {
+      flight.callers--;
+      if (flight.callers <= 0) flight.controller.abort(signal.reason);
+      reject(abortError(signal));
+    });
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    flight.promise.then(value => finish(() => resolve(value)), error => finish(() => reject(error)));
+  });
+}
+
+export async function refreshMonitorRule(options: RefreshRuleOptions): Promise<RefreshOutcome> {
+  const key = `${options.store.filePath}\u0000${options.ruleId}`;
+  const existing = inFlightRefreshes.get(key);
+  // Join the running fetch instead of issuing an overlapping upstream request for the same rule.
+  if (existing && !existing.controller.signal.aborted) return attachToFlight(existing, options.signal);
+  const controller = new AbortController();
+  const flight: Flight = { controller, callers: 0, promise: undefined as unknown as Promise<RefreshOutcome> };
+  flight.promise = runRefresh({ ...options, signal: controller.signal });
+  inFlightRefreshes.set(key, flight);
+  const clear = () => { if (inFlightRefreshes.get(key) === flight) inFlightRefreshes.delete(key); };
+  flight.promise.then(clear, clear);
+  return attachToFlight(flight, options.signal);
+}
+
+async function runRefresh(options: RefreshRuleOptions): Promise<RefreshOutcome> {
   const state = await options.store.load();
   const rule = state.rules.find(r => r.id === options.ruleId);
   if (!rule) throw new Error('Monitor rule not found.');
@@ -296,10 +385,11 @@ export async function refreshMonitorRule(options: RefreshRuleOptions): Promise<{
         status = okCount === responses.length ? 'ok' : okCount > 0 ? 'partial' : 'error';
         const fbErr = responses.find(r => r.error)?.error;
         errorCode = fbErr?.code;
-        errorMessage = fbErr?.message;
+        errorMessage = fbErr?.message ? safeErrorMessage(new Error(fbErr.message), 'Actor fallback failed.') : undefined;
       } else {
         errorCode = fallback.envelope.error?.code ?? errorCode ?? 'NETWORK_ERROR';
-        errorMessage = fallback.envelope.error?.message ?? errorMessage ?? 'Actor fallback failed.';
+        const fallbackMessage = fallback.envelope.error?.message;
+        errorMessage = fallbackMessage ? safeErrorMessage(new Error(fallbackMessage), 'Actor fallback failed.') : (errorMessage ?? 'Actor fallback failed.');
       }
     } catch (err) {
       errorMessage = safeErrorMessage(err, 'Actor fallback failed.');
@@ -345,7 +435,7 @@ export async function refreshMonitorRule(options: RefreshRuleOptions): Promise<{
         items: diff.items,
         newCount: matchedNew.length,
         surgingCount: matchedSurging.length,
-        unreadCount: (options.isScheduled ? (previous?.unreadCount ?? 0) : 0) + unreadDelta,
+        unreadCount: (previous?.unreadCount ?? 0) + unreadDelta,
       };
       newEvents = [...matchedNew, ...matchedSurging].slice(0, 20).map(item => ({
         id: randomUUID(),
@@ -364,17 +454,32 @@ export async function refreshMonitorRule(options: RefreshRuleOptions): Promise<{
       }));
     }
     const today = fetchedAt.slice(0, 10);
-    const dailyRuns = live.dailyRuns.date === today
-      ? { date: today, count: live.dailyRuns.count + 1 }
-      : { date: today, count: 1 };
+    const sameDay = live.dailyRuns.date === today;
+    const byRule = sameDay ? { ...(live.dailyRuns.byRule ?? {}) } : {};
+    byRule[rule.id] = (byRule[rule.id] ?? 0) + 1;
+    const dailyRuns = { date: today, count: (sameDay ? live.dailyRuns.count : 0) + 1, byRule };
     const hitLimit = errorCode === 'RATE_LIMITED' || errorCode === 'BLOCKED';
+    const nowMs = Date.now();
+    const livePauseActive = typeof live.pausedUntil === 'string' && Date.parse(live.pausedUntil) > nowMs;
+    let pause: Pick<TrendingMonitorState, 'pausedUntil' | 'pausedReason' | 'pausedRuleId'>;
+    if (hitLimit) {
+      pause = {
+        pausedUntil: new Date(nowMs + BACKOFF_MS).toISOString(),
+        pausedReason: errorMessage ?? 'Google Trends rate limit reached; auto-poll paused for 30 minutes.',
+        pausedRuleId: rule.id,
+      };
+    } else if (livePauseActive && !(status !== 'error' && (!live.pausedRuleId || live.pausedRuleId === rule.id))) {
+      // Another rule's success, or any failed refresh, must not lift a live rate-limit backoff on the shared egress IP.
+      pause = { pausedUntil: live.pausedUntil!, pausedReason: live.pausedReason ?? null, pausedRuleId: live.pausedRuleId ?? null };
+    } else {
+      pause = { pausedUntil: null, pausedReason: null, pausedRuleId: null };
+    }
     return {
       ...live,
       snapshots: { ...live.snapshots, [rule.id]: snapshot },
       events: [...newEvents, ...live.events].slice(0, MAX_EVENTS),
       dailyRuns,
-      pausedUntil: hitLimit ? new Date(Date.now() + BACKOFF_MS).toISOString() : null,
-      pausedReason: hitLimit ? (errorMessage ?? 'Google Trends rate limit reached; auto-poll paused for 30 minutes.') : null,
+      ...pause,
     };
   });
   return { state: nextState, snapshot };
@@ -399,7 +504,7 @@ export function startTrendingScheduler(options: {
       if (state.pausedUntil && Date.parse(state.pausedUntil) > Date.now()) return;
       for (const rule of state.rules) {
         if (disposed || rule.intervalMinutes <= 0) continue;
-        if (state.dailyRuns.count >= rule.dailyCap) continue;
+        if (dailyRunsForRule(state, rule.id) >= rule.dailyCap) continue;
         const snap = state.snapshots[rule.id];
         const last = snap ? Date.parse(snap.fetchedAt) : 0;
         if (Date.now() - last >= rule.intervalMinutes * 60_000) {

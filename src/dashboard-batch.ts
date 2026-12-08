@@ -7,7 +7,7 @@ import { supportsVolumeWindow } from './volume-types.js';
 import type { CalibrationPoint } from './calibration.js';
 
 import { GTrendsError } from './core.js';
-import { BASELINE_CATALOG_REVISION } from './baseline-catalog.js';
+import { currentMekaBaselineVersion } from './dsh-baselines.js';
 import type { BatchResult, BatchRound, BatchReading } from './batch-types.js';
 
 function original(saved: SavedQuery, keyword: string) {
@@ -96,7 +96,7 @@ export async function estimateBatch(saved: SavedQuery, settings: VolumeSettings,
   const requested = new Set(record.terms.map(normalizeTerm));
   const candidates = refs.available.filter(a => !requested.has(normalizeTerm(a.term)));
   const pinned = refs.pinned ? refs.lookup(refs.pinned) : undefined;
-  const state: BatchResult = { requestId, baselineCatalogRevision: BASELINE_CATALOG_REVISION, series: [], rounds: [], runs: [], complete: false };
+  const state: BatchResult = { requestId, baselineCatalogRevision: currentMekaBaselineVersion(), series: [], rounds: [], runs: [], complete: false };
   const latest = new Map<string, BatchReading>();
   const done = (v?: BatchReading) => v?.traffic.average != null || v?.below != null;
   const put = (v: BatchReading) => latest.set(normalizeTerm(v.keyword), v);

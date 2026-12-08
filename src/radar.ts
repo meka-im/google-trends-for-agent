@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicWriteJson, safeErrorMessage, withFileLock } from './monitor-util.js';
+import { safeHttpUrl } from './safe-url.js';
 import { listTrending, trendingGrowthLabel, trendingSignedGrowthLabel } from './trending.js';
 import { throwIfAborted, type Transport } from './transport.js';
 import type {
@@ -43,7 +44,34 @@ export const RADAR_GOOGLE_GEOS = ['US', 'GB', 'JP', 'DE', 'FR', 'CA', 'AU', 'SG'
 const STOP_WORDS = new Set(['show', 'hn', 'ask', 'the', 'for', 'with', 'and', 'from', 'using', 'open', 'source', 'free', 'new', 'app', 'tool', 'api', 'ai', 'llm', 'agent']);
 
 export function normalizeRadarKey(text: string): string {
-  return text.normalize('NFKC').toLowerCase().replace(/^show\s+hn:\s*/i, '').replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ').trim();
+  return text.normalize('NFKC').toLowerCase().replace(/^show\s+hn:\s*/i, '').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+}
+
+function huggingFaceUrl(id: string, kind: 'model' | 'space'): string | undefined {
+  const path = id.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+  if (!path) return undefined;
+  return safeHttpUrl(`https://huggingface.co/${kind === 'space' ? 'spaces/' : ''}${path}`);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sanitizeUrlField<T extends object>(value: T, key: 'primaryUrl' | 'url'): T {
+  if (!isPlainObject(value)) return value;
+  const record = value as Record<string, unknown>;
+  if (!(key in record)) return value;
+  const { [key]: raw, ...rest } = record;
+  const safe = safeHttpUrl(raw);
+  return (safe ? { ...rest, [key]: safe } : rest) as T;
+}
+
+/** Drop non-http(s) URLs from a persisted radar item (state files may be hand-edited or poisoned). */
+function sanitizeRadarItemUrls(item: RadarItem): RadarItem {
+  const next = sanitizeUrlField(item, 'primaryUrl');
+  return Array.isArray(next.signals)
+    ? { ...next, signals: next.signals.filter(isPlainObject).map(signal => sanitizeUrlField(signal, 'url')) }
+    : next;
 }
 
 function primarySlug(name: string): string | null {
@@ -108,6 +136,7 @@ async function fetchGithubBreakouts(fetchImpl: typeof globalThis.fetch, signal?:
     const name = repo.name || repo.full_name || 'Unknown repo';
     const starsText = stars >= 1000 ? `${(stars / 1000).toFixed(1)}K★` : `${stars}★`;
     const isHighValue = (ageDays <= 7 && perDay >= 150) || perDay >= 300 || stars >= 1500;
+    const repoUrl = safeHttpUrl(repo.html_url);
     return {
       name,
       query: name.replace(/[-_]+/g, ' '),
@@ -122,11 +151,11 @@ async function fetchGithubBreakouts(fetchImpl: typeof globalThis.fetch, signal?:
       signal: {
         source: 'github',
         label: `GitHub ${ageDays}天 · ${starsText} (+${perDay}/天)`,
-        url: repo.html_url,
+        ...(repoUrl ? { url: repoUrl } : {}),
         metric: perDay,
       },
       weight: Math.min(100, 36 + Math.log10(Math.max(10, perDay)) * 28 + (ageDays <= 5 ? 12 : 0)),
-      url: repo.html_url,
+      ...(repoUrl ? { url: repoUrl } : {}),
     };
   });
 }
@@ -143,6 +172,7 @@ async function fetchHuggingFaceTrending(fetchImpl: typeof globalThis.fetch, sign
       const shortName = id.includes('/') ? id.split('/').slice(1).join('/') : id;
       if (!shortName) continue;
       const likes = m.likes ?? 0;
+      const modelUrl = huggingFaceUrl(id, 'model');
       const ageHours = m.createdAt ? Math.max(1, (Date.now() - Date.parse(m.createdAt)) / 3_600_000) : 48;
       out.push({
         name: shortName,
@@ -158,11 +188,11 @@ async function fetchHuggingFaceTrending(fetchImpl: typeof globalThis.fetch, sign
         signal: {
           source: 'huggingface',
           label: `HF Model #${idx + 1} · ${likes}赞`,
-          url: `https://huggingface.co/${id}`,
+          ...(modelUrl ? { url: modelUrl } : {}),
           metric: likes,
         },
         weight: Math.max(30, 74 - idx * 4),
-        url: `https://huggingface.co/${id}`,
+        ...(modelUrl ? { url: modelUrl } : {}),
       });
     }
   }
@@ -172,6 +202,7 @@ async function fetchHuggingFaceTrending(fetchImpl: typeof globalThis.fetch, sign
       const shortName = id.includes('/') ? id.split('/').slice(1).join('/') : id;
       if (!shortName) continue;
       const likes = sp.likes ?? 0;
+      const spaceUrl = huggingFaceUrl(id, 'space');
       const ageHours = sp.createdAt ? Math.max(1, (Date.now() - Date.parse(sp.createdAt)) / 3_600_000) : 48;
       out.push({
         name: shortName,
@@ -187,11 +218,11 @@ async function fetchHuggingFaceTrending(fetchImpl: typeof globalThis.fetch, sign
         signal: {
           source: 'huggingface',
           label: `HF Space #${idx + 1} · ${likes}赞`,
-          url: `https://huggingface.co/spaces/${id}`,
+          ...(spaceUrl ? { url: spaceUrl } : {}),
           metric: likes,
         },
         weight: Math.max(25, 64 - idx * 5),
-        url: `https://huggingface.co/spaces/${id}`,
+        ...(spaceUrl ? { url: spaceUrl } : {}),
       });
     }
   }
@@ -210,7 +241,8 @@ async function fetchHackerNews(fetchImpl: typeof globalThis.fetch, signal?: Abor
     const rawTitle = String(hit.title);
     const isShow = /^show\s+hn:/i.test(rawTitle) || (hit._tags ?? []).includes('show_hn');
     const cleanName = rawTitle.replace(/^show\s+hn:\s*/i, '').split(/\s+[–—-]\s+/)[0]!.trim().slice(0, 48);
-    const hnUrl = `https://news.ycombinator.com/item?id=${hit.objectID ?? ''}`;
+    const hnUrl = `https://news.ycombinator.com/item?id=${encodeURIComponent(String(hit.objectID ?? ''))}`;
+    const linkUrl = safeHttpUrl(hit.url) ?? hnUrl;
     const points = hit.points ?? 0;
     const ageHours = hit.created_at_i ? Math.max(1, (nowSec - hit.created_at_i) / 3600) : 12;
     const ptsPerHour = Math.round(points / Math.max(1, ageHours));
@@ -228,11 +260,11 @@ async function fetchHackerNews(fetchImpl: typeof globalThis.fetch, signal?: Abor
       signal: {
         source: 'hn',
         label: `${isShow ? 'Show HN' : 'HN'} ${points}赞 · ${hit.num_comments ?? 0}评`,
-        url: hit.url || hnUrl,
+        url: linkUrl,
         metric: points,
       },
       weight: Math.min(95, 34 + Math.log10(Math.max(10, points)) * 24 + (isShow ? 10 : 0)),
-      url: hit.url || hnUrl,
+      url: linkUrl,
     };
   });
 }
@@ -513,7 +545,7 @@ export class RadarStore {
       const raw = await readFile(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<RadarScanState>;
       if (parsed && parsed.version === 1 && Array.isArray(parsed.items)) {
-        const items: RadarItem[] = parsed.items.map(rawItem => {
+        const items: RadarItem[] = parsed.items.filter(isPlainObject).map(rawItem => {
           const item = rawItem as Partial<RadarItem>;
           const firstSignal = Array.isArray(item.signals) ? item.signals[0] : undefined;
           const burstScore = item.metrics?.burstScore ?? Math.min(100, Math.max(20, Math.round(((item.score ?? 100) / 300) * 100)));
@@ -531,13 +563,15 @@ export class RadarStore {
                 ? 'early'
                 : 'broad'
           );
-          return {
+          return sanitizeRadarItemUrls({
             ...(item as RadarItem),
             metrics,
             verdict,
-          };
+          });
         });
-        const watchPool = Array.isArray(parsed.watchPool) ? parsed.watchPool : [];
+        const watchPool = Array.isArray(parsed.watchPool)
+          ? parsed.watchPool.filter(isPlainObject).map(entry => sanitizeUrlField(entry as WatchPoolEntry, 'primaryUrl'))
+          : [];
         return {
           ...emptyRadarState(),
           ...parsed,

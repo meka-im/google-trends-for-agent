@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Icon } from './icons.js';
 import { capGrowthInText } from '../trending-growth.js';
+import { safeHttpUrl } from '../safe-url.js';
 import type {
   RadarAnalysisResult,
   RadarItem,
@@ -299,8 +300,8 @@ export function NewTermRadar({
               </div>
             </div>
             <div className="gd-rd-hero-name">
-              {item.primaryUrl
-                ? <a href={item.primaryUrl} target="_blank" rel="noopener noreferrer">{item.name}</a>
+              {safeHttpUrl(item.primaryUrl)
+                ? <a href={safeHttpUrl(item.primaryUrl)} target="_blank" rel="noopener noreferrer">{item.name}</a>
                 : <span>{item.name}</span>}
             </div>
             <div className="gd-rd-hero-metric">{capGrowthInText(item.metrics.velocityLabel)}</div>
@@ -356,8 +357,8 @@ export function NewTermRadar({
               return <div key={item.id} className="gd-rd-compact-row">
                 <div className="gd-rd-compact-left">
                   <span className={`gd-rd-burst${item.verdict === 'high_value' ? ' hi' : ''}`}>{item.metrics.burstScore}</span>
-                  {item.primaryUrl
-                    ? <a href={item.primaryUrl} target="_blank" rel="noopener noreferrer" className="gd-rd-compact-name">{item.name}</a>
+                  {safeHttpUrl(item.primaryUrl)
+                    ? <a href={safeHttpUrl(item.primaryUrl)} target="_blank" rel="noopener noreferrer" className="gd-rd-compact-name">{item.name}</a>
                     : <strong className="gd-rd-compact-name">{item.name}</strong>}
                   <span className="gd-rd-tag-age">{item.metrics.ageLabel}</span>
                   <span className="gd-rd-compact-vel">{capGrowthInText(item.metrics.velocityLabel)}</span>

@@ -81,7 +81,10 @@ export interface TrendingMonitorState {
   rules: TrendingMonitorRule[];
   snapshots: Record<string, TrendingRuleSnapshot>;
   events: TrendingDiffEvent[];
-  dailyRuns: { date: string; count: number };
+  /** `count` is the global total for the day; `byRule` tracks per-rule runs so each rule's `dailyCap` is independent. */
+  dailyRuns: { date: string; count: number; byRule?: Record<string, number> };
   pausedUntil?: string | null;
   pausedReason?: string | null;
+  /** Rule whose RATE_LIMITED/BLOCKED result set the pause; only that rule's success (or expiry) lifts it early. */
+  pausedRuleId?: string | null;
 }

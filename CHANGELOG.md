@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Round-1 hardening: safe URLs, Unicode radar keys, monitor concurrency, badges, catalog attribution
+- **Safe external URLs** (`src/safe-url.ts`): `safeHttpUrl` keeps only `http:`/`https:`; applied to HN/GitHub/Hugging Face radar URLs (per-segment `encodeURIComponent` for Hugging Face ids), to persisted `radar-state.json` on load, and again at render in `src/client/new-term-radar.tsx`.
+- **Unicode-aware `normalizeRadarKey`**: keeps letters, marks and numbers (`\p{L}\p{M}\p{N}`), so kana, Hangul, Cyrillic and accented Latin no longer collapse to an empty key in scans, Watch Pool add and reconcile.
+- **Trending monitor**: one shared in-flight refresh per rule with its own abort controller (scheduler and manual refresh join instead of overlapping; the upstream fetch is cancelled only when every caller aborts), Actor fallback errors pass through `safeErrorMessage`, `dailyCap` is counted per rule (`dailyRuns.byRule`), a rate-limit pause is only lifted by a successful refresh of the rule that caused it (or on expiry), same-day legacy counts seed every rule's cap on upgrade, and manual refresh no longer wipes unread alerts until `markRead`.
+- **Dashboard badge** is seeded from cached Radar/monitor state on load and when leaving the Radar tab (GET only, no upstream scan).
+- **Catalog attribution**: `calibratedCompareSummary` and batch results report the active (possibly synced) catalog revision via `currentMekaBaselineVersion()`.
+
 ### Dashboard Radar tab: new-term radar + multi-region Trending Now monitor
 - **Third top-bar tab `Radar` / `新词雷达`** (`src/client/dashboard.tsx`, `dashboard-state.ts`, `dashboard-locale.ts`, `dashboard-theme.ts`) with a sub-mode switch between **New-term radar** (`src/radar.ts`, `src/client/new-term-radar.tsx`: GitHub / Hugging Face / Hacker News / Google Trends Now discovery, resonance scoring, Watch Pool `watching → rising → cooling`) and **Region monitor** (`src/trending-monitor.ts`, `src/client/trending-monitor.tsx`: up to 5 regions per rule, NEW / SURGING diff, local-first `$0` fetch, opt-in Actor fallback via `callActorTool`). Terms drill into Query, and an unread badge on the tab sums both modes.
 - **Owner-only routes** `/api/gtfa.radar` and `/api/gtfa.trending` (`src/radar-route.ts`, `src/trending-monitor-route.ts`): strict `zod` bodies, size caps, cross-site rejection, one in-flight scan/refresh, redacted errors (`src/monitor-util.ts`), and a `startTrendingScheduler` registered through `ctx.effect` so teardown aborts in-flight refreshes and clears the timer.

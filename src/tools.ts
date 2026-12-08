@@ -1,4 +1,5 @@
-import { BASELINE_CATALOG_REVISION, REGIONAL_CALIBRATION_GUIDANCE } from './baseline-catalog.js';
+import { REGIONAL_CALIBRATION_GUIDANCE } from './baseline-catalog.js';
+import { currentMekaBaselineVersion } from './dsh-baselines.js';
 import { z } from 'zod';
 import { validateTerms, type TermVerdict } from './validate.js';
 import { askTerm, SnapshotStore, gateLowSample, snapshotDiff, type TermSnapshot } from './snapshot.js';
@@ -302,7 +303,7 @@ export function calibratedCompareSummary(summary: string, keywords: readonly str
     if (reading.below != null && reading.below > 0) return [`${keyword} < ${compactDaily(reading.below)}/d${via}`];
     return [];
   });
-  return parts.length ? `${summary}; calibrated (${BASELINE_CATALOG_REVISION}): ${parts.join(', ')}` : summary;
+  return parts.length ? `${summary}; calibrated (${currentMekaBaselineVersion()}): ${parts.join(', ')}` : summary;
 }
 /** Project a trends_now envelope for compact defaults (`relatedLimit: 5`, `full: false`) or full relatedQueries. */
 export function projectNowEnvelope<T extends Record<string, unknown>>(

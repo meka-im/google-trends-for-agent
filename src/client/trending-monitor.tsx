@@ -582,8 +582,8 @@ export function TrendingMonitor({
             </div>
             <small>
               {isZh
-                ? `今日已刷新 ${state?.dailyRuns.count ?? 0} / ${activeRule.dailyCap} 次上限 · 遇 429 自动暂停 30 分钟`
-                : `Today ${state?.dailyRuns.count ?? 0} / ${activeRule.dailyCap} cap · Auto-pauses 30m on 429`}
+                ? `今日已刷新 ${state?.dailyRuns.byRule?.[activeRule.id] ?? 0} / ${activeRule.dailyCap} 次上限 · 遇 429 自动暂停 30 分钟`
+                : `Today ${state?.dailyRuns.byRule?.[activeRule.id] ?? 0} / ${activeRule.dailyCap} cap · Auto-pauses 30m on 429`}
             </small>
           </div>
           {state?.pausedReason ? <p className="gd-tm-paused">{state.pausedReason}</p> : null}
