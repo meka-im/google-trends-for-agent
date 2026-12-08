@@ -361,6 +361,142 @@ describe('createVersionStatusMonitor', () => {
   });
 });
 
+describe('createVersionStatusMonitor upstream hardening', () => {
+  const releaseJson = () => Response.json({
+    tag_name: 'v0.2.70',
+    html_url: 'https://github.com/meka-im/google-trends-for-agent/releases/tag/v0.2.70',
+    published_at: '2026-12-08T10:00:00.000Z',
+    body: '- Current release',
+  });
+  const make = (dir: string, fetchMock: unknown, clock: { ms: number }) => createVersionStatusMonitor({
+    getSnapshotDir: () => dir,
+    fetch: fetchMock as typeof fetch,
+    now: () => new Date(clock.ms),
+    pluginVersion: '0.2.70',
+    baselineCatalogRevision: '2026-11-19',
+  });
+
+  it('backs off 15 min after a failed GitHub check so /status polls do not re-stall, and persists the cooldown', async () => {
+    const dir = makeTempDir();
+    const clock = { ms: Date.parse('2026-12-08T12:00:00.000Z') };
+    const fetchMock = vi.fn(async () => new Response('rate limited', { status: 429 }));
+    const monitor = make(dir, fetchMock, clock);
+    await monitor.status({ egress: 'actor-public' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 5; i++) { clock.ms += 60_000; await monitor.status({ egress: 'actor-public' }); }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // The cooldown survives a restart (new monitor on the same snapshot dir).
+    await make(dir, fetchMock, clock).status({ egress: 'actor-public' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Explicit refresh respects a rate-limit cooldown and reports the remembered error without calling GitHub.
+    const refreshed = await monitor.status({ egress: 'actor-public', refresh: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(refreshed.checkError).toBe('rate-limited');
+
+    clock.ms += 15 * 60_000;
+    fetchMock.mockImplementationOnce(async () => releaseJson());
+    const recovered = await monitor.status({ egress: 'actor-public' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(recovered.latestRelease?.version).toBe('0.2.70');
+    expect(JSON.parse(readFileSync(join(dir, '.version-status.json'), 'utf8')).lastFailureAt).toBeNull();
+  });
+
+  it('ignores a future lastFailureAt (clock skew / corrupt cache) instead of blocking checks', async () => {
+    const dir = makeTempDir();
+    const clock = { ms: Date.parse('2026-12-08T12:00:00.000Z') };
+    writeFileSync(join(dir, '.version-status.json'), JSON.stringify({
+      schemaVersion: 1, checkedAt: null, latestRelease: null, observedActors: {}, clearedActors: {},
+      lastFailureAt: '2030-01-01T00:00:00.000Z', lastFailureError: 'rate-limited',
+    }));
+    const fetchMock = vi.fn(async () => releaseJson());
+    const snapshot = await make(dir, fetchMock, clock).status({ egress: 'actor-public', refresh: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(snapshot.latestRelease?.version).toBe('0.2.70');
+  });
+
+  it('throttles network failures for automatic checks but still lets an explicit refresh retry', async () => {
+    const dir = makeTempDir();
+    const clock = { ms: Date.parse('2026-12-08T12:00:00.000Z') };
+    const fetchMock = vi.fn(async () => { throw new Error('offline'); });
+    const monitor = make(dir, fetchMock, clock);
+    await monitor.status({ egress: 'actor-public' });
+    clock.ms += 30_000;
+    await monitor.status({ egress: 'actor-public' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const manual = await monitor.status({ egress: 'actor-public', refresh: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(manual.checkError).toBe('network');
+  });
+
+  it('does not start a cooldown when the caller aborts the check', async () => {
+    const dir = makeTempDir();
+    const clock = { ms: Date.parse('2026-12-08T12:00:00.000Z') };
+    const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      await new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+      return releaseJson();
+    });
+    const monitor = make(dir, fetchMock, clock);
+    const controller = new AbortController();
+    const pending = monitor.status({ egress: 'actor-public', signal: controller.signal });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await pending;
+    fetchMock.mockImplementationOnce(async () => releaseJson());
+    expect((await monitor.status({ egress: 'actor-public' })).latestRelease?.version).toBe('0.2.70');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops reading an oversized release body at the cap instead of buffering it', async () => {
+    const dir = makeTempDir();
+    const clock = { ms: Date.parse('2026-12-08T12:00:00.000Z') };
+    let pulled = 0;
+    const chunk = new Uint8Array(64 * 1024).fill(0x20);
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) { pulled += chunk.byteLength; controller.enqueue(chunk); },
+    });
+    const fetchMock = vi.fn(async () => new Response(body, { status: 200 }));
+    const monitor = make(dir, fetchMock, clock);
+    const snapshot = await monitor.status({ egress: 'actor-public', refresh: true });
+    expect(snapshot.checkError).toBe('http');
+    expect(pulled).toBeLessThanOrEqual(512 * 1024 + 4 * 64 * 1024);
+  });
+
+  it('caches a negative actor-own history lookup until a run is recorded or the TTL expires', async () => {
+    const dir = makeTempDir();
+    const clock = { ms: Date.parse('2026-12-08T12:00:00.000Z') };
+    const fetchMock = vi.fn(async () => releaseJson());
+    const monitor = make(dir, fetchMock, clock);
+    const list = vi.spyOn(QueryHistoryStore.prototype, 'list');
+    try {
+      for (let i = 0; i < 4; i++) await monitor.status({ egress: 'actor-own', apifyActor: 'actorNoRuns' });
+      expect(list).toHaveBeenCalledTimes(1);
+
+      // A different actor id gets its own lookup.
+      await monitor.status({ egress: 'actor-own', apifyActor: 'otherActor' });
+      expect(list).toHaveBeenCalledTimes(2);
+
+      // Recording a run invalidates negative results.
+      await monitor.recordActorRuntime('someRecordedActor', { version: '0.2.70', baselineCatalogRevision: '2026-11-19' });
+      await monitor.status({ egress: 'actor-own', apifyActor: 'actorNoRuns' });
+      expect(list).toHaveBeenCalledTimes(3);
+      await monitor.status({ egress: 'actor-own', apifyActor: 'actorNoRuns' });
+      expect(list).toHaveBeenCalledTimes(3);
+
+      // Rebuild/clear of that actor invalidates it too, and the TTL bounds staleness.
+      await monitor.clearActorRuntime('actorNoRuns');
+      await monitor.status({ egress: 'actor-own', apifyActor: 'actorNoRuns' });
+      expect(list).toHaveBeenCalledTimes(4);
+      clock.ms += 6 * 60_000;
+      await monitor.status({ egress: 'actor-own', apifyActor: 'actorNoRuns' });
+      expect(list).toHaveBeenCalledTimes(5);
+    } finally {
+      list.mockRestore();
+    }
+  });
+});
+
 function makeSnapshot(overrides: Partial<VersionStatusSnapshot> = {}): VersionStatusSnapshot {
   return {
     pluginVersion: '0.2.40',

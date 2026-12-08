@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { atomicWriteJson, safeErrorMessage, withFileLock } from './monitor-util.js';
+import { atomicWriteJson, quarantineCorruptFile, readJsonStateFile, safeErrorMessage, withFileLock } from './monitor-util.js';
 import { safeHttpUrl } from './safe-url.js';
 import { listTrending, trendingGrowthLabel, trendingSignedGrowthLabel } from './trending.js';
 import { throwIfAborted, type Transport } from './transport.js';
@@ -540,49 +539,73 @@ export class RadarStore {
     this.filePath = join(snapshotDir, RADAR_STATE_FILE);
   }
 
+  /** Validate and normalize parsed JSON; null when the shape is not a v1 radar state. */
+  private tryNormalize(parsed: Partial<RadarScanState> | null | undefined): RadarScanState | null {
+    if (!parsed || typeof parsed !== 'object' || parsed.version !== 1 || !Array.isArray(parsed.items)) return null;
+    const items: RadarItem[] = parsed.items.filter(isPlainObject).map(rawItem => {
+      const item = rawItem as Partial<RadarItem>;
+      const firstSignal = Array.isArray(item.signals) ? item.signals[0] : undefined;
+      const burstScore = item.metrics?.burstScore ?? Math.min(100, Math.max(20, Math.round(((item.score ?? 100) / 300) * 100)));
+      const metrics: RadarMetrics = item.metrics ?? {
+        ageHours: 24,
+        ageLabel: '近期',
+        velocityLabel: firstSignal?.label ?? '实时热点',
+        burstScore,
+        trafficValue: firstSignal?.metric ?? 0,
+      };
+      const verdict: RadarVerdict = item.verdict ?? (
+        (item.resonance ?? 1) >= 2 || burstScore >= 72
+          ? 'high_value'
+          : burstScore >= 48
+            ? 'early'
+            : 'broad'
+      );
+      return sanitizeRadarItemUrls({
+        ...(item as RadarItem),
+        metrics,
+        verdict,
+      });
+    });
+    const watchPool = Array.isArray(parsed.watchPool)
+      ? parsed.watchPool.filter(isPlainObject).map(entry => sanitizeUrlField(entry as WatchPoolEntry, 'primaryUrl'))
+      : [];
+    return {
+      ...emptyRadarState(),
+      ...parsed,
+      items,
+      watchPool,
+      highValueCount: typeof parsed.highValueCount === 'number'
+        ? parsed.highValueCount
+        : items.filter(i => i.verdict === 'high_value').length,
+    };
+  }
+
+  private normalize(parsed: unknown): RadarScanState | null {
+    try { return this.tryNormalize(parsed as Partial<RadarScanState>); } catch { return null; }
+  }
+
+  /** Read-only: a missing, corrupt, or unreadable file yields an empty state in memory and never touches the file on disk. */
   async load(): Promise<RadarScanState> {
-    try {
-      const raw = await readFile(this.filePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<RadarScanState>;
-      if (parsed && parsed.version === 1 && Array.isArray(parsed.items)) {
-        const items: RadarItem[] = parsed.items.filter(isPlainObject).map(rawItem => {
-          const item = rawItem as Partial<RadarItem>;
-          const firstSignal = Array.isArray(item.signals) ? item.signals[0] : undefined;
-          const burstScore = item.metrics?.burstScore ?? Math.min(100, Math.max(20, Math.round(((item.score ?? 100) / 300) * 100)));
-          const metrics: RadarMetrics = item.metrics ?? {
-            ageHours: 24,
-            ageLabel: '近期',
-            velocityLabel: firstSignal?.label ?? '实时热点',
-            burstScore,
-            trafficValue: firstSignal?.metric ?? 0,
-          };
-          const verdict: RadarVerdict = item.verdict ?? (
-            (item.resonance ?? 1) >= 2 || burstScore >= 72
-              ? 'high_value'
-              : burstScore >= 48
-                ? 'early'
-                : 'broad'
-          );
-          return sanitizeRadarItemUrls({
-            ...(item as RadarItem),
-            metrics,
-            verdict,
-          });
-        });
-        const watchPool = Array.isArray(parsed.watchPool)
-          ? parsed.watchPool.filter(isPlainObject).map(entry => sanitizeUrlField(entry as WatchPoolEntry, 'primaryUrl'))
-          : [];
-        return {
-          ...emptyRadarState(),
-          ...parsed,
-          items,
-          watchPool,
-          highValueCount: typeof parsed.highValueCount === 'number'
-            ? parsed.highValueCount
-            : items.filter(i => i.verdict === 'high_value').length,
-        };
-      }
-    } catch { /* First scan */ }
+    const read = await readJsonStateFile(this.filePath);
+    if (read.kind === 'ok') return this.normalize(read.value) ?? emptyRadarState();
+    return emptyRadarState();
+  }
+
+  /**
+   * Load for a mutation. Only a missing file is a clean first scan. A corrupt or wrong-shape file is moved aside
+   * as `<path>.corrupt-<ts>` before an empty state is used; an unreadable file refuses the mutation.
+   */
+  private async loadForUpdate(): Promise<RadarScanState> {
+    const read = await readJsonStateFile(this.filePath);
+    if (read.kind === 'missing') return emptyRadarState();
+    if (read.kind === 'unreadable') {
+      throw new Error(`Cannot read ${RADAR_STATE_FILE}; refusing to overwrite it (${safeErrorMessage(read.error, 'read failed')}).`);
+    }
+    if (read.kind === 'ok') {
+      const state = this.normalize(read.value);
+      if (state) return state;
+    }
+    await quarantineCorruptFile(this.filePath);
     return emptyRadarState();
   }
 
@@ -593,7 +616,7 @@ export class RadarStore {
   /** Serialized read-modify-write so a long scan or analysis never overwrites Watch Pool edits made meanwhile. */
   async update(mutator: (state: RadarScanState) => RadarScanState | Promise<RadarScanState>): Promise<RadarScanState> {
     return withFileLock(this.filePath, async () => {
-      const next = await mutator(await this.load());
+      const next = await mutator(await this.loadForUpdate());
       await this.save(next);
       return next;
     });

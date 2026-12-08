@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Round-3 hardening: state preservation, partial geo refresh, Retry-After, update-check throttling
+- **Corrupt state is never silently overwritten** (`trending-monitor.json`, `radar-state.json`): only a missing file (`ENOENT`) is a clean fresh state. `load()` stays read-only (defaults in memory, file untouched); the first mutation on a file that is invalid JSON or the wrong shape moves it aside as `<file>.corrupt-<timestamp>` before resetting, and an unreadable file (e.g. `EACCES`, `EISDIR`) makes the mutation fail instead of replacing it.
+- **Multi-region partial refresh**: when one region fails, its previous items are carried forward instead of being dropped, so a recovered region is no longer reported as brand-new unread items.
+- **Monitor 429/block pause honours `Retry-After`**: cooldown is `max(30 min, Retry-After)` capped at 24 h; a later hit never shortens a longer live pause.
+- **Version check**: a failed GitHub release check (403/429/network/http) starts a persisted 15 min cooldown for automatic `/status` checks (an explicit refresh may still retry, except after a rate limit); the release body is read through the shared 512 KB capped reader; an actor-own history lookup that found no runtime is cached (5 min TTL, cleared when a runtime is recorded/cleared).
+- **MEKA baselines sync**: callers sharing one in-flight sync are ref-counted; one caller aborting no longer fails the others, and the upstream fetch is cancelled only when the last caller leaves.
+
 ### Round-2 hardening: snapshot history, drift warning placement, baselines size cap
 - **`SnapshotStore.history()`**: reads snapshot files through a bounded pool (8 at a time) and skips truncated/corrupt/wrongly-shaped or unreadable files instead of throwing, so one bad file no longer fails `trends_ask`/`trends_snapshot` or surfaces as `NETWORK_ERROR` in dsh.
 - **Actor runtime-drift warning**: now appended to `meta.warnings` (no undocumented top-level `warnings`) after the cache write, so version-drift text is never persisted in the 360-minute cache and cannot be replayed after an Actor upgrade.
