@@ -1,8 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TrendingMonitorStore, refreshMonitorRule, startTrendingScheduler } from '../src/trending-monitor.js';
+import { TRENDING_MONITOR_FILE, TrendingMonitorStore, refreshMonitorRule, startTrendingScheduler } from '../src/trending-monitor.js';
 import { createTrendingMonitorBoundary, trendingMonitorRoute } from '../src/trending-monitor-route.js';
 
 const dirs: string[] = [];
@@ -63,6 +63,47 @@ describe('refreshMonitorRule in-flight sharing', () => {
     release();
     expect((await first).snapshot.items).toHaveLength(1);
     expect(transport).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('shared in-flight abort isolation', () => {
+  it('keeps the fetch alive for a joined caller when the owner aborts, and aborts it only when all callers abort', async () => {
+    const store = new TrendingMonitorStore(await tmp('gtfa-tm-owner-abort-'));
+    const ruleId = (await store.load()).rules[0]!.id;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let upstream: AbortSignal | undefined;
+    const transport = vi.fn(async (req: { signal?: AbortSignal }) => { upstream = req.signal; await gate; return ok([{ title: 'Alpha', query: 'alpha' }]); });
+    const owner = new AbortController();
+    const joiner = new AbortController();
+    const ownerRun = refreshMonitorRule({ store, ruleId, localTransport: transport, signal: owner.signal });
+    const ownerSettled = ownerRun.catch(error => error);
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+    const joinedRun = refreshMonitorRule({ store, ruleId, localTransport: transport, signal: joiner.signal });
+    owner.abort();
+    expect(await ownerSettled).toBeDefined();
+    expect(upstream!.aborted).toBe(false);
+    release();
+    const { snapshot } = await joinedRun;
+    expect(snapshot.items).toHaveLength(1);
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    // Everyone aborting cancels the shared upstream request; a later caller starts a fresh fetch.
+    const a = new AbortController();
+    const b = new AbortController();
+    const slow = vi.fn(async (req: { signal?: AbortSignal }) => { upstream = req.signal; await new Promise((_, reject) => req.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))); return ok([]); });
+    const first = refreshMonitorRule({ store, ruleId, localTransport: slow, signal: a.signal }).catch(error => error);
+    await vi.waitFor(() => expect(slow).toHaveBeenCalledTimes(1));
+    const second = refreshMonitorRule({ store, ruleId, localTransport: slow, signal: b.signal }).catch(error => error);
+    a.abort();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(upstream!.aborted).toBe(false);
+    b.abort();
+    await Promise.all([first, second]);
+    expect(upstream!.aborted).toBe(true);
+    const fresh = vi.fn(async () => ok([{ title: 'Beta', query: 'beta' }]));
+    expect((await refreshMonitorRule({ store, ruleId, localTransport: fresh })).snapshot.items).toHaveLength(1);
+    expect(fresh).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -143,6 +184,48 @@ describe('per-rule dailyCap and pause handling', () => {
     const afterA = await refreshMonitorRule({ store, ruleId: a!.id, localTransport: good });
     expect(afterA.state.pausedUntil).toBeNull();
     expect(afterA.state.pausedReason).toBeNull();
+  });
+
+  it('does not lift a live rate-limit pause on a different failure, even from the paused rule itself', async () => {
+    const store = new TrendingMonitorStore(await tmp('gtfa-tm-pause-fail-'));
+    const [a, b] = (await store.load()).rules;
+    const paused = await refreshMonitorRule({ store, ruleId: a!.id, localTransport: vi.fn(async () => limited) });
+    const pausedUntil = paused.state.pausedUntil;
+    const networkDown = vi.fn(async () => { throw new Error('socket hang up'); });
+    const sameRuleFails = await refreshMonitorRule({ store, ruleId: a!.id, localTransport: networkDown });
+    expect(sameRuleFails.snapshot.status).toBe('error');
+    expect(sameRuleFails.snapshot.errorCode).not.toBe('RATE_LIMITED');
+    expect(sameRuleFails.state).toMatchObject({ pausedUntil, pausedRuleId: a!.id });
+    const otherRuleFails = await refreshMonitorRule({ store, ruleId: b!.id, localTransport: networkDown });
+    expect(otherRuleFails.state).toMatchObject({ pausedUntil, pausedRuleId: a!.id });
+    // An unattributed (legacy) pause is lifted by any healthy refresh.
+    await store.update(state => ({ ...state, pausedRuleId: null }));
+    const healed = await refreshMonitorRule({ store, ruleId: b!.id, localTransport: vi.fn(async () => ok([{ title: 'Alpha', query: 'alpha' }])) });
+    expect(healed.state.pausedUntil).toBeNull();
+  });
+
+  it('seeds per-rule counts from a same-day legacy global count so caps are not reset by the upgrade', async () => {
+    const dir = await tmp('gtfa-tm-legacy-');
+    const store = new TrendingMonitorStore(dir);
+    const seed = await store.load();
+    const today = new Date().toISOString().slice(0, 10);
+    const legacy = { ...seed, dailyRuns: { date: today, count: 5 } };
+    await writeFile(join(dir, TRENDING_MONITOR_FILE), JSON.stringify(legacy));
+    const loaded = await store.load();
+    expect(loaded.dailyRuns.count).toBe(5);
+    expect(loaded.dailyRuns.byRule).toEqual(Object.fromEntries(seed.rules.map(r => [r.id, 5])));
+    // A capped rule stays skipped by the scheduler after the upgrade.
+    const saved = await store.saveRule({ ...base, name: 'capped', intervalMinutes: 60, dailyCap: 3 });
+    const capped = saved.rules.find(r => r.name === 'capped')!;
+    await store.update(state => ({ ...state, dailyRuns: { ...state.dailyRuns, byRule: { ...state.dailyRuns.byRule, [capped.id]: 5 } } }));
+    const refreshed: string[] = [];
+    const stop = startTrendingScheduler({ getStore: () => store, refresh: async id => { refreshed.push(id); }, intervalMs: 10 });
+    await new Promise(resolve => setTimeout(resolve, 80));
+    stop();
+    expect(refreshed).toEqual([]);
+    // Yesterday's legacy count is discarded; a fresh day starts at zero.
+    await writeFile(join(dir, TRENDING_MONITOR_FILE), JSON.stringify({ ...seed, dailyRuns: { date: '2000-01-01', count: 9 } }));
+    expect((await store.load()).dailyRuns).toMatchObject({ count: 0, byRule: {} });
   });
 
   it('drops an expired pause on load and when the paused rule is deleted', async () => {

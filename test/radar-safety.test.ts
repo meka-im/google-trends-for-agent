@@ -131,4 +131,20 @@ describe('radar external URL safety', () => {
     expect(loaded.items[1]!.primaryUrl).toBe('https://example.com/b');
     expect(loaded.watchPool[0]!.primaryUrl).toBeUndefined();
   });
+
+  it('survives null / non-object entries in a persisted radar-state.json instead of wiping state', async () => {
+    const dir = await tmp();
+    const now = '2026-12-01T00:00:00.000Z';
+    const good = {
+      id: 'a', name: 'A', query: 'A', summary: '', category: 'tool', verdict: 'early',
+      metrics: { ageHours: 1, ageLabel: '1h', velocityLabel: 'x', burstScore: 50, trafficValue: 1 }, sources: ['hn'], resonance: 1, score: 1, isNew: false, firstSeenAt: now, discoveredAt: now,
+      primaryUrl: 'https://example.com/a', signals: [null, 'oops', { source: 'hn', label: 'ok', url: 'https://example.com/s' }],
+    };
+    await writeFile(join(dir, RADAR_STATE_FILE), JSON.stringify({ ...emptyRadarState(), items: [null, good, 7], watchPool: [null, { id: 'w', name: 'W', primaryUrl: 'javascript:1' }] }));
+    const loaded = await new RadarStore(dir).load();
+    expect(loaded.items.map(i => i.id)).toEqual(['a']);
+    expect(loaded.items[0]!.signals).toEqual([{ source: 'hn', label: 'ok', url: 'https://example.com/s' }]);
+    expect(loaded.watchPool).toHaveLength(1);
+    expect(loaded.watchPool[0]!.primaryUrl).toBeUndefined();
+  });
 });

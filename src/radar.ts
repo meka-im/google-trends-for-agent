@@ -53,7 +53,12 @@ function huggingFaceUrl(id: string, kind: 'model' | 'space'): string | undefined
   return safeHttpUrl(`https://huggingface.co/${kind === 'space' ? 'spaces/' : ''}${path}`);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function sanitizeUrlField<T extends object>(value: T, key: 'primaryUrl' | 'url'): T {
+  if (!isPlainObject(value)) return value;
   const record = value as Record<string, unknown>;
   if (!(key in record)) return value;
   const { [key]: raw, ...rest } = record;
@@ -65,7 +70,7 @@ function sanitizeUrlField<T extends object>(value: T, key: 'primaryUrl' | 'url')
 function sanitizeRadarItemUrls(item: RadarItem): RadarItem {
   const next = sanitizeUrlField(item, 'primaryUrl');
   return Array.isArray(next.signals)
-    ? { ...next, signals: next.signals.map(signal => sanitizeUrlField(signal, 'url')) }
+    ? { ...next, signals: next.signals.filter(isPlainObject).map(signal => sanitizeUrlField(signal, 'url')) }
     : next;
 }
 
@@ -540,7 +545,7 @@ export class RadarStore {
       const raw = await readFile(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<RadarScanState>;
       if (parsed && parsed.version === 1 && Array.isArray(parsed.items)) {
-        const items: RadarItem[] = parsed.items.map(rawItem => {
+        const items: RadarItem[] = parsed.items.filter(isPlainObject).map(rawItem => {
           const item = rawItem as Partial<RadarItem>;
           const firstSignal = Array.isArray(item.signals) ? item.signals[0] : undefined;
           const burstScore = item.metrics?.burstScore ?? Math.min(100, Math.max(20, Math.round(((item.score ?? 100) / 300) * 100)));
@@ -565,7 +570,7 @@ export class RadarStore {
           });
         });
         const watchPool = Array.isArray(parsed.watchPool)
-          ? parsed.watchPool.map(entry => sanitizeUrlField(entry as WatchPoolEntry, 'primaryUrl'))
+          ? parsed.watchPool.filter(isPlainObject).map(entry => sanitizeUrlField(entry as WatchPoolEntry, 'primaryUrl'))
           : [];
         return {
           ...emptyRadarState(),

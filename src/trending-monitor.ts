@@ -159,6 +159,21 @@ function sanitizeRunsByRule(raw: unknown): Record<string, number> {
   return out;
 }
 
+/**
+ * Same-day state written before per-rule tracking has only a global `count`. Seed every known rule with it
+ * (conservative: attribution is unknown) so upgrading mid-day never resets any rule's daily cap to zero.
+ */
+function loadDailyRuns(raw: Partial<TrendingMonitorState['dailyRuns']>, rules: readonly { id?: unknown }[], today: string): TrendingMonitorState['dailyRuns'] {
+  const count = typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count > 0 ? Math.floor(raw.count) : 0;
+  const hasByRule = raw.byRule !== null && typeof raw.byRule === 'object' && !Array.isArray(raw.byRule);
+  if (hasByRule) return { date: today, count, byRule: sanitizeRunsByRule(raw.byRule) };
+  const byRule: Record<string, number> = {};
+  if (count > 0) {
+    for (const rule of rules) if (rule && typeof rule.id === 'string') byRule[rule.id] = count;
+  }
+  return { date: today, count, byRule };
+}
+
 /** Runs recorded today for one rule; used by the scheduler to enforce `rule.dailyCap` per rule. */
 export function dailyRunsForRule(state: TrendingMonitorState, ruleId: string): number {
   return state.dailyRuns.byRule?.[ruleId] ?? 0;
@@ -177,11 +192,7 @@ export class TrendingMonitorStore {
       if (parsed && parsed.version === 1 && Array.isArray(parsed.rules)) {
         const today = new Date().toISOString().slice(0, 10);
         const dailyRuns: TrendingMonitorState['dailyRuns'] = parsed.dailyRuns?.date === today
-          ? {
-            date: today,
-            count: Number.isFinite(parsed.dailyRuns.count) ? parsed.dailyRuns.count : 0,
-            byRule: sanitizeRunsByRule(parsed.dailyRuns.byRule),
-          }
+          ? loadDailyRuns(parsed.dailyRuns, parsed.rules, today)
           : { date: today, count: 0, byRule: {} };
         const pauseActive = typeof parsed.pausedUntil === 'string' && Date.parse(parsed.pausedUntil) > Date.now();
         return {
@@ -287,32 +298,55 @@ export interface RefreshRuleOptions {
 
 type RefreshOutcome = { state: TrendingMonitorState; snapshot: TrendingRuleSnapshot };
 
+interface Flight {
+  promise: Promise<RefreshOutcome>;
+  /** Signal handed to the shared upstream fetch; aborted only once every attached caller has aborted. */
+  controller: AbortController;
+  callers: number;
+}
+
 /** Process-wide in-flight refreshes keyed by state file + rule, shared by the scheduler and manual route. */
-const inFlightRefreshes = new Map<string, Promise<RefreshOutcome>>();
+const inFlightRefreshes = new Map<string, Flight>();
 
 function abortError(signal: AbortSignal): unknown {
   return signal.reason ?? Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
 }
 
+/** Attach one caller to a flight: its own abort rejects only its promise, and cancels the fetch only when it was the last caller. */
+function attachToFlight(flight: Flight, signal: AbortSignal | undefined): Promise<RefreshOutcome> {
+  flight.callers++;
+  if (!signal) return flight.promise;
+  return new Promise<RefreshOutcome>((resolve, reject) => {
+    let settled = false;
+    const finish = (settle: () => void) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      settle();
+    };
+    const onAbort = () => finish(() => {
+      flight.callers--;
+      if (flight.callers <= 0) flight.controller.abort(signal.reason);
+      reject(abortError(signal));
+    });
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    flight.promise.then(value => finish(() => resolve(value)), error => finish(() => reject(error)));
+  });
+}
+
 export async function refreshMonitorRule(options: RefreshRuleOptions): Promise<RefreshOutcome> {
   const key = `${options.store.filePath}\u0000${options.ruleId}`;
   const existing = inFlightRefreshes.get(key);
-  if (existing) {
-    // Join the running fetch instead of issuing an overlapping upstream request for the same rule.
-    const joinSignal = options.signal;
-    if (!joinSignal) return existing;
-    throwIfAborted(joinSignal);
-    return new Promise<RefreshOutcome>((resolve, reject) => {
-      const onAbort = () => reject(abortError(joinSignal));
-      joinSignal.addEventListener('abort', onAbort, { once: true });
-      existing.then(resolve, reject).finally(() => joinSignal.removeEventListener('abort', onAbort));
-    });
-  }
-  const run = runRefresh(options);
-  inFlightRefreshes.set(key, run);
-  const clear = () => { if (inFlightRefreshes.get(key) === run) inFlightRefreshes.delete(key); };
-  run.then(clear, clear);
-  return run;
+  // Join the running fetch instead of issuing an overlapping upstream request for the same rule.
+  if (existing && !existing.controller.signal.aborted) return attachToFlight(existing, options.signal);
+  const controller = new AbortController();
+  const flight: Flight = { controller, callers: 0, promise: undefined as unknown as Promise<RefreshOutcome> };
+  flight.promise = runRefresh({ ...options, signal: controller.signal });
+  inFlightRefreshes.set(key, flight);
+  const clear = () => { if (inFlightRefreshes.get(key) === flight) inFlightRefreshes.delete(key); };
+  flight.promise.then(clear, clear);
+  return attachToFlight(flight, options.signal);
 }
 
 async function runRefresh(options: RefreshRuleOptions): Promise<RefreshOutcome> {
@@ -434,8 +468,8 @@ async function runRefresh(options: RefreshRuleOptions): Promise<RefreshOutcome> 
         pausedReason: errorMessage ?? 'Google Trends rate limit reached; auto-poll paused for 30 minutes.',
         pausedRuleId: rule.id,
       };
-    } else if (livePauseActive && live.pausedRuleId !== rule.id) {
-      // Another rule's rate-limit backoff protects the shared egress IP; one rule's success must not lift it.
+    } else if (livePauseActive && !(status !== 'error' && (!live.pausedRuleId || live.pausedRuleId === rule.id))) {
+      // Another rule's success, or any failed refresh, must not lift a live rate-limit backoff on the shared egress IP.
       pause = { pausedUntil: live.pausedUntil!, pausedReason: live.pausedReason ?? null, pausedRuleId: live.pausedRuleId ?? null };
     } else {
       pause = { pausedUntil: null, pausedReason: null, pausedRuleId: null };

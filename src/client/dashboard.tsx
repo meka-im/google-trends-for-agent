@@ -345,6 +345,10 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
   const [radarMode, setRadarMode] = useState<'radar' | 'monitor'>('radar');
   const [radarUnread, setRadarUnread] = useState(0), [monitorUnread, setMonitorUnread] = useState(0);
   const trendingUnread = radarUnread + monitorUnread;
+  // Panels report fresher counts than any cached GET; bumping the epoch makes an older in-flight badge read drop its result.
+  const badgeEpoch = useRef(0);
+  const reportRadarUnread = useCallback((count: number) => { badgeEpoch.current++; setRadarUnread(count); }, []);
+  const reportMonitorUnread = useCallback((count: number) => { badgeEpoch.current++; setMonitorUnread(count); }, []);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const versionAbort = useRef<AbortController | null>(null);
   const keywordInput = useRef<HTMLInputElement>(null);
@@ -391,14 +395,16 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
   useEffect(() => {
     if (tab === 'trending') return;
     const abort = new AbortController();
+    const epoch = badgeEpoch.current;
+    const stale = () => abort.signal.aborted || badgeEpoch.current !== epoch;
     void readCachedState('api/gtfa.trending', abort.signal).then(state => {
-      if (abort.signal.aborted || !state?.snapshots || typeof state.snapshots !== 'object') return;
+      if (stale() || !state?.snapshots || typeof state.snapshots !== 'object') return;
       const total = Object.values(state.snapshots as Record<string, { unreadCount?: number }>)
         .reduce((sum, snap) => sum + (Number.isFinite(snap?.unreadCount) ? snap.unreadCount! : 0), 0);
       setMonitorUnread(total);
     });
     void readCachedState('api/gtfa.radar', abort.signal).then(state => {
-      if (abort.signal.aborted || !state) return;
+      if (stale() || !state) return;
       const count = Number(state.highValueCount) || Number(state.resonanceCount) || 0;
       setRadarUnread(count);
     });
@@ -581,8 +587,8 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
             <button type="button" aria-pressed={radarMode === 'monitor'} onClick={() => setRadarMode('monitor')}>{t('dashRadarMonitor')}{monitorUnread > 0 ? <small>{monitorUnread}</small> : null}</button>
           </div>
         </div>
-        {tab === 'trending' && radarMode === 'radar' ? <NewTermRadar t={t} isZh={isZh} onDrillDown={drillDownFromTrending} onCompareTerms={compareTermsFromRadar} onBadgeChange={setRadarUnread} /> : null}
-        {tab === 'trending' && radarMode === 'monitor' ? <TrendingMonitor t={t} isZh={isZh} onDrillDown={drillDownFromTrending} onUnreadChange={setMonitorUnread} /> : null}
+        {tab === 'trending' && radarMode === 'radar' ? <NewTermRadar t={t} isZh={isZh} onDrillDown={drillDownFromTrending} onCompareTerms={compareTermsFromRadar} onBadgeChange={reportRadarUnread} /> : null}
+        {tab === 'trending' && radarMode === 'monitor' ? <TrendingMonitor t={t} isZh={isZh} onDrillDown={drillDownFromTrending} onUnreadChange={reportMonitorUnread} /> : null}
       </section>
       <section id="gd-panel-records" role="tabpanel" aria-labelledby="gd-tab-records" hidden={tab !== 'records'}>
         <div className="gd-records-bar">

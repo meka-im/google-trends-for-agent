@@ -268,7 +268,9 @@ describe('Trending Now monitor', () => {
     let seen: AbortSignal | undefined;
     const transport = vi.fn(async (req: { signal?: AbortSignal }) => { seen = req.signal; controller.abort(); throw Object.assign(new Error('aborted'), { name: 'AbortError' }); });
     await expect(refreshMonitorRule({ store, ruleId, localTransport: transport, signal: controller.signal })).rejects.toThrow();
-    expect(seen).toBe(controller.signal);
+    // The shared in-flight fetch owns a derived signal that is aborted once its (only) caller aborts.
+    expect(seen).toBeInstanceOf(AbortSignal);
+    expect(seen!.aborted).toBe(true);
     await store.save(await store.load());
     const { readdir } = await import('node:fs/promises');
     expect((await readdir(dir)).filter(name => name.endsWith('.tmp'))).toEqual([]);
