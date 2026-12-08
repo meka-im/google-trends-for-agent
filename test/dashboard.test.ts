@@ -152,7 +152,7 @@ describe('dsh query history and dashboard', () => {
     expect(names).toContain(`${kept.id}.meta.json`);
     expect(await h.store.list()).toHaveLength(2);
   });
-  it('never lets orphaned artifacts push the journal past the 1,000-entry budget, even when fresh', async () => {
+  it('with a full 1,000-entry journal, evicts stale orphans but never a fresh result awaiting its metadata', async () => {
     const h = await host();
     const options = { tool: 'trends_snapshot' as const, input: { term: 'ChatGPT' }, result: { ok: true, status: 'ok' }, source: 'manual' as const, egress: 'local' as const, defaultGeo: 'US' };
     const seed = await h.store.save({ ...options, startedAt: 0 });
@@ -163,12 +163,16 @@ describe('dsh query history and dashboard', () => {
         await writeFile(join(h.store.directory, `${id}.json`), '{}');
       }));
     }
-    const orphans = Array.from({ length: 3 }, () => randomUUID());
-    for (const id of orphans) await writeFile(join(h.store.directory, `${id}.json`), '{}');
+    const [fresh, stale] = [randomUUID(), randomUUID()];
+    await writeFile(join(h.store.directory, `${fresh}.json`), '{}');
+    await writeFile(join(h.store.directory, `${stale}.json`), '{}');
+    const longAgo = new Date(Date.now() - 3_600_000);
+    await utimes(join(h.store.directory, `${stale}.json`), longAgo, longAgo);
     await h.store.save({ ...options, startedAt: Date.now() });
-    const ids = new Set((await readdir(h.store.directory)).map(name => name.slice(0, 36)));
-    expect(ids.size).toBe(1000);
-    for (const id of orphans) expect(ids.has(id)).toBe(false);
+    const names = await readdir(h.store.directory);
+    expect(names).toContain(`${fresh}.json`);
+    expect(names).not.toContain(`${stale}.json`);
+    expect(await h.store.list()).toHaveLength(1000);
   });
   it('records the actual Trending Now countries rather than the default query region', async () => {
     const h = await host();

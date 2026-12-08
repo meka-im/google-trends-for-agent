@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { anyAbortSignal } from '../src/abort-signal.js';
 
@@ -51,5 +53,18 @@ describe('anyAbortSignal', () => {
     const timed = anyAbortSignal([live.signal, AbortSignal.timeout(10)]);
     await new Promise(resolve => timed.addEventListener('abort', resolve, { once: true }));
     expect((timed.reason as Error).name).toBe('TimeoutError');
+  });
+
+  it('fallback keeps the combined signal live across garbage collection', async () => {
+    withoutNativeAny();
+    setFlagsFromString('--expose-gc');
+    const gc = (globalThis as { gc?: () => void }).gc ?? (runInNewContext('gc') as () => void);
+    const source = new AbortController();
+    const other = new AbortController();
+    const combined = anyAbortSignal([source.signal, other.signal]);
+    for (let i = 0; i < 5; i++) { gc(); await new Promise(resolve => setTimeout(resolve, 5)); }
+    source.abort(new Error('cancelled after gc'));
+    expect(combined.aborted).toBe(true);
+    expect((combined.reason as Error).message).toBe('cancelled after gc');
   });
 });

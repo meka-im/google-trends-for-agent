@@ -7,7 +7,7 @@
 - **`diffTrendsNow`**: a geo whose previous or current snapshot errored is returned with empty diffs and `skipped: 'error'` instead of being diffed as empty (no false `removed`/`added` spikes).
 - **Dashboard quick rule controls**: interval / Actor-fallback toggles are serialized against the latest confirmed rule, so two rapid toggles keep both changes, and a failed save shows in the page error banner instead of an unhandled rejection.
 - **Node >= 20.0**: all `AbortSignal.any` uses go through `anyAbortSignal` (`src/abort-signal.ts`), which falls back to a listener-based controller on Node 20.0-20.2 where `AbortSignal.any` is undefined.
-- **Query history**: saving also sweeps orphaned `<id>.json` / `<id>.volume.json` / corrupt `<id>.meta.json` files (older than 60 s, or beyond the 1,000-entry budget by oldest mtime) so crashes cannot grow the journal directory unbounded.
+- **Query history**: saving also sweeps orphaned `<id>.json` / `<id>.volume.json` / corrupt `<id>.meta.json` files older than 60 s (fresh files of a concurrent writer are never touched) so crashes cannot grow the journal directory unbounded.
 
 ### Round-3 hardening: state preservation, partial geo refresh, Retry-After, update-check throttling
 - **Corrupt state is never silently overwritten** (`trending-monitor.json`, `radar-state.json`): only a missing file (`ENOENT`) is a clean fresh state. `load()` stays read-only (defaults in memory, file untouched); the first mutation on a file that is invalid JSON or the wrong shape moves it aside as `<file>.corrupt-<timestamp>` before resetting, and an unreadable file (e.g. `EACCES`, `EISDIR`) makes the mutation fail instead of replacing it.

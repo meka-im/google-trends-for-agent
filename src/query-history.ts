@@ -30,7 +30,7 @@ function extractDailyVolume(result: Record<string, unknown>, checks?: readonly V
 const queues = new Map<string, Promise<unknown>>();
 const VOLUME_SUFFIX = '.volume.json';
 const FILE_SUFFIXES = ['.json', '.meta.json', VOLUME_SUFFIX];
-/** Files without a valid `.meta.json` younger than this are left alone (a concurrent writer may still be mid-save). */
+/** Files without a valid `.meta.json` younger than this are never swept (a concurrent writer may still be mid-save). */
 const ORPHAN_GRACE_MS = 60_000;
 const ARTIFACT_NAME = /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\.meta|\.volume)?\.json$/;
 
@@ -160,8 +160,8 @@ export class QueryHistoryStore {
   }
   /**
    * Delete artifacts (`<id>.json`, `<id>.volume.json`, corrupt `<id>.meta.json`) that have no valid metadata, e.g. left by a crash
-   * between writing the result and its metadata. Fresh files get a grace period; if more than the remaining budget survive it,
-   * the oldest by mtime go first so the directory can never grow past HISTORY_LIMIT entries.
+   * between writing the result and its metadata. Only files older than ORPHAN_GRACE_MS are removed, so another process that has
+   * just written `<id>.json` and not yet its metadata never loses its result; anything left over is swept by a later save.
    */
   private async sweepOrphans(valid: ReadonlySet<string>): Promise<void> {
     let names: string[];
@@ -172,20 +172,17 @@ export class QueryHistoryStore {
       const id = ARTIFACT_NAME.exec(name)?.[1];
       if (id && !valid.has(id)) orphanIds.add(id);
     }
-    if (orphanIds.size === 0) return;
-    const newest = new Map<string, number>();
+    const now = Date.now();
+    const expired: string[] = [];
     for (const id of orphanIds) {
-      let mtime = 0;
+      let newest = 0;
       for (const suffix of FILE_SUFFIXES) {
-        try { mtime = Math.max(mtime, (await stat(join(this.directory, `${id}${suffix}`))).mtimeMs); }
+        try { newest = Math.max(newest, (await stat(join(this.directory, `${id}${suffix}`))).mtimeMs); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       }
-      newest.set(id, mtime);
+      if (now - newest > ORPHAN_GRACE_MS) expired.push(id);
     }
-    const now = Date.now();
-    const budget = Math.max(0, HISTORY_LIMIT - valid.size);
-    const ordered = [...newest].sort((a, b) => b[1] - a[1]);
-    await this.remove(ordered.filter(([, mtime], index) => now - mtime > ORPHAN_GRACE_MS || index >= budget).map(([id]) => id));
+    await this.remove(expired);
   }
   async save(options: {
     tool: QueryToolName; input: Record<string, unknown>; result: Record<string, unknown>;
