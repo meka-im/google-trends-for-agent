@@ -225,12 +225,11 @@ export async function applySnapshotMultiTierCalibration(
   }
 
   const calibration = volumeCalibration([estimate]);
-  const rescuedByMultiTier = !unreliableVerdict &&
-    (env.traffic.average === null || rounds.length > 1) &&
+  const unifiedCalibration = !unreliableVerdict &&
     estimate.traffic.average !== null &&
     Boolean(estimate.anchor);
 
-  if (!rescuedByMultiTier || !estimate.anchor) {
+  if (!unifiedCalibration || !estimate.anchor) {
     const elevatedError = env.error
       ? undefined
       : followStopError
@@ -240,7 +239,7 @@ export async function applySnapshotMultiTierCalibration(
             error: followStopError,
           }
         : undefined;
-    const calibrationUnavailable = unreliableVerdict || (!rescuedByMultiTier &&
+    const calibrationUnavailable = unreliableVerdict || (!unifiedCalibration &&
       !estimate.anchor &&
       !estimate.range &&
       calibration.status === 'unavailable' &&
@@ -320,14 +319,15 @@ export async function applySnapshotMultiTierCalibration(
   }
 
   const upgradedTraffic = estimate.traffic;
-  const anchorPts = rounds.length > 1 ? (secondBatch.get(normalizeTerm(estimate.anchor.term)) ?? []) : [];
   const rescuedWithRound2 = rounds.length > 1 && hasRound2Settled;
-  const termMarked = rescuedWithRound2 ? markGaps(second, volFilter) : [];
-  const anchorMarked = rescuedWithRound2 ? markGaps(anchorPts, volFilter) : [];
-  const settledTerm = rescuedWithRound2 ? settledPoints(termMarked, volFilter) : [];
-  const settledAnchorByTime = rescuedWithRound2
-    ? new Map(settledPoints(anchorMarked, volFilter).map(p => [Date.parse(p.time), p]))
-    : new Map<number, CalibrationPoint & GapPoint>();
+  const termPts = rescuedWithRound2 ? second : targetPts;
+  const anchorPts = rescuedWithRound2
+    ? (secondBatch.get(normalizeTerm(estimate.anchor.term)) ?? [])
+    : refPts;
+  const termMarked = markGaps(termPts, volFilter);
+  const anchorMarked = markGaps(anchorPts, volFilter);
+  const settledTerm = settledPoints(termMarked, volFilter);
+  const settledAnchorByTime = new Map(settledPoints(anchorMarked, volFilter).map(p => [Date.parse(p.time), p]));
   const paired = settledTerm.flatMap(t => {
     const a = settledAnchorByTime.get(Date.parse(t.time));
     return a && a.value > 0 && !t.gap && !a.gap ? [{ term: t, anchor: a }] : [];
@@ -352,9 +352,11 @@ export async function applySnapshotMultiTierCalibration(
     term: estimate.anchor.term,
     dailySearches: estimate.anchor.dailySearches,
     tolerance: estimate.anchor.tolerance,
-    level: rescuedWithRound2 ? (settledAnchorMean !== null ? round2(settledAnchorMean) : null) : env.anchor.level,
-    ratio: rescuedWithRound2 ? (settledRatio ?? fallbackRatio) : (env.anchor.ratio ?? fallbackRatio),
-    note: 'Multi-tier MEKA anchor calibration estimate; not measured volume',
+    level: settledAnchorMean !== null ? round2(settledAnchorMean) : null,
+    ratio: settledRatio ?? fallbackRatio,
+    note: rescuedWithRound2
+      ? 'Multi-tier MEKA anchor calibration estimate; not measured volume'
+      : env.anchor.note,
   };
 
   const upgradedStatus = rescuedWithRound2 && env.status === 'no_data' ? 'ok' as const : env.status;
@@ -369,17 +371,15 @@ export async function applySnapshotMultiTierCalibration(
       calibrationStatus: 'ok' as const,
     },
   };
-  const upgradedSeries = rescuedWithRound2
-    ? {
-        points: termMarked.map((p, i) => ({
-          t: p.time,
-          score: p.value,
-          traffic: p.gap ? 0 : (estimate.points[i]?.value ?? null),
-          ...(p.gap ? { gap: true as const } : {}),
-        })),
-        anchorPoints: anchorMarked.map(p => ({ t: p.time, score: p.value })),
-      }
-    : env.series;
+  const upgradedSeries = {
+    points: termMarked.map((p, i) => ({
+      t: p.time,
+      score: p.value,
+      traffic: p.gap ? 0 : (estimate.points[i]?.value ?? null),
+      ...(p.gap ? { gap: true as const } : {}),
+    })),
+    anchorPoints: anchorMarked.map(p => ({ t: p.time, score: p.value })),
+  };
   const upgradedSummary = formatSnapshotSummary(
     snap.term,
     upgradedStatus,

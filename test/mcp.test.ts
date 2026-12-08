@@ -35,7 +35,7 @@ describe('MCP offline', () => {
     expect(tools.find(t => t.name === 'trends_ask')!.description).toMatch(/Breakout.*full=true/s);
     expect(tools.find(t => t.name === 'trends_snapshot')!.description).toMatch(/svg=true.*points=true.*estDaily is always null.*trends_compare\(\.\.\., calibrate: true\)/s);
     expect(tools.find(t => t.name === 'trends_compare')!.description).toMatch(/estDaily is null/);
-    expect(tools.find(t => t.name === 'trends_now')!.description).toMatch(/Supported geos: .*SG/);
+    expect(tools.find(t => t.name === 'trends_now')!.description).toMatch(/Supported geos: .*SG.*growthLabel.*1000%\+/s);
     const compare = tools.find(t => t.name === 'trends_compare')!;
     expect((compare.inputSchema.properties as Record<string, unknown>).keywords).toMatchObject({ minItems: 1, maxItems: 5 });
   });
@@ -101,7 +101,8 @@ describe('MCP offline', () => {
     expect(r.structuredContent).toMatchObject({ ok: true, schemaVersion: SCHEMA_VERSION, status: 'ok', hours: 24, geos: ['SG'], summary: { geos: 1, ok: 1, failed: 0 } });
     const sg = (r.structuredContent!.byGeo as { geo: string; ok: boolean; items: Record<string, unknown>[] }[])[0];
     expect(sg.geo).toBe('SG'); expect(sg.items.length).toBe(3);
-    expect(Object.keys(sg.items[0]).sort()).toEqual(['active', 'categories', 'endedAt', 'growthPct', 'link', 'newsCount', 'query', 'rank', 'relatedQueries', 'relatedQueriesTotal', 'startedAt', 'title', 'traffic', 'trafficLabel'].sort());
+    expect(Object.keys(sg.items[0]).sort()).toEqual(['active', 'categories', 'endedAt', 'growthCapped', 'growthLabel', 'growthPct', 'link', 'newsCount', 'query', 'rank', 'relatedQueries', 'relatedQueriesTotal', 'startedAt', 'title', 'traffic', 'trafficLabel'].sort());
+    expect(sg.items[0]).toMatchObject({ growthPct: 1000, growthLabel: '1000%+', growthCapped: true });
     expect((sg.items[0].relatedQueries as unknown[]).length).toBeLessThanOrEqual(5);
     expect(sg.items[0].relatedQueriesTotal as number).toBeGreaterThan(5);
     expect(JSON.parse((r.content as { text: string }[])[0].text)).toEqual(r.structuredContent);

@@ -9,11 +9,13 @@ export const TRENDING_CATEGORIES: Record<number, string> = {
   10: 'Law and Government', 11: 'Other', 13: 'Pets and Animals', 14: 'Politics', 15: 'Science',
   16: 'Shopping', 17: 'Sports', 18: 'Technology', 19: 'Travel and Transportation', 20: 'Climate',
 };
+export const TRENDING_GROWTH_CAP_PCT = 1000;
 export type TrendingHours = 4 | 24 | 48 | 168;
 export interface TrendingInput { geo: string; hours?: TrendingHours; lang?: string; minVolume?: number; categories?: number[]; limit?: number }
 export interface TrendingItem {
   rank: number; title: string; query: string; geo: string; volume: number; volumeLabel: string;
-  growthPct: number; categoryIds: number[]; categories: string[]; startedAt: string; endedAt: string | null;
+  growthPct: number; growthLabel: string; growthCapped: boolean;
+  categoryIds: number[]; categories: string[]; startedAt: string; endedAt: string | null;
   active: boolean; relatedQueries: string[]; newsCount: number;
 }
 export interface TrendingResponse {
@@ -24,6 +26,9 @@ export interface TrendingResponse {
 export interface TrendingOptions extends RateLimitOptions { transport?: Transport; limiter?: RateLimiter; timeoutMs?: number; maxRetries?: number; stopOnBlocked?: boolean; signal?: AbortSignal; timeoutSurface?: TimeoutSurface }
 export function trendingVolumeLabel(volume: number): string {
   return `${volume >= 1e6 ? `${volume / 1e6}M` : volume >= 1000 ? `${volume / 1000}K` : volume}+`;
+}
+export function trendingGrowthLabel(growthPct: number): string {
+  return growthPct >= TRENDING_GROWTH_CAP_PCT ? '1000%+' : `${growthPct}%`;
 }
 const TRENDING_PAGE_URL = 'https://trends.google.com/trending';
 const TRENDING_TIMEOUT_MS = 15_000;
@@ -76,8 +81,10 @@ export function parseTrendingResponse(body: string): TrendingItem[] {
         !Array.isArray(row[9]) || !row[9].every((q: unknown) => typeof q === 'string') ||
         !Array.isArray(row[10]) || !row[10].every((id: unknown) => Number.isInteger(id)) || typeof row[12] !== 'string') throw new Error('invalid Trending Now item');
       const endedAt = row[4] == null ? null : iso(Array.isArray(row[4]) ? row[4][0] : row[4]);
+      const growthPct = row[8];
       return { rank: index + 1, title: row[0], query: row[12], geo: row[2], volume: row[6], volumeLabel: trendingVolumeLabel(row[6]),
-        growthPct: row[8], categoryIds: row[10], categories: row[10].map((id: number) => TRENDING_CATEGORIES[id] ?? `Category ${id}`),
+        growthPct, growthLabel: trendingGrowthLabel(growthPct), growthCapped: growthPct >= TRENDING_GROWTH_CAP_PCT,
+        categoryIds: row[10], categories: row[10].map((id: number) => TRENDING_CATEGORIES[id] ?? `Category ${id}`),
         startedAt: iso(row[3]?.[0]), endedAt, active: endedAt === null, relatedQueries: row[9], newsCount: Array.isArray(row[11]) ? row[11].length : 0 };
     });
   } catch (error) {
@@ -165,7 +172,7 @@ export function diffTrending(prev: TrendingResponse, next: TrendingResponse): { 
 export interface TrendsNowItem {
   rank: number; title: string; query: string;
   traffic?: number; trafficLabel?: string; volume?: number; volumeLabel?: string;
-  growthPct: number; startedAt: string; endedAt: string | null; active: boolean;
+  growthPct: number; growthLabel?: string; growthCapped?: boolean; startedAt: string; endedAt: string | null; active: boolean;
   categories?: string[]; categoryIds?: number[]; relatedQueries?: string[]; newsCount?: number; link?: string;
 }
 /** One country block from the MCP `trends_now` envelope. */
@@ -179,10 +186,13 @@ export interface TrendsNowEnvelope { hours?: number; byGeo: TrendsNowByGeo[] }
 /** Map one MCP item onto a library TrendingItem (traffic/trafficLabel → volume/volumeLabel). */
 export function trendsNowItemToTrendingItem(item: TrendsNowItem, geo: string): TrendingItem {
   const volume = item.volume ?? item.traffic ?? 0;
+  const growthCapped = item.growthCapped ?? item.growthPct >= TRENDING_GROWTH_CAP_PCT;
+  const growthLabel = item.growthLabel ?? trendingGrowthLabel(item.growthPct);
   return {
     rank: item.rank, title: item.title, query: item.query, geo, volume,
     volumeLabel: item.volumeLabel ?? item.trafficLabel ?? String(volume),
-    growthPct: item.growthPct, categoryIds: item.categoryIds ?? [], categories: item.categories ?? [],
+    growthPct: item.growthPct, growthLabel, growthCapped,
+    categoryIds: item.categoryIds ?? [], categories: item.categories ?? [],
     startedAt: item.startedAt, endedAt: item.endedAt, active: item.active,
     relatedQueries: item.relatedQueries ?? [], newsCount: item.newsCount ?? 0,
   };

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.69 — 2026-12-08
+
+### Unified Round-1/Round-2 snapshot calibration & `trends_now` 1000% cap clarity
+- **Unify `trends_snapshot` top-level `traffic` with `calibration.series[0].traffic` & `compare.batchVolume` (R2)**: In `applySnapshotMultiTierCalibration` (`src/snapshot-calibration.ts`), unify Round-1 and Round-2 calibration whenever `!unreliableVerdict && estimate.traffic.average !== null && Boolean(estimate.anchor)`—syncing top-level `traffic`, `traffic7d` (on `now 7-d`), `anchor.level`/`ratio` (from settled-paired points while preserving Round-1 `env.anchor.note`), `series.points[i].traffic`, `summary`, and `verdict.basis`, while keeping chart file re-rendering scoped to `rescuedWithRound2`.
+- **`trends_now` `growthPct` 1000% cap clarity (R3)**: Export `TRENDING_GROWTH_CAP_PCT = 1000` and `trendingGrowthLabel()` (`"1000%+"` when `>= 1000`, otherwise `"<N>%"`), add `growthLabel` and `growthCapped` to `TrendingItem` (`src/trending.ts`), emit `growthLabel` and optional `growthCapped: true` in `nowEnvelope` / `projectNowEnvelope` and explain the upstream 1000% cap in `trendingDoc()` (`src/tools.ts`), add `growthLabel` after `growthPct` in `gtfa now --format csv` (`src/trending-cli.ts`), and update `docs/mcp-api.md`, `docs/reference.md`, and `dsh/skill.md`.
+- **Actor cache schema v5**: Bump `ACTOR_CACHE_SCHEMA_VERSION = 5` (`src/actor-on-demand.ts`) to cleanly invalidate cached v4 `trends_snapshot` and `trends_now` envelopes.
+
 ## 0.2.68 — 2026-12-07
 
 ### Unified verdict, multi-tier calibration & compact output contracts

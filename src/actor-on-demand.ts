@@ -258,7 +258,7 @@ export function rewriteActorErrorMessage(result: Record<string, unknown>): Recor
   return { ...result, error: { ...err, message: nextMessage } };
 }
 
-export const ACTOR_CACHE_SCHEMA_VERSION = 4;
+export const ACTOR_CACHE_SCHEMA_VERSION = 5;
 
 function canonicalizeCacheInput(name: GtfaTool['name'], input: Record<string, unknown>, geo: string, calibrates: boolean, cloudSettings: Record<string, unknown>) {
   const { fresh: _fresh, timeoutMs: _timeoutMs, svg: _svg, points: _points, full: _full, relatedLimit: _relatedLimit, ...rest } = input;

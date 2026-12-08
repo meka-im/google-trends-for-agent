@@ -8,7 +8,7 @@ import { estimateBatch } from '../src/dashboard-batch.js';
 import { SPARSE_SHORT_WINDOW_WARNING } from '../src/gaps.js';
 import type { SavedQuery } from '../src/query-history-types.js';
 import type { TermSnapshot } from '../src/snapshot.js';
-import { compareEnvelope, createTools, nowEnvelope } from '../src/tools.js';
+import { compareEnvelope, createTools, nowEnvelope, projectNowEnvelope } from '../src/tools.js';
 import type { Transport } from '../src/transport.js';
 import { VERDICT_RULE_VERSION, verdictFor } from '../src/trends-snapshot.js';
 import { validateTerms } from '../src/validate.js';
@@ -393,6 +393,8 @@ describe('P4: compact trends_now (relatedLimit default 5, full escape hatch, Act
       volume: 20000,
       volumeLabel: '20K+',
       growthPct: 120,
+      growthLabel: '120%',
+      growthCapped: false,
       categoryIds: [18],
       categories: ['Technology'],
       startedAt: '2026-11-18T00:00:00.000Z',
@@ -413,8 +415,30 @@ describe('P4: compact trends_now (relatedLimit default 5, full escape hatch, Act
     const compact = nowEnvelope(res, 24);
     expect(compact.byGeo[0]!.items[0]!.relatedQueries).toEqual(['q1', 'q2', 'q3', 'q4', 'q5']);
     expect(compact.byGeo[0]!.items[0]!.relatedQueriesTotal).toBe(8);
+    expect(compact.byGeo[0]!.items[0]!.growthLabel).toBe('120%');
+    expect(compact.byGeo[0]!.items[0]).not.toHaveProperty('growthCapped');
     expect(compact.byGeo[0]!.items[1]!.relatedQueries).toEqual(['q1', 'q2', 'q3']);
     expect(compact.byGeo[0]!.items[1]).not.toHaveProperty('relatedQueriesTotal');
+
+    const cappedRes = [{
+      ...res[0]!,
+      items: [{ ...mkItem(6), growthPct: 1000, growthLabel: '1000%+', growthCapped: true }],
+    }];
+    const cappedEnv = nowEnvelope(cappedRes, 24);
+    expect(cappedEnv.byGeo[0]!.items[0]).toMatchObject({ growthPct: 1000, growthLabel: '1000%+', growthCapped: true });
+
+    const backfilled = projectNowEnvelope({
+      byGeo: [{
+        geo: 'SG',
+        items: [
+          { rank: 1, title: 'A', query: 'a', growthPct: 150, relatedQueries: ['q1'] },
+          { rank: 2, title: 'B', query: 'b', growthPct: 1000, relatedQueries: ['q1', 'q2', 'q3', 'q4', 'q5', 'q6'] },
+        ],
+      }],
+    });
+    expect(backfilled.byGeo[0]!.items[0]).toMatchObject({ growthPct: 150, growthLabel: '150%' });
+    expect(backfilled.byGeo[0]!.items[0]).not.toHaveProperty('growthCapped');
+    expect(backfilled.byGeo[0]!.items[1]).toMatchObject({ growthPct: 1000, growthLabel: '1000%+', growthCapped: true, relatedQueriesTotal: 6 });
 
     const custom = nowEnvelope(res, 24, { relatedLimit: 2 });
     expect(custom.byGeo[0]!.items[0]!.relatedQueries).toEqual(['q1', 'q2']);
@@ -521,9 +545,9 @@ describe('P5: scale-compression summary & warning in compareEnvelope', () => {
   });
 });
 
-describe('P6: ACTOR_CACHE_SCHEMA_VERSION = 4 and in-memory drift hint', () => {
-  it('bumps ACTOR_CACHE_SCHEMA_VERSION to 4 and clarifies in-memory vs disk upgrade in describeActorRuntimeDrift', () => {
-    expect(ACTOR_CACHE_SCHEMA_VERSION).toBe(4);
+describe('P6 / R3: ACTOR_CACHE_SCHEMA_VERSION = 5 and in-memory drift hint', () => {
+  it('bumps ACTOR_CACHE_SCHEMA_VERSION to 5 and clarifies in-memory vs disk upgrade in describeActorRuntimeDrift', () => {
+    expect(ACTOR_CACHE_SCHEMA_VERSION).toBe(5);
     const drift = describeActorRuntimeDrift(
       { version: '0.2.68', baselineCatalogRevision: BASELINE_CATALOG_REVISION },
       '0.2.67',

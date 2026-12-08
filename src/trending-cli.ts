@@ -95,7 +95,7 @@ export async function runTrendingCli(args: string[], options: TrendingOptions = 
     const response: TrendingResponse = { status: 'error', geo: '', hours: 24, fetchedAt: new Date().toISOString(), items: [], error: { code: 'INVALID_INPUT', message: e instanceof Error ? e.message : 'invalid input' }, meta: { upstreamRequests: 0, durationMs: 0 } };
     result = json ? schemaRejectionEnvelope(response.error!.message) : response; results = [response];
   }
-  const fields = ['geo', 'rank', 'title', 'query', 'volume', 'volumeLabel', 'growthPct', 'categoryIds', 'categories', 'startedAt', 'endedAt', 'active', 'relatedQueries', 'newsCount', 'errorCode', 'errorMessage'];
+  const fields = ['geo', 'rank', 'title', 'query', 'volume', 'volumeLabel', 'growthPct', 'growthLabel', 'categoryIds', 'categories', 'startedAt', 'endedAt', 'active', 'relatedQueries', 'newsCount', 'errorCode', 'errorMessage'];
   const csvRows = [fields, ...results.flatMap(r => r.error
     ? [fields.map(field => field === 'geo' ? r.geo : field === 'errorCode' ? r.error!.code : field === 'errorMessage' ? r.error!.message : '')]
     : r.items.map(item => fields.map(field => (item as unknown as Record<string, unknown>)[field])))];

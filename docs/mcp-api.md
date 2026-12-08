@@ -579,6 +579,7 @@ Google Trending Now（按国顺序拉取；遇 block 即停后续国家）。
           "traffic": 20000,
           "trafficLabel": "20K+",
           "growthPct": 150,
+          "growthLabel": "150%",
           "startedAt": "2026-10-31T08:00:00.000Z",
           "endedAt": null,
           "active": true,
@@ -600,7 +601,9 @@ Google Trending Now（按国顺序拉取；遇 block 即停后续国家）。
           "query": "example game",
           "traffic": 50000,
           "trafficLabel": "50K+",
-          "growthPct": 400,
+          "growthPct": 1000,
+          "growthLabel": "1000%+",
+          "growthCapped": true,
           "startedAt": "2026-10-31T10:00:00.000Z",
           "endedAt": null,
           "active": true,
@@ -625,6 +628,9 @@ Google Trending Now（按国顺序拉取；遇 block 即停后续国家）。
 | `status` | `ok` · `partial` · `error` |
 | `summary` | 请求国数 / 成功 / 失败 |
 | `byGeo[].items[].traffic` | 约略搜索量（桶），不是 Explore 的 0–100 |
+| `byGeo[].items[].growthPct` | Google Trends 上游百分比增幅，上游封顶为 `1000`（`>= 1000` 表示 `1000%+`，**不是精确的 10 倍涨幅**） |
+| `byGeo[].items[].growthLabel` | 展示用增长率标签（例如 `"150%"`；`growthPct >= 1000` 时为 `"1000%+"`） |
+| `byGeo[].items[].growthCapped` | 可选；仅当 `growthPct >= 1000` 时返回 `true`，提示该增幅已被 Google Trends 上游封顶 |
 | `byGeo[].items[].relatedQueries` | 相关查询词列表；默认按 `relatedLimit`（5）截断，`full: true` 返回全量 |
 | `byGeo[].items[].relatedQueriesTotal` | 可选；仅当 `full: false` 且 `relatedQueries` 被截断时返回原始条数 |
 | `trafficLabel` | 如 `20K+` |
