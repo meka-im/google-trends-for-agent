@@ -505,11 +505,17 @@ async function runRefresh(options: RefreshRuleOptions): Promise<RefreshOutcome> 
     const livePauseActive = typeof live.pausedUntil === 'string' && Date.parse(live.pausedUntil) > nowMs;
     let pause: Pick<TrendingMonitorState, 'pausedUntil' | 'pausedReason' | 'pausedRuleId'>;
     if (hitLimit) {
-      pause = {
-        pausedUntil: new Date(nowMs + monitorBackoffMs(retryAfterSec)).toISOString(),
-        pausedReason: errorMessage ?? `Google Trends rate limit reached; auto-poll paused for ${Math.round(monitorBackoffMs(retryAfterSec) / 60_000)} minutes.`,
-        pausedRuleId: rule.id,
-      };
+      const backoffMs = monitorBackoffMs(retryAfterSec);
+      if (livePauseActive && Date.parse(live.pausedUntil!) > nowMs + backoffMs) {
+        // A new limit hit must never shorten a longer live pause (e.g. a 2 h Retry-After vs. a later short/missing one).
+        pause = { pausedUntil: live.pausedUntil!, pausedReason: live.pausedReason ?? null, pausedRuleId: live.pausedRuleId ?? null };
+      } else {
+        pause = {
+          pausedUntil: new Date(nowMs + backoffMs).toISOString(),
+          pausedReason: errorMessage ?? `Google Trends rate limit reached; auto-poll paused for ${Math.round(backoffMs / 60_000)} minutes.`,
+          pausedRuleId: rule.id,
+        };
+      }
     } else if (livePauseActive && !(status !== 'error' && (!live.pausedRuleId || live.pausedRuleId === rule.id))) {
       // Another rule's success, or any failed refresh, must not lift a live rate-limit backoff on the shared egress IP.
       pause = { pausedUntil: live.pausedUntil!, pausedReason: live.pausedReason ?? null, pausedRuleId: live.pausedRuleId ?? null };

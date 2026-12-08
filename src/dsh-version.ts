@@ -487,8 +487,10 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
       let checkError: VersionCheckErrorCode | null = null;
       if (query.refresh || stale) {
         const failedMs = cache.lastFailureAt ? Date.parse(cache.lastFailureAt) : Number.NaN;
+        const elapsedMs = now().getTime() - failedMs;
+        // A future timestamp (clock skew / corrupt cache) must not block checks until that time.
         const cooling = Number.isFinite(failedMs) && cache.lastFailureError !== null && cache.lastFailureError !== undefined
-          && now().getTime() - failedMs < FAILURE_COOLDOWN_MS;
+          && elapsedMs >= 0 && elapsedMs < FAILURE_COOLDOWN_MS;
         // Automatic checks always honour the cooldown; an explicit refresh may retry unless GitHub rate-limited us.
         const skip = cooling && (!query.refresh || cache.lastFailureError === 'rate-limited');
         if (skip) {

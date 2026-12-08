@@ -170,7 +170,7 @@ describe('monitor 429 pause honours Retry-After', () => {
 
   it('extends the persisted pause beyond 30 min when Google sends a longer Retry-After', async () => {
     const store = new TrendingMonitorStore(await tmp('gtfa-tm-retry-after-'));
-    const [a, b] = (await store.load()).rules;
+    const [a] = (await store.load()).rules;
     const before = Date.now();
     const long = await refreshMonitorRule({ store, ruleId: a!.id, localTransport: vi.fn(async () => ({ status: 429, headers: { 'retry-after': '7200' }, body: '' })), minIntervalMs: 0 });
     expect(long.snapshot.errorCode).toBe('RATE_LIMITED');
@@ -178,9 +178,26 @@ describe('monitor 429 pause honours Retry-After', () => {
     expect(pausedMs).toBeGreaterThanOrEqual(7200 * 1000 - 50);
     expect(pausedMs).toBeLessThan(7200 * 1000 + 5000);
 
-    const short = await refreshMonitorRule({ store, ruleId: b!.id, localTransport: vi.fn(async () => ({ status: 429, headers: { 'retry-after': '5' }, body: '' })), minIntervalMs: 0 });
+    const shortStore = new TrendingMonitorStore(await tmp('gtfa-tm-retry-after-short-'));
+    const short = await refreshMonitorRule({ store: shortStore, ruleId: (await shortStore.load()).rules[1]!.id, localTransport: vi.fn(async () => ({ status: 429, headers: { 'retry-after': '5' }, body: '' })), minIntervalMs: 0 });
     const shortMs = Date.parse(short.state.pausedUntil!) - Date.now();
     expect(shortMs).toBeGreaterThan(29 * 60_000);
     expect(shortMs).toBeLessThanOrEqual(30 * 60_000);
+  });
+
+  it('never shortens a longer live pause when a later rate-limit hit has a short or missing Retry-After', async () => {
+    const store = new TrendingMonitorStore(await tmp('gtfa-tm-no-shrink-'));
+    const [a, b] = (await store.load()).rules;
+    const long = await refreshMonitorRule({ store, ruleId: a!.id, localTransport: vi.fn(async () => ({ status: 429, headers: { 'retry-after': '7200' }, body: '' })), minIntervalMs: 0 });
+    const longUntil = long.state.pausedUntil!;
+    const short = await refreshMonitorRule({ store, ruleId: b!.id, localTransport: vi.fn(async () => ({ status: 429, headers: {}, body: '' })), minIntervalMs: 0 });
+    expect(short.snapshot.errorCode).toBe('RATE_LIMITED');
+    expect(short.state).toMatchObject({ pausedUntil: longUntil, pausedRuleId: a!.id });
+    expect((await store.load()).pausedUntil).toBe(longUntil);
+
+    // A longer new deadline still extends the pause.
+    const longer = await refreshMonitorRule({ store, ruleId: b!.id, localTransport: vi.fn(async () => ({ status: 429, headers: { 'retry-after': '10800' }, body: '' })), minIntervalMs: 0 });
+    expect(Date.parse(longer.state.pausedUntil!)).toBeGreaterThan(Date.parse(longUntil));
+    expect(longer.state.pausedRuleId).toBe(b!.id);
   });
 });

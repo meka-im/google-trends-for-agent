@@ -403,6 +403,19 @@ describe('createVersionStatusMonitor upstream hardening', () => {
     expect(JSON.parse(readFileSync(join(dir, '.version-status.json'), 'utf8')).lastFailureAt).toBeNull();
   });
 
+  it('ignores a future lastFailureAt (clock skew / corrupt cache) instead of blocking checks', async () => {
+    const dir = makeTempDir();
+    const clock = { ms: Date.parse('2026-12-08T12:00:00.000Z') };
+    writeFileSync(join(dir, '.version-status.json'), JSON.stringify({
+      schemaVersion: 1, checkedAt: null, latestRelease: null, observedActors: {}, clearedActors: {},
+      lastFailureAt: '2030-01-01T00:00:00.000Z', lastFailureError: 'rate-limited',
+    }));
+    const fetchMock = vi.fn(async () => releaseJson());
+    const snapshot = await make(dir, fetchMock, clock).status({ egress: 'actor-public', refresh: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(snapshot.latestRelease?.version).toBe('0.2.70');
+  });
+
   it('throttles network failures for automatic checks but still lets an explicit refresh retry', async () => {
     const dir = makeTempDir();
     const clock = { ms: Date.parse('2026-12-08T12:00:00.000Z') };
