@@ -8,6 +8,12 @@
 - **R3 growth cap everywhere**: shared `src/trending-growth.ts` (re-exported by `src/trending.ts`) renders `>= 1000%` as `1000%+` in the radar, monitor items/events and legacy persisted labels.
 - **State safety**: atomic temp-file writes plus per-file serialized read-modify-write, so scans, scheduled refreshes and Watch Pool / rule edits no longer overwrite each other.
 
+### Single-scale ladder baselines `2026-12-08` & calibrated `trends_compare` summary
+- **Bundled catalog rebuilt as one scale per region** (`src/dsh-baselines.ts`, `MEKA_BASELINE_VERSION = "2026-12-08"`): 64 anchors = all 59 `2026-11-19` anchors kept + 5 new (`crossword`, `tic tac toe`, `clock`, `speed test` in GB, `脳トレ`), strictly increasing `dailySearches` per region, `dailyOnly` from the 7-day hourly nonzero ratio (`< 80%`: US `psi to bar`, CA `psi to kpa`, GB `word search`, DE `zoll in mm`, FR `taux de change`). Implied searches/day of any two anchors in one region now agree within 20% (measured 1.01×–1.06×, was 5.9×–132× on raw Keyword Planner volumes); extrapolation beyond the nearest anchor stays a ±50% reference. Regional middle-anchor defaults change (Worldwide `sudoku`, GB `solitaire`, FR `mots fléchés`, JP `タイマー`, DE `Kreuzworträtsel`); JP `目覚まし` is 12,800 so the ladder stays strictly increasing. `.actor/input_schema.json` anchor choices now list all 47 distinct anchor terms.
+- **`trends_compare(..., calibrate: true)` `summary` names the anchor and calibrated volume** (`calibratedCompareSummary` in `src/tools.ts`): appends `; calibrated (<revision>): <keyword> ≈ 91.2k/d (via <anchor>)` per keyword (`< N/d` for floor readings, `through <keyword>` when inferred from a calibrated peer); `summary` is unchanged when `calibrate` is false or nothing is calibrated. `COMPARE_DOC` and the calibration guidance in `src/baseline-catalog.ts` describe it.
+- **CI consistency guard** (`test/baseline-ladder-consistency.test.ts` + `test/fixtures/ladder-2026-12-08.json`): bundled catalog equals the measured index 1:1, keeps 100% of the 59 earlier anchors, requires strictly increasing `dailySearches`, and fails if any region's measured 90-day chained implied volumes differ by more than `max/min <= 1.20`; also covers the `summary` attribution.
+- **Docs**: `docs/baselines.md`, `docs/reference.md`, `docs/mcp-api.md`, READMEs and `AGENTS.md` describe the ladder; the `2026-11-16` and `2026-11-19` tables are kept as dated history.
+
 ## 0.2.69 — 2026-12-08
 
 ### Unified Round-1/Round-2 snapshot calibration & `trends_now` 1000% cap clarity

@@ -168,19 +168,19 @@ If `interest.average` < 1 and both Popular/Rising tables are empty, treat the re
 
 ## Anchors and baselines
 
-All surfaces (Library API, CLI, MCP, Apify Actor, and dsh) share the unified **MEKA v1 baseline catalog** (59 Google Ads Keyword Planner anchors across 7 regions: `US`, `CA`, `GB`, `DE`, `FR`, `JP`, and Worldwide `""`; revision `2026-11-19`, ±50% tolerance). Both `gtfa-mcp` and the dsh plugin automatically sync once on initial install/first boot when `.meka-baselines.json` is absent, and reuse the cached file thereafter; refresh manually via `gtfa baselines --sync` or dsh Settings. [Regional values, sources and validation](docs/baselines.md) document the catalog and limitations. Unknown regions still return null traffic.
+All surfaces (Library API, CLI, MCP, Apify Actor, and dsh) share the unified **MEKA v1 baseline catalog** (64 single-scale ladder anchors across 7 regions: `US`, `CA`, `GB`, `DE`, `FR`, `JP`, and Worldwide `""`; revision `2026-12-08`, ±50% tolerance). Both `gtfa-mcp` and the dsh plugin automatically sync once on initial install/first boot when `.meka-baselines.json` is absent, and reuse the cached file thereafter; refresh manually via `gtfa baselines --sync` or dsh Settings. [Regional values, sources and validation](docs/baselines.md) document the catalog and limitations. Unknown regions still return null traffic.
 
 Default starting anchors by region (`trends_snapshot`, `trends_ask` with `validate: true`, `gtfa ask --validate`, and `trends_compare` with `calibrate: true`):
 
 | Region | Default anchor | Baseline (searches/day) | Catalog tiers |
 | --- | --- | ---: | ---: |
-| `US` | `sudoku` | 88,000/day, ±50% | 10 anchors |
-| `CA` | `sudoku` | 15,000/day, ±50% | 7 anchors |
-| `GB` | `crossword solver` | 27,000/day, ±50% | 8 anchors |
-| `DE` | `Kreuzworträtsel` | 22,000/day, ±50% | 8 anchors |
-| `FR` | `sudoku` | 22,000/day, ±50% | 8 anchors |
-| `JP` | `テトリス` | 18,000/day, ±50% | 8 anchors |
-| Worldwide (`""`) | `stopwatch` | 160,000/day, ±50% | 10 anchors |
+| `US` | `sudoku` | 93,000/day, ±50% | 11 anchors |
+| `CA` | `sudoku` | 14,000/day, ±50% | 7 anchors |
+| `GB` | `solitaire` | 83,000/day, ±50% | 9 anchors |
+| `DE` | `Kreuzworträtsel` | 140,000/day, ±50% | 8 anchors |
+| `FR` | `mots fléchés` | 54,000/day, ±50% | 9 anchors |
+| `JP` | `タイマー` | 59,000/day, ±50% | 9 anchors |
+| Worldwide (`""`) | `sudoku` | 520,000/day, ±50% | 11 anchors |
 
 These baselines—including version 2 user anchors—apply only to **web search in category 0**. A CLI `ask --validate` filter using another property or category can still return relative interest, but `traffic` remains present with numeric fields `null` and an explanation. Baseline matching trims and uppercases `geo`; an explicit empty string remains Worldwide rather than becoming US, including in version 2 anchor rows.
 

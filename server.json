@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.meka-im/google-trends-for-agent",
   "title": "Google Trends for Agent",
-  "description": "Google Trends MCP server with calibrated daily search volume via 59 Google Ads anchors.",
+  "description": "Google Trends MCP server with calibrated daily search volume via 64 Google Ads anchors.",
   "repository": {
     "url": "https://github.com/meka-im/google-trends-for-agent",
     "source": "github"

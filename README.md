@@ -6,13 +6,13 @@
   </picture>
 </p>
 
-<p align="center"><b>Free, open-source (MIT) <code>pytrends</code> alternative for AI agents, CLI &amp; MCP — real daily search volume calibrated via 59 Google Ads anchors.</b></p>
+<p align="center"><b>Free, open-source (MIT) <code>pytrends</code> alternative for AI agents, CLI &amp; MCP — real daily search volume calibrated via 64 Google Ads anchors.</b></p>
 
-<p align="center">English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a> | <a href="https://meka.im/google-trends-for-agent">Interactive Demo &amp; 59 Anchors</a> | <a href="https://x.com/hey_boyce">X (@hey_boyce)</a></p>
+<p align="center">English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a> | <a href="https://meka.im/google-trends-for-agent">Interactive Demo &amp; 64 Anchors</a> | <a href="https://x.com/hey_boyce">X (@hey_boyce)</a></p>
 
 <p align="center"><a href="https://github.com/meka-im/google-trends-for-agent/actions/workflows/ci.yml"><img src="https://github.com/meka-im/google-trends-for-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="https://www.npmjs.com/package/google-trends-for-agent"><img src="https://img.shields.io/npm/v/google-trends-for-agent?style=flat-square&logo=npm&logoColor=white&color=CB3837" alt="npm version"></a> <a href="https://www.npmjs.com/package/google-trends-for-agent"><img src="https://img.shields.io/npm/dm/google-trends-for-agent?style=flat-square&logo=npm&logoColor=white&color=CB3837" alt="npm downloads"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="MIT license"></a> <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D20-brightgreen?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 20"></a> <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript strict"> <a href="https://x.com/hey_boyce"><img src="https://img.shields.io/badge/X-@hey__boyce-000000?style=flat-square&logo=x&logoColor=white" alt="Follow @hey_boyce on X"></a> <a href="https://glama.ai/mcp/servers/meka-im/google-trends-for-agent"><img src="https://glama.ai/mcp/servers/meka-im/google-trends-for-agent/badges/score.svg" alt="Glama MCP Server" height="20"></a> <a href="https://apify.com/meka.im/google-trends-for-agent"><img src="https://img.shields.io/badge/Apify%20Store-google--trends--for--agent-97D700?style=flat-square" alt="Apify Store"></a> <img src="https://img.shields.io/badge/status-unofficial-orange?style=flat-square" alt="Unofficial"></p>
 
-`google-trends-for-agent` (`gtfa`) is a modern open-source (MIT) alternative to the archived [`pytrends`](https://github.com/GeneralMills/pytrends) library, built for AI agents, CLI workflows, and MCP clients. Instead of raw 0–100 relative curves or frequent HTTP 429 failures, it returns a stable JSON envelope, **calibrated daily search volume estimates** (using 59 public Google Ads anchors), charts, and explicit error codes.
+`google-trends-for-agent` (`gtfa`) is a modern open-source (MIT) alternative to the archived [`pytrends`](https://github.com/GeneralMills/pytrends) library, built for AI agents, CLI workflows, and MCP clients. Instead of raw 0–100 relative curves or frequent HTTP 429 failures, it returns a stable JSON envelope, **calibrated daily search volume estimates** (using 64 public Google Ads anchors), charts, and explicit error codes.
 
 <p align="center">
   <img src="docs/assets/demo-terminal.svg" alt="Animated gtfa snapshot command revealing the trimmed JSON envelope for Sora" width="800">
@@ -67,7 +67,7 @@ Add the local MCP server (`gtfa-mcp`) to Claude Code, Cursor, Codex, or Windsurf
 | --- | --- | --- | --- |
 | **Status & License** | Actively maintained · 100% Free MIT | Archived read-only (last push 2024) | Paid subscription ($99–$139+/mo) |
 | **Breakout Keywords** | Real-time capture (e.g. `gemini 4 carbon` at `18,000/day`) | Relative `0–100` only | Shows `0` for 30+ days |
-| **Daily Search Volume** | Calibrated via [59 open Google Ads anchors](https://meka.im/google-trends-for-agent#anchors) | No absolute volume | Lagging monthly averages |
+| **Daily Search Volume** | Calibrated via [64 open Google Ads anchors](https://meka.im/google-trends-for-agent#anchors) | No absolute volume | Lagging monthly averages |
 | **HTTP 429 Recovery** | **`$0` unlimited** on Local IP or your own `HTTPS_PROXY` / `HTTP_PROXY` · or 1-click switch to **Public Open-Source Actor** (`$5/mo` Apify free tier ≈ 3,000–7,000 queries) or **Self-Hosted Actor** (same MIT repo) | Frequent `TooManyRequestsError (429)` | Closed database |
 | **Surfaces** | CLI (`gtfa`), MCP (`gtfa-mcp`), DeepSeek Harness (`dsh`) plugin, Apify Actor | Python script only | Web UI / paid API |
 
@@ -277,7 +277,7 @@ Full flags and examples: [reference](docs/reference.md#cli-surface).
 
 `snapshot`, `ask --validate`, and `compare --calibrate` put terms and MEKA regional anchors on one shared 0–100 scale, then compute `traffic = round(score ÷ anchorLevel × dailySearches)`. These are anchor-based estimates, not measured Google search volume. Traffic stays `null` when no calibration exists or the anchor fails its reliability gate.
 
-All surfaces (Library API, CLI, MCP, Apify Actor, and dsh) share the same **MEKA v1 baseline catalog** (59 Google Ads Keyword Planner anchors across 7 regions, revision `2026-11-19`, synced once on initial install/first boot and updated manually via `gtfa baselines --sync` or dsh Settings). When `trends_snapshot` runs without a pinned anchor and round 1 is out of range, it automatically performs one second-round multi-tier MEKA retry and upgrades `anchor` / `traffic` if rescued.
+All surfaces (Library API, CLI, MCP, Apify Actor, and dsh) share the same **MEKA v1 baseline catalog** (64 single-scale ladder anchors across 7 regions, revision `2026-12-08`, synced once on initial install/first boot and updated manually via `gtfa baselines --sync` or dsh Settings). When `trends_snapshot` runs without a pinned anchor and round 1 is out of range, it automatically performs one second-round multi-tier MEKA retry and upgrades `anchor` / `traffic` if rescued.
 
 Calibration baselines—including version 2 files and user-provided anchor rows—apply only to **web searches in category 0**. A CLI filter using another property or category can still return relative interest, but `traffic` / `traffic7d` objects remain with their searches/day fields set to `null` and an explanation; the version 2 format is unchanged. Only snapshot Popular/Rising rows retain `estDaily` for schema compatibility, and it is always `null` because those related lists are intra-group relative scores rather than shared-scale volume (use `trends_compare(..., calibrate: true)` to estimate daily searches for sub-terms); `rising[].value` is Google Trends' raw percent-growth number (values `>= 5000` display as `"Breakout"`). Ask tables do not contain `estDaily`.
 
@@ -285,13 +285,13 @@ Snapshot defaults to `now 7-d` (reusing the primary series for `chart7d` / `traf
 
 | Region | Default anchor | Baseline (searches/day) | Tiers in catalog |
 | --- | --- | ---: | ---: |
-| US (`US`) | `sudoku` | **88,000/day**, ±50% | 10 anchors |
-| Canada (`CA`) | `sudoku` | **15,000/day**, ±50% | 7 anchors |
-| United Kingdom (`GB`) | `crossword solver` | **27,000/day**, ±50% | 8 anchors |
-| Germany (`DE`) | `Kreuzworträtsel` | **22,000/day**, ±50% | 8 anchors |
-| France (`FR`) | `sudoku` | **22,000/day**, ±50% | 8 anchors |
-| Japan (`JP`) | `テトリス` | **18,000/day**, ±50% | 8 anchors |
-| Worldwide (`""`) | `stopwatch` | **160,000/day**, ±50% | 10 anchors |
+| US (`US`) | `sudoku` | **93,000/day**, ±50% | 11 anchors |
+| Canada (`CA`) | `sudoku` | **14,000/day**, ±50% | 7 anchors |
+| United Kingdom (`GB`) | `solitaire` | **83,000/day**, ±50% | 9 anchors |
+| Germany (`DE`) | `Kreuzworträtsel` | **140,000/day**, ±50% | 8 anchors |
+| France (`FR`) | `mots fléchés` | **54,000/day**, ±50% | 9 anchors |
+| Japan (`JP`) | `タイマー` | **59,000/day**, ±50% | 9 anchors |
+| Worldwide (`""`) | `sudoku` | **520,000/day**, ±50% | 11 anchors |
 
 Unsupported regions and sparse data retain `null` traffic. See [regional values, sources and validation](docs/baselines.md) and [Calibration and the anchor](docs/reference.md#calibration-and-the-anchor) for overrides, version 2 baseline files, and null-traffic rules.
 
@@ -317,7 +317,7 @@ npm run trends -- --help
 ## Migration guides & resources
 
 - [Interactive Demo & Docs](https://meka.im/google-trends-for-agent) — live walkthrough, client setup tabs, and egress comparison.
-- [59 Open Google Ads Calibration Anchors (JSON)](https://meka.im/datasets/google-trends-anchors) — auditable daily search volume baselines across 7 regions.
+- [64 Open Google Ads Calibration Anchors (JSON)](https://meka.im/datasets/google-trends-anchors) — auditable daily search volume baselines across 7 regions.
 - [How to Fix `pytrends` HTTP 429 & Broken Endpoints (2026)](https://meka.im/blog/fix-pytrends-429-too-many-requests-broken-endpoints) — root-cause breakdown, 2026 alternatives comparison, and step-by-step migration.
 - [How to Get Real Daily Search Volume from Google Trends (Not 0–100)](https://meka.im/blog/get-real-daily-search-volume-from-google-trends) — anchor calibration math, SEO rising-query workflows, and `pandas` CSV export.
 - [MEKA Platform](https://meka.im) — structured web data APIs, tools, and datasets for AI agents.

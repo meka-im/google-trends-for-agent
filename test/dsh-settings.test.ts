@@ -78,7 +78,7 @@ describe('deploy build latching', () => {
 describe('baseline draft helpers', () => {
   it('seeds MEKA US defaults, includes pending new rows, and validates duplicates per region', () => {
     const draft = setBaselineOverride(fromSnapshot(undefined), true);
-    expect(draft.anchors).toEqual([{ term: 'sudoku', geo: 'US', dailySearches: '88000', tolerance: '0.5' }]);
+    expect(draft.anchors).toEqual([{ term: 'sudoku', geo: 'US', dailySearches: '93000', tolerance: '0.5' }]);
 
     expect(validateDraft({
       ...draft,

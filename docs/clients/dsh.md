@@ -52,7 +52,7 @@ allowBuilds:
 
 ## MEKA calibration baselines & dashboard
 
-- The plugin ships with the **MEKA v1 baseline catalog** (59 Google Ads Keyword Planner anchors across 7 regions, `2026-11-19`), syncs once automatically on first boot, and reuses the cached file thereafter. Refresh manually any time under **Advanced → Calibration baselines → Sync now**.
+- The plugin ships with the **MEKA v1 baseline catalog** (64 single-scale ladder anchors across 7 regions, `2026-12-08`), syncs once automatically on first boot, and reuses the cached file thereafter. Refresh manually any time under **Advanced → Calibration baselines → Sync now**.
 - Open **Google Trends** in the dsh sidebar for **Query** (defaults to `now 7-d`, supports 1–5 comma-separated terms with multi-tier calibration) and **History** (retains the latest 1,000 manual and Agent runs locally under `<snapshotDir>/.query-history`).
 
 ## Quick verification prompt

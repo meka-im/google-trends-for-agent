@@ -76,9 +76,9 @@ describe('trends_snapshot traffic conversion', () => {
     const e = await trafficSnapshotEnvelope(fixture(), { cached: false, ageMin: 0, chartDir });
     expect(e).toMatchObject({ ok: true, schemaVersion: SCHEMA_VERSION, status: 'ok', term: 'Astra', filter: { geo: 'US', time: 'now 1-d', category: 0, property: 'web' } });
     expect(e.chart).toEqual({ svg: '', path: chartPath(chartDir, 'traffic-fixture') });
-    expect(e.anchor).toEqual({ term: 'sudoku', dailySearches: 88000, tolerance: 0.5, level: 100, ratio: 0.58, source: 'baseline', note: 'Anchor calibration estimate; not measured volume' });
-    expect(e.anchor7d).toMatchObject({ term: 'sudoku', dailySearches: 88000, level: null, ratio: null, note: 'No now 7-d snapshot; baseline only' });
-    expect(e.traffic).toEqual({ unit: 'searches/day', average: 51040, latest: 70400, settledLatest: 52800, peak: 70400, low: 25520, high: 76560, gapCount: 1 });
+    expect(e.anchor).toEqual({ term: 'sudoku', dailySearches: 93000, tolerance: 0.5, level: 100, ratio: 0.58, source: 'baseline', note: 'Anchor calibration estimate; not measured volume' });
+    expect(e.anchor7d).toMatchObject({ term: 'sudoku', dailySearches: 93000, level: null, ratio: null, note: 'No now 7-d snapshot; baseline only' });
+    expect(e.traffic).toEqual({ unit: 'searches/day', average: 53940, latest: 74400, settledLatest: 55800, peak: 74400, low: 26970, high: 80910, gapCount: 1 });
     expect(e.series.points[1]).toEqual({ t: '2026-10-31T01:00:00.000Z', score: 0, traffic: 0, gap: true });
     expect(e.series.anchorPoints[1]).toEqual({ t: '2026-10-31T01:00:00.000Z', score: 0 });
     expect(e.tables.popular).toEqual([
@@ -90,7 +90,7 @@ describe('trends_snapshot traffic conversion', () => {
       { rank: 2, query: 'astra new', value: 5000, formattedValue: 'Breakout', breakout: true, estDaily: null },
     ]);
     expect(e.verdict).toMatchObject({ label: 'rising', confidence: 'mid', prioritize: true, reasons: ['Breakout related queries'] });
-    expect(e.summary).toContain('Astra ≈ 51.0k searches/day (US·24h), 0.58× sudoku; rising');
+    expect(e.summary).toContain('Astra ≈ 53.9k searches/day (US·24h), 0.58× sudoku; rising');
     expect(e.meta).toMatchObject({ cached: false, snapshotId: 'traffic-fixture', exploreUrl: expect.stringContaining('q=Astra') });
     expect(e.meta.warnings?.[0]).toContain('1 low-sample gap point');
     expect(Object.keys(e).slice(0, 3)).toEqual(['ok', 'schemaVersion', 'status']);
@@ -101,7 +101,7 @@ describe('trends_snapshot traffic conversion', () => {
     // Raw mean would be 66.67 and inflate traffic; gap-aware level is exactly 100.
     expect(e.anchor.level).toBe(100);
     expect(e.series.anchorPoints).toHaveLength(6);
-    expect(e.traffic.average).toBe(51040);
+    expect(e.traffic.average).toBe(53940);
   });
 
   it('omits traffic when the anchor is sparse/near-zero and keeps a precise level + warning', async () => {
@@ -162,9 +162,9 @@ describe('trends_snapshot traffic conversion', () => {
     snap.filter = { ...snap.filter, geo: '' };
     const e = await trafficSnapshotEnvelope(snap, { cached: false, ageMin: 0, chartDir: null });
     expect(e.filter.geo).toBe('');
-    expect(e.anchor).toMatchObject({ dailySearches: 440000, tolerance: 0.5, ratio: 0.58, source: 'baseline' });
+    expect(e.anchor).toMatchObject({ dailySearches: 520000, tolerance: 0.5, ratio: 0.58, source: 'baseline' });
     expect(e.anchor.note).toContain('not measured volume');
-    expect(e.traffic).toMatchObject({ unit: 'searches/day', average: 255200, low: 127600, high: 382800, gapCount: 1 });
+    expect(e.traffic).toMatchObject({ unit: 'searches/day', average: 301600, low: 150800, high: 452400, gapCount: 1 });
     expect(e.meta.warnings).not.toContain('No anchor calibration for geo Worldwide; traffic fields are null');
   });
 
@@ -178,8 +178,8 @@ describe('trends_snapshot traffic conversion', () => {
     expect(e.chart.svg).toContain('(UTC)');
     expect(e.chart.svg).toContain('10/31 00:00');
     expect(e.chart.svg).toContain('>05:00<');
-    expect(e.chart.svg).toMatch(/peak 70.4k · 10\/31 05:00/);
-    expect(e.chart.svg).toMatch(/latest 70.4k · 10\/31 05:00/);
+    expect(e.chart.svg).toMatch(/peak 74.4k · 10\/31 05:00/);
+    expect(e.chart.svg).toMatch(/latest 74.4k · 10\/31 05:00/);
     expect(e.chart.svg).toContain('anchor (sudoku)');
     expect(e.chart.svg).not.toMatch(/NaN|undefined/);
     expect(e.chart.path).toBe(chartPath(chartDir, 'traffic-fixture'));
@@ -241,7 +241,7 @@ describe('trends_snapshot traffic conversion', () => {
   it('adds a calibrated now 7-d chart and traffic block alongside the primary window', async () => {
     const chartDir = temp();
     const e = await trafficSnapshotEnvelope(fixture(), { cached: false, ageMin: 0, chartDir, week: weekFixture(), svg: true });
-    expect(e.traffic7d).toEqual({ unit: 'searches/day', average: 44000, latest: 52800, settledLatest: 70400, peak: 70400, low: 22000, high: 66000, gapCount: 1 });
+    expect(e.traffic7d).toEqual({ unit: 'searches/day', average: 46500, latest: 55800, settledLatest: 74400, peak: 74400, low: 23250, high: 69750, gapCount: 1 });
     expect(e.chart7d.svg).toMatch(/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"[\s\S]*<\/svg>$/);
     expect(e.chart7d.svg).toContain('class="term-line"');
     expect(e.chart7d.svg).toContain('class="anchor-line"');
@@ -273,7 +273,7 @@ describe('trends_snapshot traffic conversion', () => {
         ok: false,
         status: 'blocked',
         error: { code, message: `${code} from the 7-day window`, ...(retryAfterSec === undefined ? {} : { retryAfterSec }) },
-        traffic: { average: 51040 },
+        traffic: { average: 53940 },
       });
       expect(e.summary).toBe('Astra: blocked');
       expect(e.meta.warnings?.join('\n')).toContain('7-day window blocked');
@@ -294,7 +294,7 @@ describe('trends_snapshot traffic conversion', () => {
     const e = await trafficSnapshotEnvelope(weekFixture(), { cached: false, ageMin: 0, chartDir });
     expect(e.chart7d).toEqual(e.chart);
     expect(e.traffic7d).toEqual(e.traffic);
-    expect(e.traffic7d).toMatchObject({ average: 44000, settledLatest: 70400, gapCount: 1 });
+    expect(e.traffic7d).toMatchObject({ average: 46500, settledLatest: 74400, gapCount: 1 });
     expect(e.chart7d.path).toBe(chartPath(chartDir, 'traffic-fixture-7d'));
   });
 });
@@ -345,13 +345,13 @@ describe('trends_snapshot 7-day fetch', () => {
     expect(r.snapshot.anchor?.term).toBe('sudoku');
     expect(r.week?.anchor?.term).toBe('sudoku');
     const e = await trafficSnapshotEnvelope(r.snapshot, { cached: r.source === 'cache', ageMin: r.ageMin, chartDir, week: r.week, svg: true });
-    expect(e.anchor).toMatchObject({ term: 'sudoku', dailySearches: 88000, ratio: 0.58 });
-    expect(e.anchor7d).toMatchObject({ term: 'sudoku', dailySearches: 88000, ratio: 0.5 });
+    expect(e.anchor).toMatchObject({ term: 'sudoku', dailySearches: 93000, ratio: 0.58 });
+    expect(e.anchor7d).toMatchObject({ term: 'sudoku', dailySearches: 93000, ratio: 0.5 });
     expect(e.traffic.average).not.toBeNull();
     expect(e.chart.svg).not.toBe(e.chart7d?.svg);
     expect(e.chart.svg).toContain('anchor (sudoku)');
     expect(e.chart7d?.svg).toContain('anchor (sudoku)');
-    expect(e.traffic7d).toMatchObject({ average: 44000, gapCount: 1 });
+    expect(e.traffic7d).toMatchObject({ average: 46500, gapCount: 1 });
     expect(e.chart.path).not.toBe(e.chart7d?.path);
   });
 
@@ -432,7 +432,7 @@ describe('trends_snapshot 7-day fetch', () => {
     expect(calls.find(c => c.timeRange === 'now 7-d')?.queries).toEqual(['Astra', 'sudoku']);
     const e = await trafficSnapshotEnvelope(r.snapshot, { cached: r.source === 'cache', ageMin: r.ageMin, chartDir, week: r.week, baselines });
     expect(e.anchor).toMatchObject({ term: 'chairs', dailySearches: 143000 });
-    expect(e.anchor7d).toMatchObject({ term: 'sudoku', dailySearches: 88000 });
+    expect(e.anchor7d).toMatchObject({ term: 'sudoku', dailySearches: 93000 });
   });
 
   it('honors a long windowAnchors mapping and lets an explicit anchor beat both mappings', async () => {
@@ -457,7 +457,7 @@ describe('trends_snapshot 7-day fetch', () => {
     const e = await trafficSnapshotEnvelope(fixture(), { cached: false, ageMin: 0, chartDir: null, weekError: 'upstream 503', weekAnchor: 'chairs', baselines });
     expect(e.anchor7d).toMatchObject({ term: 'chairs', dailySearches: 143000, level: null, ratio: null });
     const auto = await trafficSnapshotEnvelope(fixture(), { cached: false, ageMin: 0, chartDir: null, weekError: 'upstream 503' });
-    expect(auto.anchor7d).toMatchObject({ term: 'sudoku', dailySearches: 88000, level: null, ratio: null });
+    expect(auto.anchor7d).toMatchObject({ term: 'sudoku', dailySearches: 93000, level: null, ratio: null });
   });
 
   it('rejects an invalid IANA time zone before querying upstream', async () => {
@@ -476,7 +476,7 @@ describe('trends_snapshot 7-day fetch', () => {
     expect(r.snapshot.anchor?.term).toBe('sudoku');
     expect(r.week).toBe(r.snapshot);
     const e = await trafficSnapshotEnvelope(r.snapshot, { cached: r.source === 'cache', ageMin: r.ageMin, chartDir, week: r.week });
-    expect(e.anchor).toMatchObject({ term: 'sudoku', dailySearches: 88000 });
+    expect(e.anchor).toMatchObject({ term: 'sudoku', dailySearches: 93000 });
     expect(e.anchor7d).toEqual(e.anchor);
     expect(e.chart7d).toEqual(e.chart);
     expect(e.traffic7d).toEqual(e.traffic);
@@ -504,7 +504,7 @@ describe('trends_snapshot schema and CLI', () => {
     const client = await connect({ snapshotDir: storeDir, chartDir });
     const r = await client.callTool({ name: 'trends_snapshot', arguments: { term: 'Astra', time: 'now 1-d' } });
     expect(r.isError).not.toBe(true);
-    expect(r.structuredContent).toMatchObject({ ok: true, schemaVersion: SCHEMA_VERSION, status: 'ok', term: 'Astra', traffic: { average: 51040 }, traffic7d: { average: 44000 }, anchor: { term: 'sudoku', dailySearches: 88000 }, anchor7d: { term: 'sudoku', dailySearches: 88000 }, meta: { cached: true } });
+    expect(r.structuredContent).toMatchObject({ ok: true, schemaVersion: SCHEMA_VERSION, status: 'ok', term: 'Astra', traffic: { average: 53940 }, traffic7d: { average: 46500 }, anchor: { term: 'sudoku', dailySearches: 93000 }, anchor7d: { term: 'sudoku', dailySearches: 93000 }, meta: { cached: true } });
     const { tools } = await client.listTools();
     expect((tools.find(t => t.name === 'trends_snapshot')!.inputSchema as { required?: string[] }).required).not.toContain('anchor');
     expect((r.structuredContent as { chart: { path: string } }).chart.path).toBe(chartPath(chartDir, 'traffic-fixture'));
@@ -541,7 +541,7 @@ describe('trends_snapshot schema and CLI', () => {
     const client = await connect({ snapshotDir: storeDir, chartDir, anchor: 'chairs' });
     const r = await client.callTool({ name: 'trends_snapshot', arguments: { term: 'Astra', time: 'now 1-d', anchor: 'word search' } });
     expect(r.isError).not.toBe(true);
-    expect(r.structuredContent).toMatchObject({ anchor: { term: 'word search', dailySearches: 15000 }, anchor7d: { term: 'word search', dailySearches: 15000 }, meta: { cached: true } });
+    expect(r.structuredContent).toMatchObject({ anchor: { term: 'word search', dailySearches: 40000 }, anchor7d: { term: 'word search', dailySearches: 40000 }, meta: { cached: true } });
   });
 
   it('CLI snapshot --json emits the same envelope shape as MCP', async () => {
@@ -554,7 +554,7 @@ describe('trends_snapshot schema and CLI', () => {
     const r = await runSnapshotCli(['Astra', '--time', 'now 1-d', '--json', '--store', storeDir, '--chart-dir', chartDir], { query: query as never });
     expect(r.code).toBe(0);
     const out = JSON.parse(r.stdout);
-    expect(out).toMatchObject({ ok: true, schemaVersion: 1, status: 'ok', term: 'Astra', traffic: { average: 51040, settledLatest: 52800 }, traffic7d: { average: 44000, settledLatest: 70400 }, anchor: { term: 'sudoku', dailySearches: 88000 }, anchor7d: { term: 'sudoku', dailySearches: 88000 }, meta: { cached: true } });
+    expect(out).toMatchObject({ ok: true, schemaVersion: 1, status: 'ok', term: 'Astra', traffic: { average: 53940, settledLatest: 55800 }, traffic7d: { average: 46500, settledLatest: 74400 }, anchor: { term: 'sudoku', dailySearches: 93000 }, anchor7d: { term: 'sudoku', dailySearches: 93000 }, meta: { cached: true } });
     expect(Object.keys(out).slice(0, 3)).toEqual(['ok', 'schemaVersion', 'status']);
     expect(out.chart.path).toBe(chartPath(chartDir, 'traffic-fixture'));
     expect(out.chart7d.path).toBe(chartPath(chartDir, 'traffic-fixture-7d'));
@@ -641,8 +641,8 @@ describe('trends_snapshot schema and CLI', () => {
                 time,
                 values: input.queries.map((q, slot) => {
                   if (slot === 0) return idx < 15 ? 15 : 45;
-                  if (q.toLowerCase() === 'psi to bar') return 24;
-                  if (q.toLowerCase() === 'kph to mph') return 80;
+                  if (q.toLowerCase() === 'psi to bar') return 38;
+                  if (q.toLowerCase() === 'kph to mph') return 51;
                   return 0;
                 }),
               })),
@@ -662,7 +662,7 @@ describe('trends_snapshot schema and CLI', () => {
     expect(compactOut.status).toBe('ok');
     expect(compactOut.series).toEqual({ pointCount: days.length, anchorPointCount: days.length });
     expect(compactOut.calibration.series[0]).not.toHaveProperty('points');
-    expect(compactOut.calibration.series[0]).toMatchObject({ keyword: 'niche-term', anchor: { term: 'psi to bar' }, traffic: { average: 579 } });
+    expect(compactOut.calibration.series[0]).toMatchObject({ keyword: 'niche-term', anchor: { term: 'psi to bar' }, traffic: { average: 2893 } });
 
     const r = await runSnapshotCli(['niche-term', '--time', 'today 1-m', '--points', '--json', '--store', storeDir, '--chart-dir', chartDir], { query: query as never });
     expect(r.code).toBe(0);
@@ -671,13 +671,13 @@ describe('trends_snapshot schema and CLI', () => {
     expect(out.calibration.rounds).toHaveLength(2);
     expect(out.calibration.rounds[0]).toEqual(['sudoku']);
     expect(out.calibration.rounds[1]).toContain('psi to bar');
-    expect(out.anchor).toMatchObject({ term: 'psi to bar', dailySearches: 480, level: 24, ratio: 1.21 });
-    expect(out.traffic.average).toBe(579);
+    expect(out.anchor).toMatchObject({ term: 'psi to bar', dailySearches: 3800, level: 38, ratio: 0.76 });
+    expect(out.traffic.average).toBe(2893);
     expect(out.verdict.label).toBe('rising');
-    expect(out.summary).toContain('niche-term ≈ 579 searches/day (US·1m), 1.21× psi to bar; rising');
+    expect(out.summary).toContain('niche-term ≈ 2.9k searches/day (US·1m), 0.76× psi to bar; rising');
     expect(out.series.points[0]).toMatchObject({ score: 15 });
     expect(out.series.points.at(-1)).toMatchObject({ score: 45 });
-    expect(out.series.anchorPoints[0]).toMatchObject({ score: 24 });
+    expect(out.series.anchorPoints[0]).toMatchObject({ score: 38 });
     expect(JSON.stringify(compactOut).length).toBeLessThan(JSON.stringify(out).length);
   });
 
@@ -880,12 +880,12 @@ describe('trends_snapshot schema and CLI', () => {
     const r = await runSnapshotCli(['spike-term', '--time', 'today 1-m', '--points', '--json', '--store', storeDir], { query: query as never, chartDir: null });
     expect(r.code).toBe(0);
     const out = JSON.parse(r.stdout);
-    // Settled anchor mean is 40 (ignoring trailing unsettled 100s), settled factor = 1600 / 40 = 40.
-    expect(out.anchor).toMatchObject({ term: 'kph to mph', dailySearches: 1600, level: 40, ratio: 0.3 });
-    expect(out.traffic).toMatchObject({ average: 480, settledLatest: 480, latest: 4000, peak: 4000 });
-    expect(out.series.points[0].traffic).toBe(480);
-    expect(out.series.points.at(-1).traffic).toBe(4000);
-    expect(out.calibration.series[0].points.at(-1).value).toBe(4000);
+    // Settled anchor mean is 40 (ignoring trailing unsettled 100s), settled factor = 5100 / 40 = 127.5.
+    expect(out.anchor).toMatchObject({ term: 'kph to mph', dailySearches: 5100, level: 40, ratio: 0.3 });
+    expect(out.traffic).toMatchObject({ average: 1530, settledLatest: 1530, latest: 12750, peak: 12750 });
+    expect(out.series.points[0].traffic).toBe(1530);
+    expect(out.series.points.at(-1).traffic).toBe(12750);
+    expect(out.calibration.series[0].points.at(-1).value).toBe(12750);
   });
 
   it('trafficSnapshotError and CLI snapshot return a clean INVALID_INPUT envelope instead of crashing when gtfa.config.json is malformed', async () => {
@@ -1334,7 +1334,7 @@ describe('trends_snapshot schema and CLI', () => {
     expect(snapOut.traffic.average).toBe(batchSeries.traffic.average);
     expect(snapOut.traffic.average - batchSeries.traffic.average).toBe(0);
     expect(snapOut.traffic).toEqual(snapOut.calibration.series[0].traffic);
-    expect(snapOut.summary).toContain('13.9k searches/day');
+    expect(snapOut.summary).toContain('14.7k searches/day');
     expect(snapOut.summary).toContain('0.16× sudoku');
     expect(snapOut.verdict.basis).toMatchObject({ source: 'calibrated_traffic', calibrationStatus: 'ok' });
     expect(snapOut.series.points[10]).toMatchObject({ gap: true, traffic: 0 });

@@ -106,10 +106,10 @@ describe('on-demand Actor execution', () => {
   });
 
   it.each([
-    { geo: 'CA', anchor: 'sudoku', daily: 15000 },
-    { geo: 'JP', anchor: 'テトリス', daily: 18000 },
-    { geo: 'GB', anchor: 'crossword solver', daily: 27000 },
-    { geo: '', anchor: 'stopwatch', daily: 160000 },
+    { geo: 'CA', anchor: 'sudoku', daily: 14000 },
+    { geo: 'JP', anchor: 'タイマー', daily: 59000 },
+    { geo: 'GB', anchor: 'solitaire', daily: 83000 },
+    { geo: '', anchor: 'sudoku', daily: 520000 },
   ])('forwards $geo regional calibration to both native cloud tools', async ({ geo, anchor, daily }) => {
     const fetch = service(), client = new OnDemandActorClient({ fetch: fetch as typeof globalThis.fetch, pollIntervalMs: 0 });
     for (const name of ['trends_ask', 'trends_snapshot'] as const) {
