@@ -47,14 +47,14 @@ it('uses the full shared-scale comparison window and calibrates only matching ge
   for (const geo of ['US', 'CA', 'JP', 'SG']) {
     const [r] = await validateTerms(['x'], { store: await store(), filter: { geo }, query: mock([20, 20, 20, 20, 100]) });
     expect(r.anchor.ratio).toBe(3.6);
-    expect(r.anchor.term).toBe(geo === 'JP' ? 'テトリス' : 'sudoku');
+    expect(r.anchor.term).toBe(geo === 'JP' ? 'タイマー' : 'sudoku');
     if (geo === 'US') {
-      expect(r.anchor.dailySearches).toBe(88000);
-      expect(verdictEnvelope(r).anchor).toMatchObject({ term: 'sudoku', dailySearches: 88000 });
-      expect(r.anchor.traffic).toMatchObject({ unit: 'searches/day', average: 316800, low: 158400, high: 475200 });
+      expect(r.anchor.dailySearches).toBe(93000);
+      expect(verdictEnvelope(r).anchor).toMatchObject({ term: 'sudoku', dailySearches: 93000 });
+      expect(r.anchor.traffic).toMatchObject({ unit: 'searches/day', average: 334800, low: 167400, high: 502200 });
     } else if (geo === 'CA' || geo === 'JP') {
-      expect(r.anchor.dailySearches).toBe(geo === 'CA' ? 15000 : 18000);
-      expect(r.anchor.traffic.average).toBe(geo === 'CA' ? 54000 : 64800);
+      expect(r.anchor.dailySearches).toBe(geo === 'CA' ? 14000 : 59000);
+      expect(r.anchor.traffic.average).toBe(geo === 'CA' ? 50400 : 212400);
     } else {
       expect(r.anchor.dailySearches).toBeNull();
       expect(r.anchor.traffic.average).toBeNull();
@@ -77,7 +77,7 @@ it.each([
 });
 it('uses an explicit web property with the default US baseline', async () => {
   const [r] = await validateTerms(['x'], { store: await store(), filter: { property: 'web' }, query: mock([20, 20, 20, 20, 100]) });
-  expect(r.anchor).toMatchObject({ term: 'sudoku', dailySearches: 88000, ratio: 3.6, traffic: { average: 316800 } });
+  expect(r.anchor).toMatchObject({ term: 'sudoku', dailySearches: 93000, ratio: 3.6, traffic: { average: 334800 } });
 });
 it('normalizes geo before ask cache lookup, upstream input, and response display', async () => {
   const s = await store(), query = mock([10, 10, 20, 20, 0]);
@@ -191,9 +191,9 @@ it('uses MEKA US default sudoku for 7-day validation and exposes its daily basel
   const query = mock([20, 20, 20, 20, 100]);
   const [r] = await validateTerms(['x'], { store: await store(), filter: { geo: 'US', time: 'now 7-d' }, query });
   expect(r.anchor.term).toBe('sudoku');
-  expect(r.anchor.dailySearches).toBe(88000);
-  expect(r.anchor.traffic).toMatchObject({ average: 316800, low: 158400, high: 475200 });
-  expect(verdictEnvelope(r).anchor).toMatchObject({ term: 'sudoku', dailySearches: 88000 });
+  expect(r.anchor.dailySearches).toBe(93000);
+  expect(r.anchor.traffic).toMatchObject({ average: 334800, low: 167400, high: 502200 });
+  expect(verdictEnvelope(r).anchor).toMatchObject({ term: 'sudoku', dailySearches: 93000 });
   expect((query as any).mock.calls.some((c: any[]) => c[0].queries.includes('sudoku'))).toBe(true);
 });
 it('ask CLI maps blocked/rate-limited to exit 3, other upstream errors to 1, and partial to 2', async () => {
@@ -279,8 +279,8 @@ it('calibrates a term that equals the anchor against itself instead of sending i
   const [r] = await validateTerms(['Sudoku'], { store: await store(), filter: { time: 'now 7-d' }, query });
   const comparisons = (query as unknown as { mock: { calls: [{ queries: string[]; dataTypes?: string[] }][] } }).mock.calls.map(([i]) => i).filter(i => i.dataTypes?.length === 1);
   expect(comparisons.map(i => i.queries)).toEqual([['Sudoku']]);
-  expect(r.anchor).toMatchObject({ term: 'sudoku', dailySearches: 88000, ratio: 1 });
-  expect(r.anchor.traffic.average).toBe(88000);
+  expect(r.anchor).toMatchObject({ term: 'sudoku', dailySearches: 93000, ratio: 1 });
+  expect(r.anchor.traffic.average).toBe(93000);
 });
 
 

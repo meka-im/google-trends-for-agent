@@ -63,7 +63,7 @@ gtfa-mcp --http --port 4321
 
 ```sh
 gtfa doctor --json                       # Diagnose Node, Google Trends reachability, proxy, live fetch
-gtfa baselines --json                    # Inspect active MEKA v1 calibration baselines (59 anchors / 7 regions)
+gtfa baselines --json                    # Inspect active MEKA v1 calibration baselines (64 anchors / 7 regions)
 gtfa baselines --sync --json             # Manually sync the latest MEKA v1 baselines from meka.im
 ```
 

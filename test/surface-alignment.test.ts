@@ -32,8 +32,8 @@ describe('cross-surface alignment (API / CLI / MCP / Actor / DSH)', () => {
     expect(DEFAULTS.time).toBe('now 7-d');
     expect(DEFAULT_FILTER.time).toBe('now 7-d');
     expect(automaticAnchorFor('now 7-d', 'US')).toBe('sudoku');
-    expect(automaticAnchorFor('now 7-d', 'JP')).toBe('テトリス');
-    expect(automaticAnchorFor('now 7-d', '')).toBe('stopwatch');
+    expect(automaticAnchorFor('now 7-d', 'JP')).toBe('タイマー');
+    expect(automaticAnchorFor('now 7-d', '')).toBe('sudoku');
   });
 
   it('routes MCP tool calls through Apify actor-public when configured with egress + token', async () => {
@@ -277,7 +277,7 @@ describe('cross-surface alignment (API / CLI / MCP / Actor / DSH)', () => {
             if (!hasKph) return slot === 0 ? 0 : 100;
             if (slot === 0) return index < 6 ? 15 : 45;
             if (keyword.toLowerCase() === 'kph to mph') return 24;
-            if (keyword.toLowerCase() === 'oz to ml') return 80;
+            if (keyword.toLowerCase() === 'tic tac toe') return 80;
             return 0;
           });
           return {
@@ -325,7 +325,7 @@ describe('cross-surface alignment (API / CLI / MCP / Actor / DSH)', () => {
                     if (!hasKph) return slot === 0 ? 0 : 100;
                     if (slot === 0) return index < 6 ? 15 : 45;
                     if (keyword.toLowerCase() === 'kph to mph') return 24;
-                    if (keyword.toLowerCase() === 'oz to ml') return 80;
+                    if (keyword.toLowerCase() === 'tic tac toe') return 80;
                     return 0;
                   }),
                 })),
@@ -344,14 +344,14 @@ describe('cross-surface alignment (API / CLI / MCP / Actor / DSH)', () => {
       expect(out).toMatchObject({
         ok: true,
         status: 'ok',
-        anchor: { term: 'kph to mph', dailySearches: 1600, level: 24, ratio: 1.19 },
-        anchor7d: { term: 'kph to mph', dailySearches: 1600, level: 24, ratio: 1.19 },
-        traffic: { average: 1909 },
-        traffic7d: { average: 1909 },
+        anchor: { term: 'kph to mph', dailySearches: 5100, level: 24, ratio: 1.19 },
+        anchor7d: { term: 'kph to mph', dailySearches: 5100, level: 24, ratio: 1.19 },
+        traffic: { average: 6085 },
+        traffic7d: { average: 6085 },
         verdict: { label: 'rising' },
-        calibration: { status: 'ok', rounds: [['sudoku'], ['kph to mph', 'oz to ml']] },
+        calibration: { status: 'ok', rounds: [['sudoku'], ['kph to mph', 'tic tac toe']] },
       });
-      expect(out.summary).toContain('niche-term ≈ 1.9k searches/day (US·7d), 1.19× kph to mph; rising');
+      expect(out.summary).toContain('niche-term ≈ 6.1k searches/day (US·7d), 1.19× kph to mph; rising');
     }
   });
 

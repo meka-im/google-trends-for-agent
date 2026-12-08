@@ -71,7 +71,7 @@ function api() {
     if (path.startsWith('api/gtfa.version')) {
       return Response.json({
         pluginVersion: '0.2.40',
-        baselineCatalogRevision: '2026-11-19',
+        baselineCatalogRevision: '2026-12-08',
         egress: 'local',
         actorId: null,
         latestRelease: null,
@@ -436,24 +436,24 @@ describe('baseline editor', () => {
     render(<ConfigPage ctx={backend.ctx} t={t} initialAdvancedOpen />);
     const catalog = within(screen.getByRole('region', { name: t('baselineBuiltin') }));
     const table = () => within(catalog.getByRole('table'));
-    expect(table().getAllByRole('row')).toHaveLength(60);
+    expect(table().getAllByRole('row')).toHaveLength(65);
     for (const geo of ['CA', 'GB', 'DE', 'FR', 'JP']) {
       expect(table().getAllByRole('rowheader', { name: regionLabel(geo, 'en') }).length).toBeGreaterThan(0);
     }
     for (const geo of ['AU', 'IN']) {
       expect(table().queryByRole('rowheader', { name: regionLabel(geo, 'en') })).toBeNull();
     }
-    expect(table().getAllByText('30d+')).toHaveLength(3);
-    expect(table().getAllByRole('rowheader', { name: t('geoWorldwide') })).toHaveLength(10);
+    expect(table().getAllByText('30d+')).toHaveLength(5);
+    expect(table().getAllByRole('rowheader', { name: t('geoWorldwide') })).toHaveLength(11);
     const daily = screen.getByRole('spinbutton', { name: `${t('anchorDaily')} sudoku` });
     await user.clear(daily); await user.type(daily, '50000');
     await user.type(screen.getByRole('textbox', { name: t('newAnchorTerm') }), 'research');
     await user.type(screen.getByRole('spinbutton', { name: `${t('anchorDaily')} ${t('newAnchorTerm')}` }), '1200');
     await pick(user, t('baselineBrowseGeo'), t('geoWorldwide'));
-    expect(table().getAllByRole('row')).toHaveLength(11);
-    expect(table().getByText('440,000')).toBeTruthy();
+    expect(table().getAllByRole('row')).toHaveLength(12);
+    expect(table().getByText('520,000')).toBeTruthy();
     await pick(user, t('baselineBrowseGeo'), regionLabel('JP', 'en'));
-    expect(table().getAllByRole('row')).toHaveLength(9);
+    expect(table().getAllByRole('row')).toHaveLength(10);
     expect(table().getByText('テトリス')).toBeTruthy();
     expect((daily as HTMLInputElement).value).toBe('50000');
     expect((screen.getByRole('combobox', { name: t('geo') }) as HTMLInputElement).value).toBe(regionLabel('US', 'en'));
@@ -470,10 +470,10 @@ describe('baseline editor', () => {
     const backend = host({}, false); api(); const user = userEvent.setup();
     render(<ConfigPage ctx={backend.ctx} t={t} initialAdvancedOpen />);
     const catalog = within(screen.getByRole('region', { name: t('baselineBuiltin') }));
-    expect(catalog.getAllByRole('row')).toHaveLength(60);
+    expect(catalog.getAllByRole('row')).toHaveLength(65);
     await pick(user, t('baselineBrowseGeo'), regionLabel('CA', 'en'));
     expect(catalog.getAllByRole('row')).toHaveLength(8);
-    expect(catalog.getByText('15,000')).toBeTruthy();
+    expect(catalog.getByText('14,000')).toBeTruthy();
     expect(screen.queryByRole('spinbutton', { name: `${t('anchorDaily')} gpts` })).toBeNull();
     expect(button('save').disabled).toBe(true);
     expect(backend.saved().baselines).toBeUndefined();
@@ -485,7 +485,7 @@ describe('baseline editor', () => {
     render(<ConfigPage ctx={backend.ctx} t={t} initialAdvancedOpen />);
     await waitFor(() => expect(network.count('api/gtfa.baselines')).toBe(1));
     await user.click(button('baselineSync'));
-    expect(await screen.findByText('Updated to MEKA baselines 2026-11-20 (59 anchors).')).toBeTruthy();
+    expect(await screen.findByText('Updated to MEKA baselines 2026-11-20 (64 anchors).')).toBeTruthy();
     expect(screen.getByText('Synced · 2026-11-20')).toBeTruthy();
     expect(network.count('api/gtfa.baselines-sync')).toBe(1);
     expect(backend.mutate).not.toHaveBeenCalled();
@@ -495,10 +495,10 @@ describe('baseline editor', () => {
     const backend = host({ geo: 'JP' }); api(); const user = userEvent.setup();
     render(<ConfigPage ctx={backend.ctx} t={t} initialAdvancedOpen />);
     await user.click(screen.getByRole('switch', { name: t('overrideBaselines') }));
-    expect((screen.getByRole('spinbutton', { name: `${t('anchorDaily')} テトリス` }) as HTMLInputElement).value).toBe('18000');
+    expect((screen.getByRole('spinbutton', { name: `${t('anchorDaily')} タイマー` }) as HTMLInputElement).value).toBe('59000');
     await user.click(button('save'));
     await waitFor(() => expect(backend.saved().baselines).toEqual({ anchors: [
-      { term: 'テトリス', geo: 'JP', dailySearches: 18000, tolerance: 0.5 },
+      { term: 'タイマー', geo: 'JP', dailySearches: 59000, tolerance: 0.5 },
     ] }));
   });
 
@@ -507,7 +507,7 @@ describe('baseline editor', () => {
     render(<ConfigPage ctx={backend.ctx} t={t} initialAdvancedOpen />);
     const toggle = screen.getByRole('switch', { name: t('overrideBaselines') });
     await user.click(toggle);
-    expect((screen.getByRole('spinbutton', { name: `${t('anchorDaily')} sudoku` }) as HTMLInputElement).value).toBe('88000');
+    expect((screen.getByRole('spinbutton', { name: `${t('anchorDaily')} sudoku` }) as HTMLInputElement).value).toBe('93000');
     const geo = screen.getByRole('combobox', { name: `${t('anchorGeo')} sudoku` });
     await user.click(geo);
     expect(screen.getByRole('option', { name: t('geoWorldwide') })).toBeTruthy();
@@ -597,7 +597,7 @@ describe('baseline editor', () => {
 });
 
 describe('Actor creation and selection', () => {
-  it.each([null, { version: '0.2.22', baselineCatalogRevision: '2026-11-19' }, { version: '0.2.23', baselineCatalogRevision: '2026-11-19' }])('separates actual runtime version from successful keyword checks: %j', runtime => {
+  it.each([null, { version: '0.2.22', baselineCatalogRevision: '2026-12-08' }, { version: '0.2.23', baselineCatalogRevision: '2026-12-08' }])('separates actual runtime version from successful keyword checks: %j', runtime => {
     const base = diagnostic();
     render(<ConnectionTestResults result={{ ...base, egress: 'actor-own', network: { ...base.network, egress: 'actor-own' },
       data: { ...base.data, keywords: base.data.keywords.map(item => ({ ...item, status: 'ok' as const })) },
@@ -827,7 +827,7 @@ describe('OAuth page lifecycle', () => {
       if (String(url).startsWith('api/gtfa.version')) {
         return Promise.resolve(Response.json({
           pluginVersion: '0.2.40',
-          baselineCatalogRevision: '2026-11-19',
+          baselineCatalogRevision: '2026-12-08',
           egress: 'actor-own',
           actorId: 'actor-one',
           latestRelease: {
@@ -841,7 +841,7 @@ describe('OAuth page lifecycle', () => {
           observedActor: {
             actorId: 'actor-one',
             version: '0.2.40',
-            baselineCatalogRevision: '2026-11-19',
+            baselineCatalogRevision: '2026-12-08',
             observedAt: '2026-11-22T00:00:00.000Z',
           },
           actorUpdateAvailable: false,

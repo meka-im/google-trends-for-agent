@@ -6,13 +6,13 @@
   </picture>
 </p>
 
-<p align="center"><b>AI エージェント、CLI &amp; MCP 向けの無料・オープンソース (MIT) の <code>pytrends</code> 代替 — 59 個の Google Ads アンカーで較正した実際の1日あたり検索ボリューム。</b></p>
+<p align="center"><b>AI エージェント、CLI &amp; MCP 向けの無料・オープンソース (MIT) の <code>pytrends</code> 代替 — 64 個の Google Ads アンカーで較正した実際の1日あたり検索ボリューム。</b></p>
 
-<p align="center"><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | 日本語 | <a href="https://meka.im/google-trends-for-agent">インタラクティブデモ &amp; 59 アンカー</a> | <a href="https://x.com/hey_boyce">X (@hey_boyce)</a></p>
+<p align="center"><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | 日本語 | <a href="https://meka.im/google-trends-for-agent">インタラクティブデモ &amp; 64 アンカー</a> | <a href="https://x.com/hey_boyce">X (@hey_boyce)</a></p>
 
 <p align="center"><a href="https://github.com/meka-im/google-trends-for-agent/actions/workflows/ci.yml"><img src="https://github.com/meka-im/google-trends-for-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="https://www.npmjs.com/package/google-trends-for-agent"><img src="https://img.shields.io/npm/v/google-trends-for-agent?style=flat-square&logo=npm&logoColor=white&color=CB3837" alt="npm version"></a> <a href="https://www.npmjs.com/package/google-trends-for-agent"><img src="https://img.shields.io/npm/dm/google-trends-for-agent?style=flat-square&logo=npm&logoColor=white&color=CB3837" alt="npm downloads"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="MIT license"></a> <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D20-brightgreen?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 20"></a> <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript strict"> <a href="https://x.com/hey_boyce"><img src="https://img.shields.io/badge/X-@hey__boyce-000000?style=flat-square&logo=x&logoColor=white" alt="X で @hey_boyce をフォロー"></a> <a href="https://glama.ai/mcp/servers/meka-im/google-trends-for-agent"><img src="https://glama.ai/mcp/servers/meka-im/google-trends-for-agent/badges/score.svg" alt="Glama MCP Server" height="20"></a> <a href="https://apify.com/meka.im/google-trends-for-agent"><img src="https://img.shields.io/badge/Apify%20Store-google--trends--for--agent-97D700?style=flat-square" alt="Apify Store"></a> <img src="https://img.shields.io/badge/status-unofficial-orange?style=flat-square" alt="Unofficial"></p>
 
-`google-trends-for-agent` (`gtfa`) は、アーカイブ済みの [`pytrends`](https://github.com/GeneralMills/pytrends) ライブラリに代わる、モダンなオープンソース (MIT) の代替実装です。AI エージェント、CLI ワークフロー、MCP クライアント向けに構築されています。生の 0–100 の相対曲線や頻繁な HTTP 429 失敗の代わりに、安定した JSON エンベロープ、**較正済みの1日あたり検索ボリューム推定値**（59 個の公開 Google Ads アンカーを使用）、チャート、明示的なエラーコードを返します。
+`google-trends-for-agent` (`gtfa`) は、アーカイブ済みの [`pytrends`](https://github.com/GeneralMills/pytrends) ライブラリに代わる、モダンなオープンソース (MIT) の代替実装です。AI エージェント、CLI ワークフロー、MCP クライアント向けに構築されています。生の 0–100 の相対曲線や頻繁な HTTP 429 失敗の代わりに、安定した JSON エンベロープ、**較正済みの1日あたり検索ボリューム推定値**（64 個の公開 Google Ads アンカーを使用）、チャート、明示的なエラーコードを返します。
 
 <p align="center">
   <img src="docs/assets/demo-terminal.svg" alt="gtfa snapshot コマンドが Sora 向けにトリミングされた JSON エンベロープを表示するアニメーション" width="800">
@@ -67,7 +67,7 @@ npm install -g google-trends-for-agent
 | --- | --- | --- | --- |
 | **ステータス & ライセンス** | 積極的にメンテナンス中 · 100% 無料 MIT | アーカイブ済み読み取り専用 (最終 push は2024年) | 有料サブスクリプション ($99–$139+/月) |
 | **急上昇キーワード** | リアルタイム取得 (例: `gemini 4 carbon` が `18,000/day`) | 相対 `0–100` のみ | 30日以上 `0` と表示 |
-| **1日あたり検索ボリューム** | [59 個の公開 Google Ads アンカー](https://meka.im/google-trends-for-agent#anchors)で較正 | 絶対ボリュームなし | 遅行する月次平均 |
+| **1日あたり検索ボリューム** | [64 個の公開 Google Ads アンカー](https://meka.im/google-trends-for-agent#anchors)で較正 | 絶対ボリュームなし | 遅行する月次平均 |
 | **HTTP 429 からの回復** | ローカル IP または独自の `HTTPS_PROXY` / `HTTP_PROXY` で **`$0` 無制限** · あるいは1クリックで **Public Open-Source Actor** (`$5/mo` の Apify 無料枠で約 3,000–7,000 クエリ) または **Self-Hosted Actor** (同じ MIT リポジトリ) へ切り替え | 頻繁な `TooManyRequestsError (429)` | クローズドなデータベース |
 | **提供形態** | CLI (`gtfa`)、MCP (`gtfa-mcp`)、DeepSeek Harness (`dsh`) プラグイン、Apify Actor | Python スクリプトのみ | Web UI / 有料 API |
 
@@ -277,7 +277,7 @@ dsh サイドバー（または **More**）から **Google Trends** を開くと
 
 `snapshot`、`ask --validate`、`compare --calibrate` は、語句と MEKA 地域アンカーを1つの共有 0–100 スケール上に置き、`traffic = round(score ÷ anchorLevel × dailySearches)` を計算します。これらはアンカーに基づく推定値であり、測定された Google 検索ボリュームではありません。較正が存在しない場合、またはアンカーが信頼性ゲートに失敗した場合、トラフィックは `null` のままです。
 
-すべての提供形態（Library API、CLI、MCP、Apify Actor、dsh）は、同じ **MEKA v1 ベースラインカタログ**（7地域にわたる59個の Google Ads Keyword Planner アンカー、リビジョン `2026-11-19`、初回インストール/初回起動時に一度同期され、`gtfa baselines --sync` または dsh Settings 経由で手動更新）を共有します。`trends_snapshot` がピン留めされたアンカーなしで実行され、1回目が範囲外の場合、自動で2回目の複数ティア MEKA 再試行を行い、救済された場合は `anchor` / `traffic` をアップグレードします。
+すべての提供形態（Library API、CLI、MCP、Apify Actor、dsh）は、同じ **MEKA v1 ベースラインカタログ**（7地域にわたる64個の Google Ads Keyword Planner アンカー、リビジョン `2026-12-08`、初回インストール/初回起動時に一度同期され、`gtfa baselines --sync` または dsh Settings 経由で手動更新）を共有します。`trends_snapshot` がピン留めされたアンカーなしで実行され、1回目が範囲外の場合、自動で2回目の複数ティア MEKA 再試行を行い、救済された場合は `anchor` / `traffic` をアップグレードします。
 
 較正ベースライン（バージョン2ファイルとユーザーが提供したアンカー行を含む）は、**カテゴリ 0 の Web 検索**にのみ適用されます。別のプロパティやカテゴリを使用する CLI フィルターでも相対関心度は返せますが、`traffic` / `traffic7d` オブジェクトは searches/day フィールドが `null` に設定され、説明付きで残ります; バージョン2形式は変更されません。スナップショットの Popular/Rising 行だけがスキーマ互換性のために `estDaily` を保持し、それは常に `null` です: 関連リストはグループ内の相対スコアでありプライマリ語句のスケールを共有しないためです（関連語句の1日あたり検索数推定には `trends_compare(..., calibrate: true)` を使用してください）。`rising[].value` は Google Trends の増加率数値（`>= 5000` は `"Breakout"` 表示）であり検索ボリュームではありません。Ask テーブルには `estDaily` は含まれません。
 
@@ -285,13 +285,13 @@ dsh サイドバー（または **More**）から **Google Trends** を開くと
 
 | 地域 | デフォルトアンカー | ベースライン (searches/day) | カタログ内のティア |
 | --- | --- | ---: | ---: |
-| US (`US`) | `sudoku` | **88,000/day**, ±50% | 10 anchors |
-| Canada (`CA`) | `sudoku` | **15,000/day**, ±50% | 7 anchors |
-| United Kingdom (`GB`) | `crossword solver` | **27,000/day**, ±50% | 8 anchors |
-| Germany (`DE`) | `Kreuzworträtsel` | **22,000/day**, ±50% | 8 anchors |
-| France (`FR`) | `sudoku` | **22,000/day**, ±50% | 8 anchors |
-| Japan (`JP`) | `テトリス` | **18,000/day**, ±50% | 8 anchors |
-| Worldwide (`""`) | `stopwatch` | **160,000/day**, ±50% | 10 anchors |
+| US (`US`) | `sudoku` | **93,000/day**, ±50% | 11 anchors |
+| Canada (`CA`) | `sudoku` | **14,000/day**, ±50% | 7 anchors |
+| United Kingdom (`GB`) | `solitaire` | **83,000/day**, ±50% | 9 anchors |
+| Germany (`DE`) | `Kreuzworträtsel` | **140,000/day**, ±50% | 8 anchors |
+| France (`FR`) | `mots fléchés` | **54,000/day**, ±50% | 9 anchors |
+| Japan (`JP`) | `タイマー` | **59,000/day**, ±50% | 9 anchors |
+| Worldwide (`""`) | `sudoku` | **520,000/day**, ±50% | 11 anchors |
 
 サポートされていない地域とまばらなデータでは、トラフィックは `null` のままです。オーバーライド、バージョン2ベースラインファイル、null トラフィックのルールについては、[地域値、ソース、検証](docs/baselines.md) と [較正とアンカー](docs/reference.md#calibration-and-the-anchor) をご覧ください。
 
@@ -316,7 +316,7 @@ npm run trends -- --help
 ## 移行ガイド & リソース
 
 - [Interactive Demo & Docs](https://meka.im/google-trends-for-agent) — ライブウォークスルー、クライアントセットアップタブ、出口の比較。
-- [59 Open Google Ads Calibration Anchors (JSON)](https://meka.im/datasets/google-trends-anchors) — 7地域にわたる監査可能な1日あたり検索ボリュームのベースライン。
+- [64 Open Google Ads Calibration Anchors (JSON)](https://meka.im/datasets/google-trends-anchors) — 7地域にわたる監査可能な1日あたり検索ボリュームのベースライン。
 - [How to Fix `pytrends` HTTP 429 & Broken Endpoints (2026)](https://meka.im/blog/fix-pytrends-429-too-many-requests-broken-endpoints) — 根本原因の分析、2026年の代替案比較、ステップバイステップの移行。
 - [How to Get Real Daily Search Volume from Google Trends (Not 0–100)](https://meka.im/blog/get-real-daily-search-volume-from-google-trends) — アンカー較正の計算、SEO の急上昇クエリワークフロー、`pandas` CSV エクスポート。
 - [MEKA Platform](https://meka.im) — AI エージェント向けの構造化 Web データ API、ツール、データセット。

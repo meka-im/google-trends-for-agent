@@ -45,13 +45,13 @@ describe('window anchor defaults', () => {
   it('prefers a user anchor over the built-in anchor with the same term and geo', () => {
     const b: Baselines = { version: 2, anchors: [{ term: 'sudoku', geo: 'US', dailySearches: 12000, tolerance: 0.2 }] };
     expect(findAnchor(b, 'sudoku', 'US')).toMatchObject({ dailySearches: 12000, tolerance: 0.2 });
-    expect(findAnchor(undefined, 'sudoku', 'US')).toMatchObject({ dailySearches: 88000, tolerance: 0.5 });
+    expect(findAnchor(undefined, 'sudoku', 'US')).toMatchObject({ dailySearches: 93000, tolerance: 0.5 });
     expect(anchorDailySearches(findAnchor(b, 'sudoku', 'US')!)).toBe(12000);
   });
 
   it('applies both built-in and custom anchors only to web search across all categories', () => {
-    expect(findAnchor(undefined, 'sudoku', 'US', { category: 0, property: '' })).toMatchObject({ dailySearches: 88000 });
-    expect(findAnchor(undefined, 'sudoku', 'US', { category: 0, property: 'web' })).toMatchObject({ dailySearches: 88000 });
+    expect(findAnchor(undefined, 'sudoku', 'US', { category: 0, property: '' })).toMatchObject({ dailySearches: 93000 });
+    expect(findAnchor(undefined, 'sudoku', 'US', { category: 0, property: 'web' })).toMatchObject({ dailySearches: 93000 });
     const custom: Baselines = { version: 2, anchors: [{ term: 'sudoku', geo: 'US', dailySearches: 12000 }] };
     expect(findAnchor(custom, 'sudoku', 'US', { category: 0, property: 'youtube' })).toBeUndefined();
     expect(findAnchor(custom, 'sudoku', 'US', { category: 1, property: 'web' })).toBeUndefined();
@@ -106,14 +106,14 @@ describe('regional MEKA calibration catalog', () => {
 
   it('selects MEKA regional defaults, pins Actor baselines, and validates catalog integrity', () => {
     expect(defaultAnchorFor('now 7-d', undefined, ' ca ')).toBe('sudoku');
-    expect(defaultAnchorFor('now 7-d', undefined, 'JP')).toBe('テトリス');
-    expect(defaultAnchorFor('now 7-d', undefined, 'GB')).toBe('crossword solver');
-    expect(defaultAnchorFor('now 7-d', undefined, '')).toBe('stopwatch');
+    expect(defaultAnchorFor('now 7-d', undefined, 'JP')).toBe('タイマー');
+    expect(defaultAnchorFor('now 7-d', undefined, 'GB')).toBe('solitaire');
+    expect(defaultAnchorFor('now 7-d', undefined, '')).toBe('sudoku');
     expect(findAnchor(undefined, 'sudoku', 'SG')).toBeUndefined();
 
     const custom = parseBaselines({ version: 2, anchors: [{ term: 'sudoku', geo: '', dailySearches: 1000 }] });
     expect(findAnchor(custom, 'sudoku', '')?.dailySearches).toBe(1000);
-    expect(findAnchor(custom, 'sudoku', 'US')?.dailySearches).toBe(88000);
+    expect(findAnchor(custom, 'sudoku', 'US')?.dailySearches).toBe(93000);
     expect(() => parseBaselines({ version: 2, anchors: [{ term: 'sudoku', dailySearches: 1000 }] })).toThrow('invalid baseline anchor');
 
     const actorCa = baselinesForActor('CA', parseBaselines({ version: 2, anchors: [{ term: 'sudoku', geo: ' ca ', dailySearches: 1234 }], windowAnchors: { short: 'stopwatch' } }));
@@ -121,14 +121,14 @@ describe('regional MEKA calibration catalog', () => {
     expect(actorCa.autoWindowAnchors).toEqual(['long']);
     expect(actorCa.anchors.some(a => a.geo === '')).toBe(false);
     expect(findAnchor(actorCa, 'sudoku', 'CA')?.dailySearches).toBe(1234);
-    expect(baselinesForActor('').windowAnchors).toEqual({ short: 'stopwatch', long: 'stopwatch' });
+    expect(baselinesForActor('').windowAnchors).toEqual({ short: 'sudoku', long: 'sudoku' });
     expect(baselinesForActor('').autoWindowAnchors).toEqual(['short', 'long']);
-    expect(baselinesForActor('US').anchors.find(a => a.term === 'psi to bar')).toMatchObject({ dailySearches: 480, dailyOnly: true });
+    expect(baselinesForActor('US').anchors.find(a => a.term === 'psi to bar')).toMatchObject({ dailySearches: 3800, dailyOnly: true });
     expect(parseBaselines(JSON.parse(JSON.stringify(baselinesForActor('US')))).autoWindowAnchors).toEqual(['short', 'long']);
 
     const keys = BASELINE_CATALOG.map(a => JSON.stringify([a.term, a.geo]));
     expect(new Set(keys).size).toBe(keys.length);
-    expect(catalogForGeo('').length).toBe(10);
+    expect(catalogForGeo('').length).toBe(11);
     expect(catalogForGeo('CA').length).toBe(7);
     expect(catalogForGeo('SG')).toEqual([]);
   });

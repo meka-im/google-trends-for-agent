@@ -26,7 +26,7 @@ describe('on-demand batch calibration', () => {
     const state = await estimateBatch(saved, { geo: 'US' }, 'request', compare, async () => {}, async () => null);
     expect(compare).toHaveBeenCalledTimes(1);
     expect(compare.mock.calls[0]![0]).toHaveLength(5);
-    expect(state.series.every(row => row.traffic.average === 15000)).toBe(true);
+    expect(state.series.every(row => row.traffic.average === 14000)).toBe(true);
     expect(state.series.filter(row => row.via)).toHaveLength(1);
   });
 
@@ -42,10 +42,10 @@ describe('on-demand batch calibration', () => {
       ok: true, series: keywords.map(keyword => scores.find(s => s.keyword === keyword) ?? { keyword, points: points(25) }),
     }), async () => {}, async () => null);
     const weak = dense.series.find(s => s.keyword === 'Two')!;
-    expect(weak.traffic.average).toBe(1500);
+    expect(weak.traffic.average).toBe(1400);
     weak.traffic.average = null; weak.points = []; weak.reason = 'samples'; delete weak.anchor;
     recoverComparisonCurves({ ...input, result: { ...input.result, batchVolume: dense } });
-    expect(dense.series.find(s => s.keyword === 'Two')).toMatchObject({ via: 'One', traffic: { average: 1500 } });
+    expect(dense.series.find(s => s.keyword === 'Two')).toMatchObject({ via: 'One', traffic: { average: 1400 } });
   });
 
   it('never invents sample evidence on upstream errors and allows manual retry', async () => {
@@ -57,7 +57,7 @@ describe('on-demand batch calibration', () => {
       expect(failed).toMatchObject({ complete: false, error: code, series: [] });
     }
     const recovered = await estimateBatch(one, { geo: 'US' }, 'manual-retry', compare, async () => {}, async () => null);
-    expect(recovered.series[0]?.traffic.average).toBe(15000);
+    expect(recovered.series[0]?.traffic.average).toBe(14000);
     expect(recovered.complete).toBe(true);
   });
 
@@ -74,7 +74,7 @@ describe('on-demand batch calibration', () => {
     } as SavedQuery;
     const volumes: Record<string, number> = {
       ChatGPT: 2_100_000, Claude: 720_000, Gemini: 1_000_000,
-      'kph to mph': 1_600, 'word search': 15_000, sudoku: 88_000, instagram: 990_000, gmail: 2_500_000,
+      'kph to mph': 5_100, 'tic tac toe': 14_000, clock: 390_000, instagram: 1_600_000, gmail: 2_400_000,
     };
     const compare = vi.fn(async (keywords: string[]) => {
       const peak = Math.max(...keywords.map(k => volumes[k] ?? 1000));
@@ -88,23 +88,23 @@ describe('on-demand batch calibration', () => {
     });
     const state = await estimateBatch(head, { geo: 'US' }, 'head-terms', compare, async () => {}, async () => null);
     expect(state.complete).toBe(true);
-    expect(state.rounds.map(r => r.anchor)).toEqual(['word search', 'instagram']);
+    expect(state.rounds.map(r => r.anchor)).toEqual(['tic tac toe', 'clock']);
     expect(state.series.find(s => s.keyword === 'ChatGPT')?.traffic.average).toBeGreaterThan(1_500_000);
     expect(state.series.find(s => s.keyword === 'Gemini')?.traffic.average).toBeGreaterThan(700_000);
     expect(state.series.find(s => s.keyword === 'Claude')?.traffic.average).toBeGreaterThan(500_000);
 
-    // Small/mid terms (e.g. 1,500–25,000/day) calibrate in a single round via word search (15,000).
+    // Small/mid terms (e.g. 1,500–25,000/day) calibrate in a single round via tic tac toe (14,000).
     const small = {
       record: { terms: ['Alpha', 'Beta'], geo: 'US', time: 'now 7-d' },
       result: { series: [{ keyword: 'Alpha', points: points(6) }, { keyword: 'Beta', points: points(100) }] },
     } as SavedQuery;
-    const smallVolumes: Record<string, number> = { Alpha: 1_500, Beta: 25_000, 'word search': 15_000 };
+    const smallVolumes: Record<string, number> = { Alpha: 1_500, Beta: 25_000, 'tic tac toe': 14_000 };
     const smallCompare = vi.fn(async (keywords: string[]) => {
       const peak = Math.max(...keywords.map(k => smallVolumes[k] ?? 1000));
       return { ok: true, series: keywords.map(keyword => ({ keyword, points: points(Math.round(100 * (smallVolumes[keyword] ?? 1000) / peak)) })) };
     });
     const smallState = await estimateBatch(small, { geo: 'US' }, 'small-terms', smallCompare, async () => {}, async () => null);
-    expect(smallState.rounds.map(r => r.anchor)).toEqual(['word search']);
+    expect(smallState.rounds.map(r => r.anchor)).toEqual(['tic tac toe']);
     expect(smallState.series.find(s => s.keyword === 'Alpha')?.traffic.average).toBe(1500);
     expect(smallState.series.find(s => s.keyword === 'Beta')?.traffic.average).toBe(25000);
   });
@@ -128,7 +128,7 @@ describe('on-demand batch calibration', () => {
           runs: [],
           series: [{
             keyword: 'Grok Build',
-            anchor: { term: 'kph to mph', dailySearches: 1600, tolerance: 0.5 },
+            anchor: { term: 'kph to mph', dailySearches: 5100, tolerance: 0.5 },
             traffic: { unit: 'searches/day', average: 450, latest: 340, settledLatest: 340, peak: 880, low: 225, high: 675, gapCount: 0 },
             points: breakoutDates.slice(0, 29).map((t, i) => ({ t, value: i === 3 ? 880 : 340 })),
           }],
@@ -192,10 +192,10 @@ describe('on-demand batch calibration', () => {
 
     const state = await estimateBatch(savedQuery, { geo: 'US' }, 'gpt-rolled', compare, async () => {}, async () => null);
     expect(state.complete).toBe(true);
-    expect(state.rounds.map(r => r.anchor)).toEqual(['word search', 'instagram']);
-    for (const [keyword, expectedAvg] of [['GPT', 660_000], ['gemini', 636_429], ['claude', 412_500]] as const) {
+    expect(state.rounds.map(r => r.anchor)).toEqual(['tic tac toe', 'clock']);
+    for (const [keyword, expectedAvg] of [['GPT', 260_000], ['gemini', 250_714], ['claude', 162_500]] as const) {
       const reading = state.series.find(s => s.keyword === keyword)!;
-      expect(reading.anchor?.term).toBe('instagram');
+      expect(reading.anchor?.term).toBe('clock');
       expect(reading.reason).not.toBe('samples');
       expect(reading.traffic.average).toBe(expectedAvg);
       expect(reading.points.map(p => p.t)).toEqual(rolledDates);
@@ -219,8 +219,8 @@ describe('on-demand batch calibration', () => {
     // Unpinned: TermB (2nd highest quality) is omitted from R1, skips via on rolled window, and calibrates directly in R2.
     const unpinnedCompare = vi.fn(async (keywords: string[], meta?: { round: number; anchor: string }) => {
       const volumes: Record<string, number> = {
-        TermA: 3000, TermB: 3000, TermC: 3000, TermD: 3000, TermE: 3000,
-        'word search': 15_000, 'psi to bar': 480,
+        TermA: 2660, TermB: 2660, TermC: 2660, TermD: 2660, TermE: 2660,
+        'tic tac toe': 14_000, 'psi to bar': 3800,
       };
       const peak = Math.max(...keywords.map(k => volumes[k] ?? 1000));
       return {
@@ -239,7 +239,7 @@ describe('on-demand batch calibration', () => {
     expect(unpinned.series.every(s => !s.via)).toBe(true);
     for (const term of fiveTerms) {
       const row = unpinned.series.find(s => s.keyword === term)!;
-      expect(row.traffic.average).toBe(3000);
+      expect(row.traffic.average).toBe(2660);
       expect(row.points.map(p => p.t)).toEqual(rolledDates);
     }
 
@@ -248,7 +248,7 @@ describe('on-demand batch calibration', () => {
       ok: true,
       series: keywords.map(keyword => ({
         keyword,
-        points: rolledDates.map(t => ({ t, value: keyword === 'sudoku' ? 88 : 25 })),
+        points: rolledDates.map(t => ({ t, value: keyword === 'sudoku' ? 93 : 25 })),
       })),
     }));
     const pinned = await estimateBatch(fiveSaved, { geo: 'US', anchor: 'sudoku' }, 'five-pinned', pinnedCompare, async () => {}, async () => null);
@@ -267,7 +267,7 @@ describe('on-demand batch calibration', () => {
 describe('single-keyword automatic calibration', () => {
   const real = JSON.parse(readFileSync(new URL('./fixtures/single-jensen-us-month.json', import.meta.url), 'utf8'));
   const points = (values: number[]) => values.map((score, i) => ({ t: new Date(Date.parse(real.start) + i * 86400000).toISOString(), score }));
-  const snapshot = (target: number[], reference: number[], anchor = 'word search') => ({
+  const snapshot = (target: number[], reference: number[], anchor = 'tic tac toe') => ({
     ok: true, status: 'ok', series: { points: points(target), anchorPoints: points(reference) }, anchor: { term: anchor },
   });
   const input = { term: 'Jensen', geo: 'US', time: 'today 1-m' };
@@ -275,23 +275,26 @@ describe('single-keyword automatic calibration', () => {
 
   it('uses observed signal to select second-round references and recovers archived estimate', async () => {
     const execute = vi.fn().mockResolvedValueOnce(snapshot(real.first.points, real.first.anchorPoints))
-      .mockResolvedValueOnce({
-        ok: true, series: Object.entries(real.second).map(([keyword, values]) => ({
-          keyword, points: points(values as number[]).map(({ t, score }) => ({ t, value: score })),
+      // The archived second round measured Jensen against 'youtube music' and 'instagram'. The 2026-12-08
+      // ladder asks for other references, so replay the archived curves positionally under the requested terms.
+      .mockImplementationOnce(async (_name: string, args: { keywords: string[] }) => ({
+        ok: true, series: Object.values(real.second).map((values, index) => ({
+          keyword: args.keywords[index],
+          points: points(values as number[]).map(({ t, score }) => ({ t, value: score })),
         })),
-      });
+      }));
     const output = await singleVolume(input, { geo: 'US' }, null, execute, vi.fn());
     expect(execute.mock.calls.map(call => call[1].anchor ?? call[1].keywords)).toEqual([
-      'word search', ['Jensen', 'youtube music', 'instagram'],
+      'tic tac toe', ['Jensen', 'sudoku', 'clock'],
     ]);
-    expect(output.calibration).toMatchObject({ status: 'ok', series: [{ anchor: { term: 'instagram' }, traffic: { average: 260730 } }] });
+    expect(output.calibration).toMatchObject({ status: 'ok', series: [{ anchor: { term: 'clock' }, traffic: { average: 102712 } }] });
   });
 
   it('stops after a usable first sample, avoids uninformative retries, and respects pinned anchors', async () => {
     const good = vi.fn().mockResolvedValue(snapshot(constant(10), constant(60)));
     const ok = await singleVolume(input, { geo: 'US' }, null, good, vi.fn());
     expect(good).toHaveBeenCalledTimes(1);
-    expect(ok.calibration).toMatchObject({ status: 'ok', series: [{ traffic: { average: 2500 } }] });
+    expect(ok.calibration).toMatchObject({ status: 'ok', series: [{ traffic: { average: 2333 } }] });
 
     for (const first of [snapshot(constant(0), constant(0)), snapshot(constant(8), []), { ok: false, status: 'blocked' }]) {
       const exec = vi.fn().mockResolvedValue(first);
@@ -324,7 +327,7 @@ describe('single-keyword automatic calibration', () => {
         points: savedDates.map(t => ({ t, score: 77 })),
         anchorPoints: savedDates.map(t => ({ t, score: 1 })),
       },
-      anchor: { term: 'word search' },
+      anchor: { term: 'tic tac toe' },
     };
     const r2Compare = (cached: boolean) => ({
       ok: true,
@@ -444,7 +447,7 @@ describe('single-keyword automatic calibration', () => {
 describe('one-batch dashboard comparison', () => {
   function source(anchorValue?: number, scores: Record<string, number> = {}) {
     const anchors: Record<string, number> = {
-      'psi to bar': 15, 'kph to mph': 11, 'oz to ml': 35, 'word search': 100, sudoku: 38, instagram: 70, gpts: 8,
+      'psi to bar': 15, 'kph to mph': 11, 'tic tac toe': 30, 'oz to ml': 35, 'word search': 100, sudoku: 38, instagram: 70, gpts: 8,
     };
     return vi.fn(async (input: Record<string, unknown>) => ({
       ok: true, status: 'ok', filter: { geo: input.geo ?? 'US', time: input.time ?? 'now 1-d' },
@@ -459,7 +462,7 @@ describe('one-batch dashboard comparison', () => {
 
   it('selects the nearest usable reference per term and handles strong/weak suppression and spread', async () => {
     const searches: Record<string, number> = {
-      Alpha: 2400, Beta: 13500, 'kph to mph': 1600, 'oz to ml': 5300, 'word search': 15000, sudoku: 88000, instagram: 990000,
+      Alpha: 2400, Beta: 12000, 'kph to mph': 5100, 'tic tac toe': 14000, 'word search': 40000,
     };
     const execute = vi.fn(async (input: Record<string, unknown>) => {
       const terms = input.keywords as string[];
@@ -468,41 +471,41 @@ describe('one-batch dashboard comparison', () => {
     });
     const result = await calibratedComparison({ keywords: ['Alpha', 'Beta'], time: 'now 1-d' }, { geo: 'US' }, execute, vi.fn());
     expect(execute).toHaveBeenCalledOnce();
-    expect(result.calibration.series.map(row => row.anchor?.term)).toEqual(['kph to mph', 'word search']);
-    expect(result.calibration.series.map(row => row.traffic.average)).toEqual([2327, 13500]);
+    expect(result.calibration.series.map(row => row.anchor?.term)).toEqual(['kph to mph', 'tic tac toe']);
+    expect(result.calibration.series.map(row => row.traffic.average)).toEqual([2354, 12000]);
 
     const suppressed = await calibratedComparison({ keywords: ['DSH', 'GTA 6'] }, { geo: 'US', anchor: 'instagram' },
       source(undefined, { DSH: 0, 'GTA 6': 100, 'oz to ml': 0, sudoku: 2, instagram: 50 }), () => {});
     expect(suppressed.calibration.series.map(row => [row.keyword, row.anchor?.term, row.traffic.average])).toEqual([
-      ['DSH', undefined, null], ['GTA 6', 'instagram', 1980000],
+      ['DSH', undefined, null], ['GTA 6', 'instagram', 3200000],
     ]);
 
     const spread = await calibratedComparison({ keywords: ['Alpha', 'Beta'] }, { geo: 'US' },
-      source(undefined, { 'word search': 0, 'oz to ml': 20, 'kph to mph': 60 }), () => {});
-    expect(spread.calibration.series[0]).toMatchObject({ reason: 'disagreement', traffic: { average: null }, range: { low: 1067, high: 10600 } });
+      source(undefined, { 'word search': 0, 'tic tac toe': 20, 'kph to mph': 60 }), () => {});
+    expect(spread.calibration.series[0]).toMatchObject({ reason: 'disagreement', traffic: { average: null }, range: { low: 3400, high: 28000 } });
   });
 
   it('guides follow-up estimates, handles daily-only anchors, and calibrates sustained low single snapshots', async () => {
     const keywords = ['Alpha', 'Beta'], time = 'today 1-m', geo = 'US';
     const result = await calibratedComparison({ keywords, time, geo }, { geo },
-      source(undefined, { Alpha: 0, Beta: 14, 'word search': 2, 'oz to ml': 1, 'kph to mph': 0 }), () => {});
+      source(undefined, { Alpha: 0, Beta: 14, 'tic tac toe': 2, 'kph to mph': 1, 'psi to bar': 0 }), () => {});
     const record: QueryRecord = {
       id: 'first-batch', tool: 'trends_compare', terms: keywords, source: 'manual', egress: 'actor-own',
       geo, time, status: 'ok', cached: false, createdAt: '2026-11-02T00:00:00Z', fetchedAt: null,
       durationMs: 100, actorRunId: 'one-run', costUsd: null, errorCode: null,
     };
-    expect(estimateRequest({ record, result }, 'Beta', { geo })?.references.map(a => a.term)).toEqual(['sudoku', 'youtube music']);
+    expect(estimateRequest({ record, result }, 'Beta', { geo })?.references.map(a => a.term)).toEqual(['sudoku', 'oz to ml']);
     expect(estimateRequest({ record, result }, 'Alpha', { geo })?.references.map(a => a.term)).toEqual(['psi to bar', 'kph to mph']);
 
     const daily = source(undefined, { Alpha: 15 });
     const dailyRes = await calibratedComparison({ keywords, time }, { geo, anchor: 'psi to bar' }, daily, () => {});
-    expect(dailyRes.calibration.series[0]).toMatchObject({ anchor: { term: 'psi to bar' }, traffic: { average: 480 } });
+    expect(dailyRes.calibration.series[0]).toMatchObject({ anchor: { term: 'psi to bar' }, traffic: { average: 3800 } });
     const hourly = source();
     await calibratedComparison({ keywords, time: 'now 7-d' }, { geo, anchor: 'psi to bar' }, hourly, () => {});
-    expect(hourly.mock.calls[0]![0].keywords).toEqual(['Alpha', 'Beta', 'word search', 'oz to ml', 'kph to mph']);
+    expect(hourly.mock.calls[0]![0].keywords).toEqual(['Alpha', 'Beta', 'tic tac toe', 'kph to mph', 'word search']);
 
     const pts = Array.from({ length: 32 }, (_, i) => ({ t: new Date(Date.UTC(2026, 9, 19 + i)).toISOString(), score: 5 }));
-    expect(calibratedSnapshot({ ok: true, anchor: { term: 'sudoku' }, series: { points: pts, anchorPoints: pts.map(p => ({ ...p, score: 88 })) } },
+    expect(calibratedSnapshot({ ok: true, anchor: { term: 'sudoku' }, series: { points: pts, anchorPoints: pts.map(p => ({ ...p, score: 93 })) } },
       { term: 'Alpha', geo, time }, { geo })).toMatchObject({ calibration: { status: 'ok', series: [{ traffic: { average: 5000, peak: 5000 } }] } });
 
     // Trailing unsettled breakout days (last 2 days on today 1-m) stay visible in points & peak
@@ -518,10 +521,10 @@ describe('one-batch dashboard comparison', () => {
       { geo },
     ) as { calibration: { series: { traffic: { average: number; settledLatest: number; latest: number; peak: number }; points: { t: string; value: number | null }[] }[] } };
     const est = snapped.calibration.series[0]!;
-    expect(est.traffic).toMatchObject({ average: 480, settledLatest: 480, latest: 4000, peak: 4000 });
+    expect(est.traffic).toMatchObject({ average: 1530, settledLatest: 1530, latest: 12750, peak: 12750 });
     expect(est.points).toHaveLength(31);
-    expect(est.points.at(-2)?.value).toBe(2200);
-    expect(est.points.at(-1)?.value).toBe(4000);
+    expect(est.points.at(-2)?.value).toBe(7013);
+    expect(est.points.at(-1)?.value).toBe(12750);
   });
 
   it('enforces 5-slot capacity, unsupported regions, user overrides, and upstream blocking', async () => {
@@ -530,7 +533,7 @@ describe('one-batch dashboard comparison', () => {
 
     const withAnchor = await calibratedComparison({ keywords: ['Alpha', 'Beta', 'Gamma', 'Delta', 'sudoku'], time: 'today 1-m' }, { geo: 'US' }, source(), () => {});
     expect(withAnchor.calibration.anchor.term).toBe('sudoku');
-    expect(withAnchor.calibration.series.at(-1)!.traffic.average).toBe(88000);
+    expect(withAnchor.calibration.series.at(-1)!.traffic.average).toBe(93000);
 
     const unsupported = await calibratedComparison({ keywords: ['Alpha', 'Beta'], geo: 'IN' }, { geo: 'US' }, source(), () => {});
     expect(unsupported.calibration.reasonCode).toBe('baseline');
@@ -549,12 +552,12 @@ describe('one-batch dashboard comparison', () => {
     const actorBaselines = parseBaselines(JSON.parse(JSON.stringify(baselinesForActor('US'))));
     const refs7d = volumeReferences(volumeFilter('US', 'now 7-d'), { geo: 'US', baselines: actorBaselines });
     expect(refs7d.pinned).toBeUndefined();
-    expect(refs7d.available[0]).toMatchObject({ term: 'kph to mph', dailySearches: 1600 });
+    expect(refs7d.available[0]).toMatchObject({ term: 'kph to mph', dailySearches: 5100 });
     expect(refs7d.available.some(a => a.term === 'psi to bar')).toBe(false);
 
     const refs1m = volumeReferences(volumeFilter('US', 'today 1-m'), { geo: 'US', baselines: actorBaselines });
     expect(refs1m.pinned).toBeUndefined();
-    expect(refs1m.available[0]).toMatchObject({ term: 'psi to bar', dailySearches: 480 });
+    expect(refs1m.available[0]).toMatchObject({ term: 'psi to bar', dailySearches: 3800 });
 
     const explicitShort = baselinesForActor('CA', parseBaselines({
       version: 2,
@@ -583,9 +586,9 @@ describe('one-batch dashboard comparison', () => {
           runs: [],
           series: [{
             keyword: 'Alpha',
-            anchor: { term: 'sudoku', dailySearches: 88000, tolerance: 0.5 },
-            traffic: { unit: 'searches/day', average: 44000, latest: 44000, settledLatest: 44000, peak: 44000, low: 22000, high: 66000, gapCount: 0 },
-            points: reuseDates.map(t => ({ t, value: 44000 })),
+            anchor: { term: 'sudoku', dailySearches: 93000, tolerance: 0.5 },
+            traffic: { unit: 'searches/day', average: 46500, latest: 46500, settledLatest: 46500, peak: 46500, low: 23250, high: 69750, gapCount: 0 },
+            points: reuseDates.map(t => ({ t, value: 46500 })),
           }],
         },
       },

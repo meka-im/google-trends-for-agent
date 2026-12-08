@@ -174,7 +174,7 @@ describe('dsh query history and dashboard', () => {
     const response = await post(check);
     expect(response.status).toBe(200);
     const { saved } = await response.json();
-    expect(keywords).toEqual(['Beta', 'Alpha', 'word search']);
+    expect(keywords).toEqual(['Beta', 'Alpha', 'tic tac toe']);
     expect(saved.result.batchVolume.complete).toBe(true);
     expect(saved.result.batchVolume.series).toHaveLength(2);
     expect(saved.result.batchVolume.series[0].traffic.average).toBeGreaterThan(0);
@@ -210,7 +210,7 @@ describe('dsh query history and dashboard', () => {
     await store.saveVolumeCheck(record.id, { requestId, keyword: 'Alpha', sameWindow: true, actorRunId: 'saved-run', costUsd: .001,
       egress: 'actor-own', createdAt, fetchedAt: createdAt,
       estimate: { keyword: 'Alpha', traffic: { unit: 'searches/day', average: null, latest: null, settledLatest: null, peak: null, low: null, high: null, gapCount: 0 },
-        points: [], reason: 'disagreement', range: { low: 747, high: 2473, anchors: ['kph to mph', 'oz to ml'] },
+        points: [], reason: 'disagreement', range: { low: 2380, high: 19133, anchors: ['kph to mph', 'oz to ml'] },
         period: { from: timeline[0]!, to: timeline[7]! } } });
     await register({ tools: { register() {} }, get: name => name === 'connection' ? { fetch: { register(route: Route & { path: string }) { routes.set(route.path, route); return async () => {}; } } } : undefined },
       { egress: 'actor-own', apifyToken: 'apify_api_test_placeholder', snapshotDir: directory, chartDir: null }, { onDemand: { fetch: actorFetch } });
@@ -221,7 +221,7 @@ describe('dsh query history and dashboard', () => {
     expect(response.status).toBe(200);
     const { saved } = await response.json();
     expect(saved.volumeChecks).toMatchObject([{ requestId, actorRunId: 'saved-run', costUsd: .001, estimate: {
-      range: { low: 747, high: 2473, points: timeline.map(t => ({ t, low: 747, high: 2473 })) },
+      range: { low: 2380, high: 19133, points: timeline.map(t => ({ t, low: 2380, high: 19133 })) },
     } }]);
     expect((await restore()).status).toBe(200);
     expect(actorFetch).toHaveBeenCalledTimes(2);

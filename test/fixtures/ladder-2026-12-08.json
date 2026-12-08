@@ -1,0 +1,618 @@
+{
+ "source": "Measured 2026-12-08: Google Trends web/category 0, 90d daily chained single-scale ladder (index.json + ladder-2026-12-08.json). scale90 = chained 90d relative scale of each anchor; implied searches/day per scale unit = dailySearches / scale90. JP 目覚まし is 12800 (3 significant digits) instead of the chain-derived 13000 so the JP ladder stays strictly increasing against 囲碁 13000; this matches the published meka.im index.",
+ "version": "2026-12-08",
+ "generatedAt": "2026-12-08T13:56:49.827Z",
+ "regions": [
+  {
+   "geo": "",
+   "anchors": [
+    {
+     "term": "inches to yards",
+     "dailySearches": 5700,
+     "scale90": 0.002,
+     "isNew": false,
+     "oldDailySearches": 1100,
+     "pointCount7d": 168,
+     "nonzero7d": 139
+    },
+    {
+     "term": "psi to bar",
+     "dailySearches": 25000,
+     "scale90": 0.009,
+     "isNew": false,
+     "oldDailySearches": 9200,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "word search",
+     "dailySearches": 92000,
+     "scale90": 0.034,
+     "isNew": false,
+     "oldDailySearches": 27000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "feet to meters",
+     "dailySearches": 110000,
+     "scale90": 0.041,
+     "isNew": false,
+     "oldDailySearches": 59000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "stopwatch",
+     "dailySearches": 140000,
+     "scale90": 0.052,
+     "isNew": false,
+     "oldDailySearches": 160000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "sudoku",
+     "dailySearches": 520000,
+     "scale90": 0.191,
+     "isNew": false,
+     "oldDailySearches": 440000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "crossword",
+     "dailySearches": 1200000,
+     "scale90": 0.43,
+     "isNew": true,
+     "oldDailySearches": null,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "netflix",
+     "dailySearches": 7200000,
+     "scale90": 2.644,
+     "isNew": false,
+     "oldDailySearches": 2800000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "tiktok",
+     "dailySearches": 11000000,
+     "scale90": 4.096,
+     "isNew": false,
+     "oldDailySearches": 4900000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "instagram",
+     "dailySearches": 16000000,
+     "scale90": 5.846,
+     "isNew": false,
+     "oldDailySearches": 16000000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "youtube",
+     "dailySearches": 48000000,
+     "scale90": 17.397,
+     "isNew": false,
+     "oldDailySearches": 46000000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    }
+   ]
+  },
+  {
+   "geo": "US",
+   "anchors": [
+    {
+     "term": "psi to bar",
+     "dailySearches": 3800,
+     "scale90": 0.005,
+     "isNew": false,
+     "oldDailySearches": 480,
+     "pointCount7d": 168,
+     "nonzero7d": 109
+    },
+    {
+     "term": "kph to mph",
+     "dailySearches": 5100,
+     "scale90": 0.007,
+     "isNew": false,
+     "oldDailySearches": 1600,
+     "pointCount7d": 168,
+     "nonzero7d": 146
+    },
+    {
+     "term": "tic tac toe",
+     "dailySearches": 14000,
+     "scale90": 0.021,
+     "isNew": true,
+     "oldDailySearches": null,
+     "pointCount7d": 168,
+     "nonzero7d": 158
+    },
+    {
+     "term": "word search",
+     "dailySearches": 40000,
+     "scale90": 0.057,
+     "isNew": false,
+     "oldDailySearches": 15000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "oz to ml",
+     "dailySearches": 41000,
+     "scale90": 0.059,
+     "isNew": false,
+     "oldDailySearches": 5300,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "sudoku",
+     "dailySearches": 93000,
+     "scale90": 0.133,
+     "isNew": false,
+     "oldDailySearches": 88000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "youtube music",
+     "dailySearches": 190000,
+     "scale90": 0.27,
+     "isNew": false,
+     "oldDailySearches": 200000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "clock",
+     "dailySearches": 390000,
+     "scale90": 0.553,
+     "isNew": true,
+     "oldDailySearches": null,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "instagram",
+     "dailySearches": 1600000,
+     "scale90": 2.268,
+     "isNew": false,
+     "oldDailySearches": 990000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "gmail",
+     "dailySearches": 2400000,
+     "scale90": 3.495,
+     "isNew": false,
+     "oldDailySearches": 2700000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "amazon",
+     "dailySearches": 5600000,
+     "scale90": 7.982,
+     "isNew": false,
+     "oldDailySearches": 4900000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    }
+   ]
+  },
+  {
+   "geo": "CA",
+   "anchors": [
+    {
+     "term": "psi to kpa",
+     "dailySearches": 1600,
+     "scale90": 0.035,
+     "isNew": false,
+     "oldDailySearches": 390,
+     "pointCount7d": 168,
+     "nonzero7d": 88
+    },
+    {
+     "term": "inches to mm",
+     "dailySearches": 8500,
+     "scale90": 0.185,
+     "isNew": false,
+     "oldDailySearches": 2800,
+     "pointCount7d": 168,
+     "nonzero7d": 146
+    },
+    {
+     "term": "km to miles",
+     "dailySearches": 11000,
+     "scale90": 0.23,
+     "isNew": false,
+     "oldDailySearches": 3500,
+     "pointCount7d": 168,
+     "nonzero7d": 165
+    },
+    {
+     "term": "sudoku",
+     "dailySearches": 14000,
+     "scale90": 0.303,
+     "isNew": false,
+     "oldDailySearches": 15000,
+     "pointCount7d": 168,
+     "nonzero7d": 167
+    },
+    {
+     "term": "speed test",
+     "dailySearches": 33000,
+     "scale90": 0.726,
+     "isNew": false,
+     "oldDailySearches": 48000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "instagram",
+     "dailySearches": 150000,
+     "scale90": 3.296,
+     "isNew": false,
+     "oldDailySearches": 140000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "amazon",
+     "dailySearches": 540000,
+     "scale90": 11.699,
+     "isNew": false,
+     "oldDailySearches": 380000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    }
+   ]
+  },
+  {
+   "geo": "GB",
+   "anchors": [
+    {
+     "term": "word search",
+     "dailySearches": 7800,
+     "scale90": 0.017,
+     "isNew": false,
+     "oldDailySearches": 2900,
+     "pointCount7d": 168,
+     "nonzero7d": 133
+    },
+    {
+     "term": "inches to feet",
+     "dailySearches": 9400,
+     "scale90": 0.02,
+     "isNew": false,
+     "oldDailySearches": 870,
+     "pointCount7d": 168,
+     "nonzero7d": 139
+    },
+    {
+     "term": "crossword solver",
+     "dailySearches": 15000,
+     "scale90": 0.033,
+     "isNew": false,
+     "oldDailySearches": 27000,
+     "pointCount7d": 168,
+     "nonzero7d": 140
+    },
+    {
+     "term": "miles to km",
+     "dailySearches": 22000,
+     "scale90": 0.048,
+     "isNew": false,
+     "oldDailySearches": 5500,
+     "pointCount7d": 168,
+     "nonzero7d": 161
+    },
+    {
+     "term": "solitaire",
+     "dailySearches": 83000,
+     "scale90": 0.178,
+     "isNew": false,
+     "oldDailySearches": 72000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "speed test",
+     "dailySearches": 140000,
+     "scale90": 0.305,
+     "isNew": true,
+     "oldDailySearches": null,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "calculator",
+     "dailySearches": 440000,
+     "scale90": 0.952,
+     "isNew": false,
+     "oldDailySearches": 160000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "facebook",
+     "dailySearches": 820000,
+     "scale90": 1.767,
+     "isNew": false,
+     "oldDailySearches": 820000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "youtube",
+     "dailySearches": 1500000,
+     "scale90": 3.176,
+     "isNew": false,
+     "oldDailySearches": 1500000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    }
+   ]
+  },
+  {
+   "geo": "DE",
+   "anchors": [
+    {
+     "term": "zoll in mm",
+     "dailySearches": 4500,
+     "scale90": 0.01,
+     "isNew": false,
+     "oldDailySearches": 540,
+     "pointCount7d": 168,
+     "nonzero7d": 108
+    },
+    {
+     "term": "fahrenheit in celsius",
+     "dailySearches": 6900,
+     "scale90": 0.015,
+     "isNew": false,
+     "oldDailySearches": 1100,
+     "pointCount7d": 168,
+     "nonzero7d": 137
+    },
+    {
+     "term": "cm in zoll",
+     "dailySearches": 25000,
+     "scale90": 0.054,
+     "isNew": false,
+     "oldDailySearches": 4400,
+     "pointCount7d": 168,
+     "nonzero7d": 151
+    },
+    {
+     "term": "Sudoku",
+     "dailySearches": 58000,
+     "scale90": 0.126,
+     "isNew": false,
+     "oldDailySearches": 39000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "Kreuzworträtsel",
+     "dailySearches": 140000,
+     "scale90": 0.296,
+     "isNew": false,
+     "oldDailySearches": 22000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "speedtest",
+     "dailySearches": 160000,
+     "scale90": 0.348,
+     "isNew": false,
+     "oldDailySearches": 160000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "google maps",
+     "dailySearches": 430000,
+     "scale90": 0.942,
+     "isNew": false,
+     "oldDailySearches": 360000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "youtube",
+     "dailySearches": 1400000,
+     "scale90": 3.047,
+     "isNew": false,
+     "oldDailySearches": 1500000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    }
+   ]
+  },
+  {
+   "geo": "FR",
+   "anchors": [
+    {
+     "term": "taux de change",
+     "dailySearches": 5100,
+     "scale90": 0.142,
+     "isNew": false,
+     "oldDailySearches": 1100,
+     "pointCount7d": 168,
+     "nonzero7d": 130
+    },
+    {
+     "term": "cm en pouces",
+     "dailySearches": 8200,
+     "scale90": 0.228,
+     "isNew": false,
+     "oldDailySearches": 270,
+     "pointCount7d": 168,
+     "nonzero7d": 150
+    },
+    {
+     "term": "synonymes",
+     "dailySearches": 9500,
+     "scale90": 0.265,
+     "isNew": false,
+     "oldDailySearches": 600,
+     "pointCount7d": 168,
+     "nonzero7d": 142
+    },
+    {
+     "term": "sudoku",
+     "dailySearches": 21000,
+     "scale90": 0.584,
+     "isNew": false,
+     "oldDailySearches": 22000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "mots fléchés",
+     "dailySearches": 54000,
+     "scale90": 1.498,
+     "isNew": false,
+     "oldDailySearches": 4400,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "solitaire",
+     "dailySearches": 62000,
+     "scale90": 1.713,
+     "isNew": false,
+     "oldDailySearches": 59000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "instagram",
+     "dailySearches": 160000,
+     "scale90": 4.404,
+     "isNew": false,
+     "oldDailySearches": 240000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "facebook",
+     "dailySearches": 390000,
+     "scale90": 10.808,
+     "isNew": false,
+     "oldDailySearches": 980000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "youtube",
+     "dailySearches": 780000,
+     "scale90": 21.617,
+     "isNew": false,
+     "oldDailySearches": 1500000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    }
+   ]
+  },
+  {
+   "geo": "JP",
+   "anchors": [
+    {
+     "term": "脳トレ",
+     "dailySearches": 5400,
+     "scale90": 0.048,
+     "isNew": true,
+     "oldDailySearches": null,
+     "pointCount7d": 168,
+     "nonzero7d": 145
+    },
+    {
+     "term": "目覚まし",
+     "dailySearches": 12800,
+     "scale90": 0.112,
+     "isNew": false,
+     "oldDailySearches": 770,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "囲碁",
+     "dailySearches": 13000,
+     "scale90": 0.118,
+     "isNew": false,
+     "oldDailySearches": 2900,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "テトリス",
+     "dailySearches": 20000,
+     "scale90": 0.174,
+     "isNew": false,
+     "oldDailySearches": 18000,
+     "pointCount7d": 168,
+     "nonzero7d": 158
+    },
+    {
+     "term": "タイマー",
+     "dailySearches": 59000,
+     "scale90": 0.523,
+     "isNew": false,
+     "oldDailySearches": 39000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "電卓",
+     "dailySearches": 100000,
+     "scale90": 0.917,
+     "isNew": false,
+     "oldDailySearches": 160000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "時刻",
+     "dailySearches": 380000,
+     "scale90": 3.404,
+     "isNew": false,
+     "oldDailySearches": 4500,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "翻訳",
+     "dailySearches": 640000,
+     "scale90": 5.733,
+     "isNew": false,
+     "oldDailySearches": 700000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    },
+    {
+     "term": "youtube",
+     "dailySearches": 1000000,
+     "scale90": 8.992,
+     "isNew": false,
+     "oldDailySearches": 1500000,
+     "pointCount7d": 168,
+     "nonzero7d": 168
+    }
+   ]
+  }
+ ]
+}

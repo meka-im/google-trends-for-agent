@@ -6,13 +6,13 @@
   </picture>
 </p>
 
-<p align="center"><b>免费开源 (MIT) 的现代 <code>pytrends</code> 替代方案（CLI / MCP / 桌面插件）— 基于 59 个 Google Ads 锚点校准真实日搜索量。</b></p>
+<p align="center"><b>免费开源 (MIT) 的现代 <code>pytrends</code> 替代方案（CLI / MCP / 桌面插件）— 基于 64 个 Google Ads 锚点校准真实日搜索量。</b></p>
 
-<p align="center"><a href="README.md">English</a> | 简体中文 | <a href="README.ja.md">日本語</a> | <a href="https://meka.im/google-trends-for-agent">在线演示与 59 个开源锚点</a> | <a href="https://x.com/hey_boyce">X (@hey_boyce)</a></p>
+<p align="center"><a href="README.md">English</a> | 简体中文 | <a href="README.ja.md">日本語</a> | <a href="https://meka.im/google-trends-for-agent">在线演示与 64 个开源锚点</a> | <a href="https://x.com/hey_boyce">X (@hey_boyce)</a></p>
 
 <p align="center"><a href="https://github.com/meka-im/google-trends-for-agent/actions/workflows/ci.yml"><img src="https://github.com/meka-im/google-trends-for-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="https://www.npmjs.com/package/google-trends-for-agent"><img src="https://img.shields.io/npm/v/google-trends-for-agent?style=flat-square&logo=npm&logoColor=white&color=CB3837" alt="npm version"></a> <a href="https://www.npmjs.com/package/google-trends-for-agent"><img src="https://img.shields.io/npm/dm/google-trends-for-agent?style=flat-square&logo=npm&logoColor=white&color=CB3837" alt="npm downloads"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="MIT license"></a> <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D20-brightgreen?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 20"></a> <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript strict"> <a href="https://x.com/hey_boyce"><img src="https://img.shields.io/badge/X-@hey__boyce-000000?style=flat-square&logo=x&logoColor=white" alt="关注作者 X @hey_boyce"></a> <a href="https://apify.com/meka.im/google-trends-for-agent"><img src="https://img.shields.io/badge/Apify%20Store-google--trends--for--agent-97D700?style=flat-square" alt="Apify Store"></a> <img src="https://img.shields.io/badge/status-unofficial-orange?style=flat-square" alt="Unofficial"></p>
 
-`google-trends-for-agent`（`gtfa`）是已归档项目 [`pytrends`](https://github.com/GeneralMills/pytrends) 的现代免费开源（MIT）替代方案，专为 AI Agent、命令行和 MCP 客户端设计。它不只是抓取 0–100 相对指数，而是输出稳定的 JSON 信封、**基于 59 个公开 Google Ads 锚点校准的真实日搜索量估算**、趋势图与明确错误码。
+`google-trends-for-agent`（`gtfa`）是已归档项目 [`pytrends`](https://github.com/GeneralMills/pytrends) 的现代免费开源（MIT）替代方案，专为 AI Agent、命令行和 MCP 客户端设计。它不只是抓取 0–100 相对指数，而是输出稳定的 JSON 信封、**基于 64 个公开 Google Ads 锚点校准的真实日搜索量估算**、趋势图与明确错误码。
 
 <p align="center">
   <img src="docs/assets/demo-terminal.svg" alt="动画演示 gtfa snapshot 命令逐字显示，并逐行返回 Sora 的裁剪 JSON 信封" width="800">
@@ -67,7 +67,7 @@ npm install -g google-trends-for-agent
 | --- | --- | --- | --- |
 | **维护与协议** | 持续维护 · 100% 免费 MIT 开源 | 已只读归档停更 | 付费订阅（$99–$139+/月） |
 | **刚爆发新词** | 实时捕获（如 `gemini 4 carbon` 峰值 `18,000 次/天`） | 仅 0–100 相对曲线 | 延迟 30+ 天显示 `0` |
-| **真实日搜索量** | 基于 [59 个开源 Google Ads 锚点](https://meka.im/google-trends-for-agent#anchors) 实时校准 | 无绝对搜索量 | 月均滞后词库 |
+| **真实日搜索量** | 基于 [64 个开源 Google Ads 锚点](https://meka.im/google-trends-for-agent#anchors) 实时校准 | 无绝对搜索量 | 月均滞后词库 |
 | **HTTP 429 应对** | **本机 IP / 自接代理（`HTTPS_PROXY`）`$0` 无限次** · 也可 1 键切 **开源公共 Actor**（Apify 每月 `$5` 免费额度约跑 3,000–7,000 次）或 **自部署私有 Actor**（同源 MIT 代码） | 频繁报 `TooManyRequestsError (429)` | 闭源数据库 |
 | **使用形态** | CLI（`gtfa`）、MCP（`gtfa-mcp`）、DeepSeek Harness（`dsh`）插件、Apify Actor | 仅 Python 脚本 | 网页端 / 付费 API |
 
@@ -277,7 +277,7 @@ Host 将最近 1,000 次手动和 Agent 调用（包含失败及结果副本）�
 
 `snapshot`、`ask --validate` 与 `compare --calibrate` 把词条与 MEKA 地区锚点放在同一个 0–100 尺度上，再按 `traffic = round(score ÷ anchorLevel × dailySearches)` 计算。这些是基于锚点的估算，不是 Google 实测搜索量；没有可用校准或锚点未通过可靠性门槛时，流量为 `null`。
 
-全端（Library API、CLI、MCP、Apify Actor 与 dsh 插件）统一使用同一套 **MEKA v1 校准基线**（59 个 Google Ads Keyword Planner 锚点，覆盖 7 个地区，版本 `2026-11-19`；安装/首次启动自动同步一次，之后可通过 `gtfa baselines --sync` 或 dsh 设置页手动同步）。`trends_snapshot` 在未固定锚点且首轮超出量程时，会自动执行第二轮多档位换锚重试，成功时回填更准确的 `anchor` 与 `traffic`。
+全端（Library API、CLI、MCP、Apify Actor 与 dsh 插件）统一使用同一套 **MEKA v1 校准基线**（64 个 Google Ads Keyword Planner 锚点，覆盖 7 个地区，版本 `2026-12-08`；安装/首次启动自动同步一次，之后可通过 `gtfa baselines --sync` 或 dsh 设置页手动同步）。`trends_snapshot` 在未固定锚点且首轮超出量程时，会自动执行第二轮多档位换锚重试，成功时回填更准确的 `anchor` 与 `traffic`。
 
 标定基线（包括 version 2 文件和用户提供的锚点行）只适用于 **Web、category 0**。CLI 使用其他 property 或分类过滤时仍可返回相对兴趣，`traffic` / `traffic7d` 对象继续存在，但其中的每日搜索量字段为 `null` 并附带说明；version 2 格式没有扩展。只有 Snapshot 的 Popular/Rising 行保留 `estDaily` 以兼容公开 schema，且它始终为 `null`：相关查询榜单是组内相对分值，与主词并不共享同一标尺（如需子词每日搜索量估算，请调用 `trends_compare(..., calibrate: true)`）；`rising[].value` 为 Google Trends 原始百分比增幅（`>= 5000` 显示 `"Breakout"`），不是搜索量。Ask 的相关词表不包含 `estDaily`。
 
@@ -285,13 +285,13 @@ Snapshot 默认时间窗口为 `now 7-d`（直接复用主序列作为 `chart7d`
 
 | 地区 | 默认锚点 | 每日搜索量基线 | 档位数量 |
 | --- | --- | ---: | ---: |
-| 美国 (`US`) | `sudoku` | **88,000/天**，±50% | 10 个锚点 |
-| 加拿大 (`CA`) | `sudoku` | **15,000/天**，±50% | 7 个锚点 |
-| 英国 (`GB`) | `crossword solver` | **27,000/天**，±50% | 8 个锚点 |
-| 德国 (`DE`) | `Kreuzworträtsel` | **22,000/天**，±50% | 8 个锚点 |
-| 法国 (`FR`) | `sudoku` | **22,000/天**，±50% | 8 个锚点 |
-| 日本 (`JP`) | `テトリス` | **18,000/天**，±50% | 8 个锚点 |
-| 全球 (`""`) | `stopwatch` | **160,000/天**，±50% | 10 个锚点 |
+| 美国 (`US`) | `sudoku` | **93,000/天**，±50% | 11 个锚点 |
+| 加拿大 (`CA`) | `sudoku` | **14,000/天**，±50% | 7 个锚点 |
+| 英国 (`GB`) | `solitaire` | **83,000/天**，±50% | 9 个锚点 |
+| 德国 (`DE`) | `Kreuzworträtsel` | **140,000/天**，±50% | 8 个锚点 |
+| 法国 (`FR`) | `mots fléchés` | **54,000/天**，±50% | 9 个锚点 |
+| 日本 (`JP`) | `タイマー` | **59,000/天**，±50% | 9 个锚点 |
+| 全球 (`""`) | `sudoku` | **520,000/天**，±50% | 11 个锚点 |
 
 未知地区或稀疏数据仍返回 `null`。详见[地区数值、来源与验证](docs/baselines.md)与[校准与锚点](docs/reference.md#calibration-and-the-anchor)。
 
@@ -316,7 +316,7 @@ npm run trends -- --help
 ## 迁移指南与相关资源
 
 - [产品交互页与文档](https://meka.im/google-trends-for-agent) — 视频演示、客户端接入配置与代理路线对比。
-- [59 个公开 Google Ads 校准锚点数据集（JSON）](https://meka.im/datasets/google-trends-anchors) — 覆盖 7 个地区的公开可审计日搜索量基准。
+- [64 个公开 Google Ads 校准锚点数据集（JSON）](https://meka.im/datasets/google-trends-anchors) — 覆盖 7 个地区的公开可审计日搜索量基准。
 - [pytrends 首请求 429 与 404 接口排障及 2026 替代方案](https://meka.im/blog/zh/fix-pytrends-429-too-many-requests-broken-endpoints) — 根因分析、4 条替代路线横评与旧脚本逐行迁移。
 - [从 Google Trends 获取真实日搜索量（非 0–100）](https://meka.im/blog/zh/get-real-daily-search-volume-from-google-trends) — 59 个锚点校准原理、SEO 飙升词挖掘与 `pandas` 导出实战。
 - [MEKA 官网](https://meka.im) — 面向 AI Agent 与开发者的结构化公开数据 API 与工具。

@@ -280,7 +280,7 @@ describe('P2 + P3: mega-term isolation, batchVolume.complete, baselineCatalogRev
 
     const compare = vi.fn(async (keywords: string[], meta?: { round: number; anchor: string; targets: string[] }) => {
       if (meta?.round === 1) {
-        // Round 1 (word search 15k): gemini crushes word search so settledBase < 3
+        // Round 1 (word search 40k): gemini crushes word search so settledBase < 3
         return {
           ok: true,
           series: keywords.map(keyword => ({
@@ -290,7 +290,7 @@ describe('P2 + P3: mega-term isolation, batchVolume.complete, baselineCatalogRev
         };
       }
       if (meta?.round === 2) {
-        // Round 2 (youtube music 350k): gemini (~700k) calibrates cleanly, while gemini 4 (~20k) is crushed below signal threshold
+        // Round 2 (youtube music 190k): gemini (~380k) calibrates cleanly, while gemini 4 (~20k) is crushed below signal threshold
         return {
           ok: true,
           series: keywords.map(keyword => ({
@@ -299,7 +299,7 @@ describe('P2 + P3: mega-term isolation, batchVolume.complete, baselineCatalogRev
           })),
         };
       }
-      // Round 3 (lower-tier anchor < 350k, e.g. oz to ml 5.3k or sudoku 88k): gemini is stripped, gemini 4 calibrates cleanly!
+      // Round 3 (lower-tier anchor < 190k, e.g. oz to ml 41k or sudoku 93k): gemini is stripped, gemini 4 calibrates cleanly!
       return {
         ok: true,
         series: keywords.map(keyword => ({
@@ -316,7 +316,7 @@ describe('P2 + P3: mega-term isolation, batchVolume.complete, baselineCatalogRev
     expect(state.rounds[2]!.targets).toEqual(['gemini 4']);
     expect(state.rounds[2]!.daily).toBeLessThan(state.rounds[1]!.daily);
     expect(state.complete).toBe(true);
-    expect(state.series.find(s => s.keyword === 'gemini')?.traffic.average).toBe(400_000);
+    expect(state.series.find(s => s.keyword === 'gemini')?.traffic.average).toBe(380_000);
     expect(state.series.find(s => s.keyword === 'gemini 4')?.traffic.average).toBeGreaterThan(0);
   });
 
@@ -350,7 +350,7 @@ describe('P2 + P3: mega-term isolation, batchVolume.complete, baselineCatalogRev
       }
       if (url.pathname.endsWith('/multiline')) {
         const timelineData = Array.from({ length: 12 }, (_, idx) => {
-          const values = lastQueries.map(k => (k === 'alpha' ? 80 : ['word search', 'psi to bar', 'kph to mph', 'oz to ml', 'sudoku'].includes(k.toLowerCase()) ? 50 : 0));
+          const values = lastQueries.map(k => (k === 'alpha' ? 80 : ['kph to mph', 'tic tac toe', 'word search', 'oz to ml', 'sudoku', 'youtube music', 'clock'].includes(k.toLowerCase()) ? 50 : 0));
           return {
             time: String(Math.floor((start + idx * 3_600_000) / 1000)),
             formattedTime: `Nov 12 ${idx}:00`,

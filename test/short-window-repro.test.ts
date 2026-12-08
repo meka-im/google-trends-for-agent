@@ -635,7 +635,7 @@ describe('Fix 5: graceful EPERM/EACCES/EROFS fallback in SnapshotStore.save()', 
     const askTool = createTools({ transport, minIntervalMs: 0, snapshotDir: roToolSnapDir }).find(t => t.name === 'trends_ask')!;
     const out = await askTool.execute({ term: 'ro-live', geo: 'US', time: 'now 7-d', validate: true }) as Record<string, unknown>;
     expect(out.ok).toBe(true);
-    expect((out.verdict as { anchor: { dailySearches: number } }).anchor.dailySearches).toBe(88000);
+    expect((out.verdict as { anchor: { dailySearches: number } }).anchor.dailySearches).toBe(93000);
   });
 
   it('rethrows unexpected non-permission filesystem errors in save() and history()', async () => {
