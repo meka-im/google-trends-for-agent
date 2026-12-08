@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BASELINE_CATALOG_REVISION, automaticAnchorFor } from '../src/baseline-catalog.js';
+import { estimateBatch } from '../src/dashboard-batch.js';
+import type { SavedQuery } from '../src/query-history-types.js';
 import { MEKA_BASELINES, MEKA_BASELINE_VERSION, mekaAnchorsFor, mekaDefaultAnchor, parseMekaBaselinesJson, setActiveMekaBaselines } from '../src/dsh-baselines.js';
 import type { BatchResult } from '../src/batch-types.js';
 import { calibratedCompareSummary, createTools } from '../src/tools.js';
@@ -147,6 +149,19 @@ describe('trends_compare calibrate summary attribution', () => {
     expect(out).toContain('claude < 3.8k/d (via psi to bar)');
     expect(out).not.toContain('ghost');
     expect(calibratedCompareSummary(base, ['ghost'], batch([reading('ghost', null)]))).toBe(base);
+  });
+
+  it('attributes the active synced catalog revision, not the bundled one', async () => {
+    setActiveMekaBaselines({ source: 'synced', version: '2099-01-01-synced', syncedAt: '2099-01-01T00:00:00.000Z', anchors: MEKA_BASELINES });
+    const out = calibratedCompareSummary(base, ['gemini 4'], batch([reading('gemini 4', 91_156, { anchor: anchor('sudoku') })]));
+    expect(out).toContain('calibrated (2099-01-01-synced): ');
+    expect(out).not.toContain(`calibrated (${BASELINE_CATALOG_REVISION})`);
+    const saved = { record: { terms: [], geo: 'US', time: 'today 1-m' }, result: { series: [] } } as unknown as SavedQuery;
+    const state = await estimateBatch(saved, { geo: 'US' }, 'synced', async () => ({ ok: true, series: [] }), async () => {}, async () => null);
+    expect(state.baselineCatalogRevision).toBe('2099-01-01-synced');
+    setActiveMekaBaselines(null);
+    const bundled = await estimateBatch(saved, { geo: 'US' }, 'bundled', async () => ({ ok: true, series: [] }), async () => {}, async () => null);
+    expect(bundled.baselineCatalogRevision).toBe(BASELINE_CATALOG_REVISION);
   });
 
   const start = Date.UTC(2026, 10, 12, 0, 0, 0);

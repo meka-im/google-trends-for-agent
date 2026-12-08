@@ -27,6 +27,16 @@ import {
 import type { VersionStatusSnapshot } from '../version-check.js';
 
 type Translate = (key: string) => string;
+
+/** Read-only GET of a Radar/Monitor state file. Neither route starts upstream scans on GET; failures leave badges untouched. */
+async function readCachedState(url: string, signal: AbortSignal): Promise<Record<string, any> | null> {
+  try {
+    const res = await fetch(url, { method: 'GET', cache: 'no-store', signal, headers: { accept: 'application/json' } });
+    if (!res.ok) return null;
+    const data = await res.json() as { ok?: boolean; state?: Record<string, any> };
+    return data?.ok === true && data.state && typeof data.state === 'object' ? data.state : null;
+  } catch { return null; }
+}
 const TIME_KEYS = [['now 1-H', 'dashTime1h'], ['now 4-H', 'dashTime4h'], ['now 1-d', 'dashTime24h'], ['now 7-d', 'dashTime7d'],
   ['today 1-m', 'dashTime1m'], ['today 3-m', 'dashTime3m'], ['today 12-m', 'dashTime1y'], ['today 5-y', 'dashTime5y'], ['all', 'dashTimeAll']] as const;
 const EMPTY_EXAMPLES = ['ChatGPT', 'ChatGPT, Gemini', 'Cursor, Claude, DeepSeek'] as const;
@@ -376,6 +386,24 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
       }
     };
   }, [controller, supplied, loadVersion]);
+  // Seed the top-level Radar badge from cached state on load and whenever the user leaves the Radar tab
+  // (the panels unmount there and the scheduler may add alerts meanwhile). GET-only: never triggers a scan or refresh.
+  useEffect(() => {
+    if (tab === 'trending') return;
+    const abort = new AbortController();
+    void readCachedState('api/gtfa.trending', abort.signal).then(state => {
+      if (abort.signal.aborted || !state?.snapshots || typeof state.snapshots !== 'object') return;
+      const total = Object.values(state.snapshots as Record<string, { unreadCount?: number }>)
+        .reduce((sum, snap) => sum + (Number.isFinite(snap?.unreadCount) ? snap.unreadCount! : 0), 0);
+      setMonitorUnread(total);
+    });
+    void readCachedState('api/gtfa.radar', abort.signal).then(state => {
+      if (abort.signal.aborted || !state) return;
+      const count = Number(state.highValueCount) || Number(state.resonanceCount) || 0;
+      setRadarUnread(count);
+    });
+    return () => abort.abort();
+  }, [tab]);
   const run = async () => { if (!await controller.run()) keywordInput.current?.focus(); };
   const runTerm = async (term: string) => {
     setText(term);

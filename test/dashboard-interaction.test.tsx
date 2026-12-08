@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Dashboard, resultSeries } from '../src/client/dashboard.js';
 import { TrendChart } from '../src/client/trend-chart.js';
+import { NewTermRadar } from '../src/client/new-term-radar.js';
 import { DashboardController } from '../src/client/dashboard-state.js';
 import { DASHBOARD_EN, DASHBOARD_ZH } from '../src/client/dashboard-locale.js';
 import { DASHBOARD_CSS } from '../src/client/dashboard-theme.js';
@@ -144,6 +145,30 @@ describe('dashboard interactions', () => {
     await waitFor(() => expect(h.queries()).toHaveLength(1));
     expect(JSON.parse(String(h.queries()[0]![1]!.body)).input).toMatchObject({ term: 'DeepSeek V4', geo: 'US', time: 'today 1-m' });
     expect(screen.getByRole('tab', { name: 'Query' }).getAttribute('aria-selected')).toBe('true');
+  });
+  it('seeds the Radar tab badge from cached monitor and radar state on load without scanning or refreshing upstream', async () => {
+    const h = api(); const { container } = render(<Dashboard t={t} />);
+    await screen.findByText('v0.2.40');
+    await waitFor(() => expect(container.querySelector('.gd-tabs .gd-tab-dot')?.textContent).toBe('3'));
+    const calls = h.fetcher.mock.calls.filter(([url]) => String(url).includes('gtfa.radar') || String(url).includes('gtfa.trending'));
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    // Only read-only GETs: no scan, refresh or any other upstream-triggering POST on mount.
+    expect(calls.every(([, init]) => (init?.method ?? 'GET') === 'GET' && !init?.body)).toBe(true);
+  });
+  it('never renders a non-http(s) radar primaryUrl as a link', async () => {
+    const fixture = radarFixture();
+    const first = fixture.items[0] as typeof fixture.items[0] & { primaryUrl?: string };
+    first.primaryUrl = 'javascript:alert(1)';
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, state: fixture })));
+    const { container } = render(<NewTermRadar t={t} isZh={false} onDrillDown={() => {}} />);
+    await screen.findAllByText('Grok Build');
+    expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
+    expect(container.querySelector('.gd-rd-hero-name a')).toBeNull();
+    first.primaryUrl = 'https://github.com/a/b';
+    cleanup();
+    const safe = render(<NewTermRadar t={t} isZh={false} onDrillDown={() => {}} />);
+    await screen.findAllByText('Grok Build');
+    expect(safe.container.querySelector('.gd-rd-hero-name a')?.getAttribute('href')).toBe('https://github.com/a/b');
   });
   it('restores the Radar tab from session storage and cycles all three tabs with the arrow keys', async () => {
     api(); const user = userEvent.setup();
