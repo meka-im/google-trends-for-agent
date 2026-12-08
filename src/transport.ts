@@ -1,6 +1,7 @@
 import { ProxyAgent, fetch as proxyFetch } from 'undici';
 import { CookieJar } from 'tough-cookie';
 import { GTrendsError } from './core.js';
+import { anyAbortSignal } from './abort-signal.js';
 
 export type TimeoutSurface = 'cli' | 'tool';
 
@@ -136,7 +137,7 @@ export function createDefaultTransport(env: NodeJS.ProcessEnv = process.env): Tr
   }
   const transport: Transport = async req => {
     const timeout = AbortSignal.timeout(req.timeoutMs);
-    const signal = req.signal ? AbortSignal.any([timeout, req.signal]) : timeout;
+    const signal = req.signal ? anyAbortSignal([timeout, req.signal]) : timeout;
     const init = { method: req.method ?? 'GET', body: req.body, headers: req.headers, redirect: 'manual' as const, signal };
     const res = dispatcher ? await proxyFetch(req.url, { ...init, dispatcher }) : await globalThis.fetch(req.url, init);
     const headers = Object.fromEntries(res.headers.entries());

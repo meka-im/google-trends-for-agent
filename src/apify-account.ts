@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { abortError, raceAbort } from './transport.js';
+import { anyAbortSignal } from './abort-signal.js';
 
 const LIMITS_URL = 'https://api.apify.com/v2/users/me/limits';
 const ME_URL = 'https://api.apify.com/v2/users/me';
@@ -154,7 +155,7 @@ export class ApifyAccountClient {
 
   private async getJson(url: string, token: string, signal?: AbortSignal): Promise<{ ok: true; body: unknown } | { ok: false; error: ApifyUsageError }> {
     const timeout = AbortSignal.timeout(this.timeoutMs);
-    const combined = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    const combined = signal ? anyAbortSignal([timeout, signal]) : timeout;
     let response: Response;
     try {
       response = await raceAbort(this.fetchImpl(url, {

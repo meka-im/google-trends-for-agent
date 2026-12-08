@@ -366,6 +366,20 @@ function attachToFlight(flight: Flight, signal: AbortSignal | undefined): Promis
   });
 }
 
+/**
+ * Choose the most severe per-geo failure: RATE_LIMITED/BLOCKED outrank other errors so a limit on any geo
+ * activates the pause, and the longest Retry-After among limit errors is kept.
+ */
+function pickPrimaryGeoError(responses: readonly TrendingResponse[]): NonNullable<TrendingResponse['error']> | undefined {
+  const errors = responses.flatMap(r => (r.error ? [r.error] : []));
+  const limits = errors.filter(e => e.code === 'RATE_LIMITED' || e.code === 'BLOCKED');
+  if (limits.length === 0) return errors[0];
+  const primary = limits.find(e => e.code === 'RATE_LIMITED') ?? limits[0]!;
+  const retries = limits.map(e => e.retryAfterSec).filter((n): n is number => typeof n === 'number' && Number.isFinite(n));
+  return retries.length ? { ...primary, retryAfterSec: Math.max(...retries) } : primary;
+}
+
+
 export async function refreshMonitorRule(options: RefreshRuleOptions): Promise<RefreshOutcome> {
   const key = `${options.store.filePath}\u0000${options.ruleId}`;
   const existing = inFlightRefreshes.get(key);
@@ -401,7 +415,7 @@ async function runRefresh(options: RefreshRuleOptions): Promise<RefreshOutcome> 
   );
   responses = local.results;
   status = local.status;
-  const firstErr = local.results.find(r => r.error)?.error;
+  const firstErr = pickPrimaryGeoError(local.results);
   errorCode = firstErr?.code;
   retryAfterSec = firstErr?.retryAfterSec;
   errorMessage = firstErr?.message ? safeErrorMessage(new Error(firstErr.message), 'Trending Now request failed.') : undefined;
@@ -416,7 +430,7 @@ async function runRefresh(options: RefreshRuleOptions): Promise<RefreshOutcome> 
         responses = trendsNowToTrendingResponses(fallback.envelope, rule.hours);
         const okCount = responses.filter(r => r.status === 'ok').length;
         status = okCount === responses.length ? 'ok' : okCount > 0 ? 'partial' : 'error';
-        const fbErr = responses.find(r => r.error)?.error;
+        const fbErr = pickPrimaryGeoError(responses);
         errorCode = fbErr?.code;
         retryAfterSec = fbErr?.retryAfterSec;
         errorMessage = fbErr?.message ? safeErrorMessage(new Error(fbErr.message), 'Actor fallback failed.') : undefined;

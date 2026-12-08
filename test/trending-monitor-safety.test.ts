@@ -204,6 +204,23 @@ describe('per-rule dailyCap and pause handling', () => {
     expect(healed.state.pausedUntil).toBeNull();
   });
 
+  it('prioritizes a RATE_LIMITED geo over an earlier NETWORK_ERROR geo so the pause activates', async () => {
+    const store = new TrendingMonitorStore(await tmp('gtfa-tm-severity-'));
+    const a = (await store.load()).rules[0]!;
+    await store.update(state => ({ ...state, rules: state.rules.map(r => (r.id === a.id ? { ...r, geos: ['US', 'GB'] } : r)) }));
+    let calls = 0;
+    const mixed = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('socket hang up');
+      return { status: 429, headers: { 'retry-after': '1800' }, body: '' };
+    });
+    const result = await refreshMonitorRule({ store, ruleId: a.id, localTransport: mixed, minIntervalMs: 0 });
+    expect(result.snapshot.errorCode).toBe('RATE_LIMITED');
+    expect(result.state.pausedUntil).toBeTruthy();
+    expect(result.state.pausedRuleId).toBe(a.id);
+    expect(Date.parse(result.state.pausedUntil!) - Date.now()).toBeGreaterThanOrEqual(1_700_000);
+  });
+
   it('seeds per-rule counts from a same-day legacy global count so caps are not reset by the upgrade', async () => {
     const dir = await tmp('gtfa-tm-legacy-');
     const store = new TrendingMonitorStore(dir);

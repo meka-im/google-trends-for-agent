@@ -208,14 +208,21 @@ export function trendsNowToTrendingResponses(env: TrendsNowEnvelope, hours: Tren
   }));
 }
 
-/** Diff two `trends_now` envelopes per geo (maps traffic→volume then calls diffTrending). */
-export function diffTrendsNow(prev: TrendsNowEnvelope, next: TrendsNowEnvelope, hours?: TrendingHours) {
+/** Per-geo diff result; `skipped: 'error'` marks a geo whose previous or current snapshot failed, so no added/removed counts are fabricated. */
+export type TrendsNowGeoDiff = { geo: string; added: TrendingItem[]; removed: TrendingItem[]; rising: TrendingItem[]; unchanged: number; skipped?: 'error' };
+
+/** Diff two `trends_now` envelopes per geo (maps traffic→volume then calls diffTrending). Geos with an errored snapshot on either side are skipped, not diffed as empty. */
+export function diffTrendsNow(prev: TrendsNowEnvelope, next: TrendsNowEnvelope, hours?: TrendingHours): TrendsNowGeoDiff[] {
   const a = trendsNowToTrendingResponses(prev, hours ?? (prev.hours as TrendingHours | undefined) ?? 24);
   const b = trendsNowToTrendingResponses(next, hours ?? (next.hours as TrendingHours | undefined) ?? 24);
   const byNext = new Map(b.map(r => [r.geo, r]));
-  return a.map(p => {
+  const skipped = (geo: string): TrendsNowGeoDiff => ({ geo, added: [], removed: [], rising: [], unchanged: 0, skipped: 'error' });
+  return a.map((p): TrendsNowGeoDiff => {
     const n = byNext.get(p.geo);
+    if (p.status === 'error' || n?.status === 'error') return skipped(p.geo);
     if (!n) return { geo: p.geo, ...diffTrending(p, { ...p, items: [] }) };
     return { geo: p.geo, ...diffTrending(p, n) };
-  }).concat(b.filter(n => !a.some(p => p.geo === n.geo)).map(n => ({ geo: n.geo, ...diffTrending({ ...n, items: [] }, n) })));
+  }).concat(b.filter(n => !a.some(p => p.geo === n.geo)).map((n): TrendsNowGeoDiff => (
+    n.status === 'error' ? skipped(n.geo) : { geo: n.geo, ...diffTrending({ ...n, items: [] }, n) }
+  )));
 }

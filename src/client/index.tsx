@@ -46,6 +46,7 @@ import {
   BUILTIN_ANCHOR_TERMS, DEFAULT_GEO, GEO_CODES, GTFA_PUBLIC_ACTOR_ID, GTFA_PUBLIC_ACTOR_LABEL, GTFA_SOURCE_URL,
   GTFA_STORE_URL, regionLabel, resolveEgress, type EgressMode, type EgressNotice,
 } from '../options.js';
+import { anyAbortSignal } from '../abort-signal.js';
 
 /** Cordis service name used by the client bundle. */
 export const inject = ['slots', 'locale', 'configForms'];
@@ -1535,7 +1536,7 @@ export async function loadApifyUsage(refresh = false): Promise<ApifyUsageView> {
 /** Load the Actor list for the saved token. */
 export async function loadApifyActors(refresh = false, signal?: AbortSignal): Promise<ApifyActorsView> {
   const deadline = AbortSignal.timeout(45_000);
-  const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const requestSignal = signal ? anyAbortSignal([signal, deadline]) : deadline;
   try {
     const response = await fetch(`${ACTORS_URL}${refresh ? '?refresh=1' : ''}`, {
       headers: { accept: 'application/json' },
@@ -1573,7 +1574,7 @@ export async function deployApifyActor(signal?: AbortSignal, update?: { actorId:
       headers: { accept: 'application/json', 'content-type': 'application/json' },
       body: JSON.stringify(update ? { apifyActor: update.actorId, ...(update.apifyToken !== undefined ? { apifyToken: update.apifyToken } : {}) } : {}),
       cache: 'no-store',
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(45_000)]) : AbortSignal.timeout(45_000),
+      signal: signal ? anyAbortSignal([signal, AbortSignal.timeout(45_000)]) : AbortSignal.timeout(45_000),
     });
     let body: unknown;
     try { body = await response.json(); } catch { body = undefined; }
@@ -1661,7 +1662,7 @@ export async function runConnectionTest(settings: {
       headers: { accept: 'application/json', 'content-type': 'application/json' },
       body: JSON.stringify(settings),
       cache: 'no-store',
-      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      signal: signal ? anyAbortSignal([signal, deadline]) : deadline,
     });
     let body: unknown;
     try { body = await response.json(); } catch { body = undefined; }

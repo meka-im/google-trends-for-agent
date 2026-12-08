@@ -17,6 +17,7 @@ import { describeActorRuntimeDrift } from './version-check.js';
 import type { EgressMode } from './options.js';
 import type { QueryPhase } from './query-progress.js';
 import type { ActorRunStatus } from './query-history-types.js';
+import { anyAbortSignal } from './abort-signal.js';
 
 const API = 'https://api.apify.com/v2';
 export const ACTOR_RUN_TIMEOUT_SECS = 300;
@@ -70,7 +71,7 @@ export class OnDemandActorClient {
       throwIfAborted(signal);
       const response = await this.fetch(url, {
         ...init,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+        signal: anyAbortSignal([signal, AbortSignal.timeout(15_000)]),
       });
       if (!retry || !TRANSIENT_HTTP_STATUSES.has(response.status) || attempt >= this.retryDelaysMs.length) {
         return response;
@@ -177,7 +178,7 @@ export class OnDemandActorClient {
     throwIfAborted(callerSignal);
     if (!actorId.trim()) throw new GTrendsError('INVALID_INPUT', 'Select or deploy your google-trends-for-agent Actor in Plugins → Google Trends.');
     const deadline = AbortSignal.timeout(this.options.deadlineMs ?? 330_000);
-    const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
+    const signal = callerSignal ? anyAbortSignal([callerSignal, deadline]) : deadline;
     const runStartedMs = Date.now();
     let runId: string | undefined, terminal = false;
     let finalStatus: ActorRunStatus = 'ERROR';

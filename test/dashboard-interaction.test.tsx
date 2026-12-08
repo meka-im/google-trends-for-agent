@@ -155,6 +155,62 @@ describe('dashboard interactions', () => {
     // Only read-only GETs: no scan, refresh or any other upstream-triggering POST on mount.
     expect(calls.every(([, init]) => (init?.method ?? 'GET') === 'GET' && !init?.body)).toBe(true);
   });
+  it('serializes rapid quick-rule toggles so the second save keeps the first change', async () => {
+    const h = api(), user = userEvent.setup();
+    const base = h.fetcher.getMockImplementation()!;
+    let serverRule: Record<string, unknown> = monitorFixture().rules[0]!;
+    const saves: Array<Record<string, unknown>> = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const stateWith = (rule: Record<string, unknown>) => ({ ...monitorFixture(), rules: [rule] });
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (String(url).includes('gtfa.trending') && body?.action === 'saveRule') {
+        saves.push(body.rule);
+        if (saves.length === 1) await firstGate;
+        serverRule = { ...serverRule, ...body.rule };
+        return Response.json({ ok: true, state: stateWith(serverRule) });
+      }
+      return base(url, init);
+    }));
+    render(<Dashboard t={t} />);
+    await screen.findByText('v0.2.40');
+    await user.click(screen.getByRole('tab', { name: /Radar/ }));
+    await user.click(await screen.findByRole('button', { name: /Region monitor/ }));
+    await screen.findByText('DeepSeek V4');
+    fireEvent.change(document.querySelector('.gd-tm-mini-select')!, { target: { value: '60' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Actor fallback on failure/ }));
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0]).toMatchObject({ intervalMinutes: 60, allowActorFallback: false });
+    releaseFirst();
+    await waitFor(() => expect(saves).toHaveLength(2));
+    // The second save is built from the first save's confirmed rule, not the stale render.
+    expect(saves[1]).toMatchObject({ intervalMinutes: 60, allowActorFallback: true });
+    await waitFor(() => expect((screen.getByRole('checkbox', { name: /Actor fallback on failure/ }) as HTMLInputElement).checked).toBe(true));
+    expect((document.querySelector('.gd-tm-mini-select') as HTMLSelectElement).value).toBe('60');
+  });
+  it('reports a failed quick-rule save in the page error banner without an unhandled rejection', async () => {
+    const h = api(), user = userEvent.setup();
+    const base = h.fetcher.getMockImplementation()!;
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        if (String(url).includes('gtfa.trending') && body?.action === 'saveRule') return Response.json({ ok: false, error: 'Disk is full' }, { status: 500 });
+        return base(url, init);
+      }));
+      render(<Dashboard t={t} />);
+      await screen.findByText('v0.2.40');
+      await user.click(screen.getByRole('tab', { name: /Radar/ }));
+      await user.click(await screen.findByRole('button', { name: /Region monitor/ }));
+      await screen.findByText('DeepSeek V4');
+      fireEvent.click(screen.getByRole('checkbox', { name: /Actor fallback on failure/ }));
+      expect((await screen.findByRole('alert')).textContent).toContain('Disk is full');
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally { process.off('unhandledRejection', unhandled); }
+  });
   it('never renders a non-http(s) radar primaryUrl as a link', async () => {
     const fixture = radarFixture();
     const first = fixture.items[0] as typeof fixture.items[0] & { primaryUrl?: string };

@@ -1,4 +1,5 @@
 import { raceAbort } from './transport.js';
+import { anyAbortSignal } from './abort-signal.js';
 
 export const APIFY_OAUTH_STATUS_PATH = '/api/gtfa.apify-oauth';
 export const APIFY_OAUTH_START_PATH = '/api/gtfa.apify-oauth-start';
@@ -307,7 +308,7 @@ function verificationUrl(raw: unknown): string | undefined {
 
 function timeoutSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+  return signal ? anyAbortSignal([signal, timeout]) : timeout;
 }
 
 function parseBody(text: string): JsonObject | undefined {

@@ -3,6 +3,7 @@ import { GTrendsError } from './core.js';
 import { RELAY_PROTOCOL_VERSION } from './http.js';
 import { abortError, raceAbort, throwIfAborted, type Transport, type TransportRequest, type TransportResponse } from './transport.js';
 import { GTFA_ACTOR_GIT_URL, GTFA_ACTOR_NAME } from './options.js';
+import { anyAbortSignal } from './abort-signal.js';
 
 const API_BASE = 'https://api.apify.com/v2';
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -141,7 +142,7 @@ export class ApifyActorClient {
       return { ok: true, actors: this.actorsCache.actors };
     }
     const deadline = AbortSignal.timeout(this.listTimeoutMs);
-    const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+    const signal = options.signal ? anyAbortSignal([options.signal, deadline]) : deadline;
     try {
       const result = await raceAbort(this.fetchMyActors(trimmed, signal, metadata), signal);
       throwIfAborted(signal);
@@ -308,7 +309,7 @@ export class ApifyActorClient {
     signal?: AbortSignal,
   ): Promise<ApiResult> {
     const timeout = AbortSignal.timeout(this.timeoutMs);
-    const combined = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    const combined = signal ? anyAbortSignal([timeout, signal]) : timeout;
     let response: Response;
     let text: string;
     try {
@@ -441,7 +442,7 @@ export function createActorRelayTransport(options: CreateActorRelayTransportOpti
     const base = await baseUrl(signal);
     throwIfAborted(signal);
     const timeout = AbortSignal.timeout(coldStartTimeoutMs);
-    const combined = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    const combined = signal ? anyAbortSignal([timeout, signal]) : timeout;
     let response: Response;
     try {
       response = await raceAbort(fetchImpl(`${base}/health`, {
@@ -498,7 +499,7 @@ export function createActorRelayTransport(options: CreateActorRelayTransportOpti
     const base = await baseUrl(request.signal);
     const timeoutMs = first ? Math.max(request.timeoutMs, coldStartTimeoutMs) : request.timeoutMs;
     const timeout = AbortSignal.timeout(timeoutMs);
-    const signal = request.signal ? AbortSignal.any([timeout, request.signal]) : timeout;
+    const signal = request.signal ? anyAbortSignal([timeout, request.signal]) : timeout;
     let response: Response;
     try {
       response = await raceAbort(fetchImpl(`${base}/egress/fetch`, {
