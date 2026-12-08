@@ -266,6 +266,31 @@ describe('runOnce mapping', () => {
     expect(result.failed).toBe(true);
   });
 
+  it('completes a Trending Now country with an upstream-OK empty list as a no_data row', async () => {
+    const { deps, pushed, values } = harness(async () => ({
+      ok: true, status: 'ok',
+      byGeo: [{ geo: 'US', ok: true, items: [], fetchedAt: '2026-11-12T09:30:00.000Z' }],
+    }));
+    const result = await runOnce({ tool: 'now', geo: 'US', window: 'now 1-d' }, deps);
+    expect(pushed).toEqual([expect.objectContaining({ term: 'US', tool: 'now', geo: 'US', status: 'no_data', error: null, fetchedAt: '2026-11-12T09:30:00.000Z' })]);
+    expect(values.OUTPUT).toMatchObject({ status: 'completed', delivered: 0, noData: 1, errors: 0, blocked: 0, completed: true, partial: false });
+    expect(result.failed).toBe(false);
+  });
+
+  it('keeps an errored Trending Now geo failed while an empty OK geo is no_data (partial mix is not completed)', async () => {
+    const { deps, pushed, values } = harness(async () => ({
+      ok: false, status: 'partial',
+      byGeo: [
+        { geo: 'US', ok: true, items: [] },
+        { geo: 'GB', ok: false, items: [], error: { code: 'RATE_LIMITED', message: 'slow down' } },
+      ],
+    }));
+    const result = await runOnce({ tool: 'now', geo: 'US', window: 'now 1-d' }, deps);
+    expect(pushed.map(r => [r.term, r.status])).toEqual([['US', 'no_data'], ['GB', 'rate_limited']]);
+    expect(values.OUTPUT).toMatchObject({ status: 'failed', noData: 1, blocked: 1, completed: false });
+    expect(result.failed).toBe(true);
+  });
+
   it('builds ASCII-only, collision-free chart keys', () => {
     const keys = ['C++', 'C#', '人工智能', 'Sora'].map(chartKeyFor);
     expect(new Set(keys).size).toBe(4);

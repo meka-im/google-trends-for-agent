@@ -181,7 +181,7 @@ export async function applySnapshotMultiTierCalibration(
     env.anchor.level >= 3 &&
     refPeak >= 10;
 
-  if (!unreliableVerdict && !forcedAnchor && used && supportsVolumeWindow(filter.time) && !estimate.anchor && !estimate.range && !cachedUsableCalibration) {
+  if (!unreliableVerdict && !forcedAnchor && used && supportsVolumeWindow(filter.time) && !estimate.anchor && !estimate.range && !cachedUsableCalibration && !snap.stopError) {
     const remaining = refs.available.filter(candidate =>
       normalizeTerm(candidate.term) !== normalizeTerm(term) && normalizeTerm(candidate.term) !== normalizeTerm(used.term));
     const next = retryAnchors(targetPts, refPts, used, remaining, volFilter);
