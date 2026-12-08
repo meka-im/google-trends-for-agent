@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -151,6 +151,23 @@ describe('dsh query history and dashboard', () => {
     expect(names).toContain(`${kept.id}.json`);
     expect(names).toContain(`${kept.id}.meta.json`);
     expect(await h.store.list()).toHaveLength(2);
+  });
+  it('keeps an old valid record whose metadata is transiently unreadable (EACCES) instead of sweeping it as an orphan', async () => {
+    if (process.getuid?.() === 0) return; // root ignores file modes
+    const h = await host();
+    const options = { tool: 'trends_snapshot' as const, input: { term: 'ChatGPT' }, result: { ok: true, status: 'ok' }, source: 'manual' as const, egress: 'local' as const, defaultGeo: 'US' };
+    const keep = await h.store.save({ ...options, startedAt: Date.now() - 5000 });
+    const longAgo = new Date(Date.now() - 3_600_000);
+    const meta = join(h.store.directory, `${keep.id}.meta.json`);
+    await writeFile(join(h.store.directory, `${keep.id}.volume.json`), '[]');
+    for (const suffix of ['.json', '.meta.json', '.volume.json']) await utimes(join(h.store.directory, `${keep.id}${suffix}`), longAgo, longAgo);
+    await chmod(meta, 0o000);
+    try {
+      await h.store.save({ ...options, startedAt: Date.now() });
+      const names = await readdir(h.store.directory);
+      expect(names).toEqual(expect.arrayContaining([`${keep.id}.json`, `${keep.id}.meta.json`, `${keep.id}.volume.json`]));
+    } finally { await chmod(meta, 0o600); }
+    expect((await h.store.list()).map(row => row.id)).toContain(keep.id);
   });
   it('with a full 1,000-entry journal, evicts stale orphans but never a fresh result awaiting its metadata', async () => {
     const h = await host();

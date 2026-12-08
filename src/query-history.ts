@@ -158,6 +158,15 @@ export class QueryHistoryStore {
   private async remove(ids: readonly string[]): Promise<void> {
     await Promise.all(ids.flatMap(id => FILE_SUFFIXES.map(suffix => unlink(join(this.directory, `${id}${suffix}`)).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }))));
   }
+  /** True only when `<id>.meta.json` is absent, unparseable, or has the wrong shape; any other I/O error keeps the id. */
+  private async metaIsMissingOrInvalid(id: string): Promise<boolean> {
+    try {
+      const record = JSON.parse(await readFile(join(this.directory, `${id}.meta.json`), 'utf8')) as QueryRecord;
+      return record?.id !== id || !Array.isArray(record.terms) || !Number.isFinite(Date.parse(record.createdAt));
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError;
+    }
+  }
   /**
    * Delete artifacts (`<id>.json`, `<id>.volume.json`, corrupt `<id>.meta.json`) that have no valid metadata, e.g. left by a crash
    * between writing the result and its metadata. Only files older than ORPHAN_GRACE_MS are removed, so another process that has
@@ -175,6 +184,8 @@ export class QueryHistoryStore {
     const now = Date.now();
     const expired: string[] = [];
     for (const id of orphanIds) {
+      // Only provably metadata-less ids are orphans; a transient read failure (EACCES/EIO/EMFILE) must never cost valid history.
+      if (!await this.metaIsMissingOrInvalid(id)) continue;
       let newest = 0;
       for (const suffix of FILE_SUFFIXES) {
         try { newest = Math.max(newest, (await stat(join(this.directory, `${id}${suffix}`))).mtimeMs); }
