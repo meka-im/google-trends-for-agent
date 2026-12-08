@@ -22,6 +22,8 @@ import { VERSION } from './version.js';
 import type { ActorRuntime } from './actor-runtime.js';
 import { createTools } from './tools.js';
 import { dashboardRoute, type DashboardBoundary } from './dashboard-routes.js';
+import { trendingMonitorRoute, TRENDING_MONITOR_PATH, type TrendingMonitorBoundary } from './trending-monitor-route.js';
+import { radarRoute, RADAR_PATH, type RadarBoundary } from './radar-route.js';
 import type { MekaBaselineBoundary } from './dsh-baselines-sync.js';
 import type { VersionStatusBoundary } from './dsh-version.js';
 import { VERSION_STATUS_PATH } from './version-check.js';
@@ -37,7 +39,7 @@ export const APIFY_UPDATE_PATH = '/api/gtfa.apify-update';
 export const TEST_CONNECTION_PATH = '/api/gtfa.test-connection';
 export const BASELINES_STATUS_PATH = '/api/gtfa.baselines';
 export const BASELINES_SYNC_PATH = '/api/gtfa.baselines-sync';
-export { VERSION_STATUS_PATH };
+export { VERSION_STATUS_PATH, TRENDING_MONITOR_PATH, RADAR_PATH };
 
 const TRENDS_URL = 'https://trends.google.com/trends/';
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -50,6 +52,8 @@ export interface RouteSettings {
 
 export interface RouteOverrides {
   dashboard?: DashboardBoundary;
+  trendingMonitor?: TrendingMonitorBoundary;
+  radar?: RadarBoundary;
   baselines?: MekaBaselineBoundary;
   versionStatus?: VersionStatusBoundary;
   /** Fetch implementation for the Apify REST API in tests. */
@@ -560,6 +564,8 @@ function attachRoutes(connection: unknown, getSettings: () => RouteSettings, ove
   };
 
   if (overrides.dashboard) disposers.push(service.fetch.register(dashboardRoute(overrides.dashboard, rejectCrossSite)));
+  if (overrides.trendingMonitor) disposers.push(service.fetch.register(trendingMonitorRoute(overrides.trendingMonitor, rejectCrossSite)));
+  if (overrides.radar) disposers.push(service.fetch.register(radarRoute(overrides.radar, rejectCrossSite)));
 
   if (overrides.baselines) {
     disposers.push(service.fetch.register({

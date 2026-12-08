@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { register } from '../src/dsh.js';
 import {
@@ -239,6 +242,8 @@ describe('dsh host routes', () => {
       '/api/gtfa.baselines',
       '/api/gtfa.baselines-sync',
       '/api/gtfa.dashboard',
+      '/api/gtfa.radar',
+      '/api/gtfa.trending',
       '/api/gtfa.version',
     ].sort());
   });
@@ -801,5 +806,67 @@ describe('dsh host routes', () => {
     );
     const verJson = await verRes.json();
     expect(verJson.observedActor).toMatchObject({ actorId: 'actor-own-123', version: '0.2.40' });
+  });
+
+  it('serves /api/gtfa.radar and /api/gtfa.trending from the registered plugin, guards them, and tears the scheduler down', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gtfa-dsh-radar-'));
+    try {
+      const routes = new Map<string, Route>();
+      const disposers: Array<() => void> = [];
+      let connectionCallback: ((scope: unknown) => void) | undefined;
+      const connection = { fetch: { register: (route: Route) => { routes.set(route.path, route); return async () => { routes.delete(route.path); }; } } };
+      const ctx = {
+        tools: { register: () => {} },
+        inject(names: string[], callback: (scope: unknown) => void) { if (names.includes('connection')) connectionCallback = callback; },
+        effect(callback: () => void | (() => void)) { const dispose = callback(); if (typeof dispose === 'function') disposers.push(dispose); },
+      };
+      const transport = vi.fn(async () => ({ status: 429, headers: {}, body: '' }));
+      await register(ctx as never, { egress: 'local', chartDir: null, snapshotDir: dir }, { minIntervalMs: 0, transport });
+      // oauth teardown + trending scheduler teardown are both registered through ctx.effect.
+      expect(disposers.length).toBeGreaterThanOrEqual(2);
+      connectionCallback!({ connection, get: (name: string) => name === 'connection' ? connection : undefined, effect: ctx.effect });
+
+      const radar = routes.get('/api/gtfa.radar')!;
+      const trending = routes.get('/api/gtfa.trending')!;
+      expect(radar.methods).toEqual(['GET', 'POST']);
+      expect(trending.methods).toEqual(['GET', 'POST']);
+
+      const radarState = await (await radar.fetch(new Request('https://dsh.test/api/gtfa.radar'))).json();
+      expect(radarState).toMatchObject({ ok: true, state: { version: 1, items: [], watchPool: [] } });
+      const monitorState = await (await trending.fetch(new Request('https://dsh.test/api/gtfa.trending'))).json();
+      expect(monitorState.ok).toBe(true);
+      expect(monitorState.state.rules.length).toBeGreaterThanOrEqual(2);
+      expect(monitorState.categories[18]).toBe('Technology');
+      expect(transport).not.toHaveBeenCalled();
+
+      // Cross-site, malformed, unknown-action and oversized requests are rejected without upstream traffic.
+      const cross = await radar.fetch(new Request('https://dsh.test/api/gtfa.radar', { headers: { 'sec-fetch-site': 'cross-site' } }));
+      expect(cross.status).toBe(403);
+      const crossTrending = await trending.fetch(new Request('https://dsh.test/api/gtfa.trending', { method: 'POST', headers: { origin: 'https://evil.test' }, body: '{}' }));
+      expect(crossTrending.status).toBe(403);
+      for (const [route, body, status] of [
+        [radar, 'not json', 400], [radar, JSON.stringify({ action: 'nope' }), 400], [radar, JSON.stringify({ action: 'watchAdd' }), 400],
+        [radar, JSON.stringify({ action: 'scan', extra: 1 }), 400], [radar, 'x'.repeat(40 * 1024), 413],
+        [trending, JSON.stringify({ action: 'saveRule', rule: { name: 'x', geos: ['USA'], hours: 4 } }), 400],
+        [trending, JSON.stringify({ action: 'saveRule', rule: { name: 'x', geos: ['US'], hours: 5 } }), 400],
+        [trending, JSON.stringify({ action: 'refresh', ruleId: 'missing-rule' }), 404],
+      ] as const) {
+        const res = await route.fetch(new Request(`https://dsh.test${route.path}`, { method: 'POST', body }));
+        expect(res.status, `${route.path} ${body.slice(0, 40)}`).toBe(status);
+      }
+      expect(transport).not.toHaveBeenCalled();
+
+      // A real manual refresh goes through the plugin's local transport, and blocked responses never leak upstream bodies.
+      const refreshed = await trending.fetch(new Request('https://dsh.test/api/gtfa.trending', {
+        method: 'POST', body: JSON.stringify({ action: 'refresh', ruleId: monitorState.state.rules[0].id }),
+      }));
+      expect(refreshed.status).toBe(200);
+      expect(transport).toHaveBeenCalled();
+      expect((await refreshed.json()).snapshot.status).toBe('error');
+
+      for (const dispose of disposers.splice(0)) dispose();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

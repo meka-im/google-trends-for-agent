@@ -19,11 +19,39 @@ beforeEach(() => {
   HTMLDialogElement.prototype.close = function () { this.open = false; };
 });
 afterEach(() => { cleanup(); controllers.splice(0).forEach(controller => controller.dispose()); vi.restoreAllMocks(); });
+function radarFixture() {
+  const now = new Date().toISOString();
+  return {
+    version: 1, scannedAt: now, previousScannedAt: null, durationMs: 900,
+    sourceCounts: { github: 1, huggingface: 0, hn: 0, google: 1 }, sourceErrors: {},
+    items: [{
+      id: 'radar-item-1', name: 'Grok Build', query: 'grok build', summary: 'US 24h Google 搜索量 50K+ (+2,500%)', category: 'trend', verdict: 'high_value',
+      metrics: { ageHours: 6, ageLabel: '起涨 6h 前', velocityLabel: '50K+ · +2,500%', burstScore: 88, trafficValue: 50_000, growthPct: 2500 },
+      sources: ['google', 'github'], resonance: 2, score: 150, isNew: true, firstSeenAt: now, geo: 'US', geos: ['US'],
+      signals: [{ source: 'google', label: 'Google US · 50K+' }], discoveredAt: now,
+    }],
+    watchPool: [], highValueCount: 1, newCount: 1, resonanceCount: 1, lastAnalysis: null,
+  };
+}
+function monitorFixture() {
+  const now = new Date().toISOString();
+  return {
+    version: 1,
+    rules: [{ id: 'rule-1', name: 'US Tech 4h', geos: ['US'], hours: 4, categories: [18], minVolume: 0, includeKeywords: [], excludeKeywords: [], intervalMinutes: 0, allowActorFallback: false, dailyCap: 12, createdAt: now, updatedAt: now }],
+    snapshots: { 'rule-1': {
+      ruleId: 'rule-1', fetchedAt: now, previousFetchedAt: null, egressUsed: 'local', durationMs: 1200, costUsd: 0, status: 'ok', newCount: 2, surgingCount: 0, unreadCount: 2,
+      items: [{ rank: 1, title: 'DeepSeek V4', query: 'deepseek v4', geo: 'US', volume: 100_000, volumeLabel: '100K+', growthPct: 2500, categoryIds: [18], categories: ['Technology'], startedAt: now, endedAt: null, active: true, relatedQueries: [], newsCount: 3, diffStatus: 'new' }],
+    } },
+    events: [], dailyRuns: { date: now.slice(0, 10), count: 1 }, pausedUntil: null, pausedReason: null,
+  };
+}
 function api(delay?: Promise<void>, customRuns?: ActorRunRecord[]) {
   let rows: QueryRecord[] = []; const results = new Map<string, SavedQuery>();
   let ledger: ActorRunRecord[] = [...(customRuns ?? [])];
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     const body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (url.includes('gtfa.radar')) return Response.json({ ok: true, state: radarFixture() });
+    if (url.includes('gtfa.trending')) return Response.json({ ok: true, state: monitorFixture(), categories: { 18: 'Technology' } });
     if (url.includes('?progress=')) return Response.json({ ok: true, progress: { requestId: url.split('?progress=')[1], phase: 'running', startedAt: Date.now() - 3000 } });
     if (body?.action === 'clear') { rows = rows.filter(row => !body.ids.includes(row.id)); return Response.json({ ok: true }); }
     if (body?.action === 'reconcileRuns') {
@@ -75,7 +103,7 @@ describe('dashboard interactions', () => {
     const h = api(), openSettings = vi.fn(), user = userEvent.setup();
     render(<Dashboard t={t} openSettings={openSettings} />);
     await screen.findByText('v0.2.40');
-    expect(screen.getAllByRole('tab')).toHaveLength(2);
+    expect(screen.getAllByRole('tab')).toHaveLength(3);
     expect(screen.getByRole('tab', { name: 'Query' }).getAttribute('aria-selected')).toBe('true');
     expect((screen.getByRole('combobox', { name: 'Time range' }) as HTMLInputElement).value).toBe('Past week');
     // Empty-state example chips fill the input without sending a query.
@@ -84,6 +112,50 @@ describe('dashboard interactions', () => {
     await user.click(screen.getByRole('tab', { name: /History/ }));
     await user.click(screen.getByRole('button', { name: 'Plugin settings' }));
     expect(openSettings).toHaveBeenCalledOnce(); expect(h.queries()).toHaveLength(0);
+  });
+  it('opens the Radar tab with new-term discovery, caps growth at 1000%+, and drills a term into Query', async () => {
+    const h = api(), user = userEvent.setup(); const { container } = render(<Dashboard t={t} />);
+    await screen.findByText('v0.2.40');
+    await user.click(screen.getByRole('tab', { name: /Radar/ }));
+    expect(screen.getByRole('tab', { name: /Radar/ }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('button', { name: /New-term radar/ }).getAttribute('aria-pressed')).toBe('true');
+    await screen.findAllByText('Grok Build');
+    expect(container.querySelector('.gd-rd-hero-metric')!.textContent).toBe('50K+ · 1000%+');
+    expect(container.textContent).not.toMatch(/2,500%/);
+    await user.click(screen.getAllByRole('button', { name: /Volume/ })[0]!);
+    await waitFor(() => expect(h.queries()).toHaveLength(1));
+    expect(JSON.parse(String(h.queries()[0]![1]!.body)).input).toMatchObject({ term: 'grok build', geo: 'US', time: 'today 1-m' });
+    expect(screen.getByRole('tab', { name: 'Query' }).getAttribute('aria-selected')).toBe('true');
+    expect((screen.getByRole('textbox', { name: /Keywords/ }) as HTMLInputElement).value).toBe('grok build');
+  });
+  it('switches Radar to the multi-region monitor, syncs the unread badge and drills a trending topic into Query', async () => {
+    const h = api(), user = userEvent.setup(); const { container } = render(<Dashboard t={t} />);
+    await screen.findByText('v0.2.40');
+    await user.click(screen.getByRole('tab', { name: /Radar/ }));
+    await screen.findAllByText('Grok Build');
+    await user.click(screen.getByRole('button', { name: /Region monitor/ }));
+    expect(screen.getByRole('button', { name: /Region monitor/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByText('Grok Build')).toBeNull();
+    await screen.findByText('DeepSeek V4');
+    expect(container.querySelector('.gd-tm-vol .growth')!.textContent).toBe('▲ 1000%+');
+    // Radar high-value count (1) + monitor unread (2) feed the single top-bar badge.
+    await waitFor(() => expect(container.querySelector('.gd-tabs .gd-tab-dot')!.textContent).toBe('3'));
+    await user.click(screen.getByRole('button', { name: /Explore/ }));
+    await waitFor(() => expect(h.queries()).toHaveLength(1));
+    expect(JSON.parse(String(h.queries()[0]![1]!.body)).input).toMatchObject({ term: 'DeepSeek V4', geo: 'US', time: 'today 1-m' });
+    expect(screen.getByRole('tab', { name: 'Query' }).getAttribute('aria-selected')).toBe('true');
+  });
+  it('restores the Radar tab from session storage and cycles all three tabs with the arrow keys', async () => {
+    api(); const user = userEvent.setup();
+    sessionStorage.setItem('gtfa.dashboard.view.1', JSON.stringify({ tab: 'trending' }));
+    render(<Dashboard t={t} />);
+    await screen.findByText('v0.2.40');
+    const radarTab = screen.getByRole('tab', { name: /Radar/ });
+    expect(radarTab.getAttribute('aria-selected')).toBe('true');
+    radarTab.focus(); await user.keyboard('{ArrowRight}');
+    expect(screen.getByRole('tab', { name: /History/ }).getAttribute('aria-selected')).toBe('true');
+    await user.keyboard('{ArrowLeft}{ArrowLeft}');
+    expect(screen.getByRole('tab', { name: 'Query' }).getAttribute('aria-selected')).toBe('true');
   });
   it.each(['single', 'compare'].flatMap(mode => times.map((time, index) => ({ mode, time, index }))))('preserves $time in $mode queries, records and row replay', async ({ mode, time, index }) => {
     const h = api(), user = userEvent.setup(); const { container } = render(<Dashboard t={t} />);
@@ -258,8 +330,8 @@ describe('dashboard interactions', () => {
     expect(screen.getByText('Linked Actor runs (1)')).toBeTruthy();
     expect(screen.getAllByText('1 Actor run · $0.0003')).toHaveLength(2);
 
-    // Switch to History and check per-row Cost column in By query view (2 top-level tabs only).
-    expect(screen.getAllByRole('tab')).toHaveLength(2);
+    // Switch to History and check per-row Cost column in By query view (3 top-level tabs: Query, Trending Now, History).
+    expect(screen.getAllByRole('tab')).toHaveLength(3);
     await user.click(screen.getByRole('tab', { name: /History/ }));
     expect(screen.getByRole('columnheader', { name: 'Cost' })).toBeTruthy();
     expect(within(document.querySelector('.gd-queries-table')!).getByText('$0.0003')).toBeTruthy();

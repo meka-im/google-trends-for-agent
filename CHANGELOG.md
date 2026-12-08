@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Dashboard Radar tab: new-term radar + multi-region Trending Now monitor
+- **Third top-bar tab `Radar` / `新词雷达`** (`src/client/dashboard.tsx`, `dashboard-state.ts`, `dashboard-locale.ts`, `dashboard-theme.ts`) with a sub-mode switch between **New-term radar** (`src/radar.ts`, `src/client/new-term-radar.tsx`: GitHub / Hugging Face / Hacker News / Google Trends Now discovery, resonance scoring, Watch Pool `watching → rising → cooling`) and **Region monitor** (`src/trending-monitor.ts`, `src/client/trending-monitor.tsx`: up to 5 regions per rule, NEW / SURGING diff, local-first `$0` fetch, opt-in Actor fallback via `callActorTool`). Terms drill into Query, and an unread badge on the tab sums both modes.
+- **Owner-only routes** `/api/gtfa.radar` and `/api/gtfa.trending` (`src/radar-route.ts`, `src/trending-monitor-route.ts`): strict `zod` bodies, size caps, cross-site rejection, one in-flight scan/refresh, redacted errors (`src/monitor-util.ts`), and a `startTrendingScheduler` registered through `ctx.effect` so teardown aborts in-flight refreshes and clears the timer.
+- **R3 growth cap everywhere**: shared `src/trending-growth.ts` (re-exported by `src/trending.ts`) renders `>= 1000%` as `1000%+` in the radar, monitor items/events and legacy persisted labels.
+- **State safety**: atomic temp-file writes plus per-file serialized read-modify-write, so scans, scheduled refreshes and Watch Pool / rule edits no longer overwrite each other.
+
 ## 0.2.69 — 2026-12-08
 
 ### Unified Round-1/Round-2 snapshot calibration & `trends_now` 1000% cap clarity

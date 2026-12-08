@@ -27,6 +27,10 @@ import { createVersionStatusMonitor, type VersionStatusBoundary } from './dsh-ve
 import { parseActorRuntime } from './actor-runtime.js';
 import { REGIONAL_CALIBRATION_GUIDANCE } from './baseline-catalog.js';
 import { CONNECTION_FILTER, CONNECTION_KEYWORDS } from './connection-check.js';
+import { createTrendingMonitorBoundary } from './trending-monitor-route.js';
+import { createRadarBoundary } from './radar-route.js';
+import { TrendingMonitorStore, refreshMonitorRule, startTrendingScheduler } from './trending-monitor.js';
+import type { TrendsNowEnvelope } from './trending.js';
 import type { QueryPhase } from './query-progress.js';
 
 type SchemaFactory = (typeof import('@deepseek-ai/schemastery'))['default'];
@@ -548,10 +552,57 @@ export async function register(ctx: DshContext, config: GtfaConfig = {}, overrid
   });
   if (overrides.baselinesSync?.autoSync) baselinesSync.ensureInitialSync();
   const localTransport = overrides.routes?.localTransport ?? overrides.transport;
+  const actorFallbackForTrending = async (
+    input: { geos: string[]; hours: 4 | 24 | 48 | 168; limit: number },
+    signal?: AbortSignal,
+  ) => {
+    const current = settings();
+    const egress: 'actor-public' | 'actor-own' = current.egress === 'actor-own' ? 'actor-own' : 'actor-public';
+    const resolved = await oauth.resolveToken(current.apifyToken);
+    if (!resolved.token) throw new Error(resolved.message ?? 'Sign in with Apify to use Actor fallback.');
+    const actorId = egress === 'actor-public' ? GTFA_PUBLIC_ACTOR_ID : current.apifyActor ?? '';
+    if (!actorId) throw new Error('Select or deploy an Actor to use Actor fallback.');
+    const envelope = await callActorTool(onDemand, {
+      token: resolved.token,
+      actorId,
+      name: 'trends_now',
+      input: { geos: input.geos, hours: input.hours, limit: input.limit },
+      settings: { defaultGeo: current.geo, cache: false, snapshotDir: current.snapshotDir, chartDir: null },
+      egress,
+      signal,
+    });
+    return { envelope: envelope as unknown as TrendsNowEnvelope & { ok?: boolean; status?: string; error?: { code?: string; message?: string }; meta?: { actorUsageUsd?: number | null } }, egress };
+  };
+  const trendingMonitor = createTrendingMonitorBoundary({
+    getSnapshotDir: () => settings().snapshotDir,
+    localTransport,
+    actorFallback: actorFallbackForTrending,
+  });
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => startTrendingScheduler({
+      getStore: () => new TrendingMonitorStore(settings().snapshotDir),
+      refresh: async (ruleId, signal) => {
+        await refreshMonitorRule({
+          store: new TrendingMonitorStore(settings().snapshotDir),
+          ruleId,
+          localTransport,
+          actorFallback: actorFallbackForTrending,
+          signal,
+          isScheduled: true,
+        });
+      },
+    }));
+  }
+  const radar = createRadarBoundary({
+    getSnapshotDir: () => settings().snapshotDir,
+    localTransport,
+  });
   registerRoutes(ctx, settings, {
     oauth,
     baselines: baselinesSync,
     versionStatus,
+    trendingMonitor,
+    radar,
     onConnectionActorRun: async outcome => {
       await new ActorRunStore(settings().snapshotDir).record({
         runId: outcome.runId,

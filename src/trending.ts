@@ -2,6 +2,8 @@ import { GTrendsError } from './core.js';
 import type { TrendsErrorCode } from './api.js';
 import { normalizeTrendingGeos, TRENDING_GEOS } from './geos.js';
 import { abortError, createDefaultTransport, isAbortError, RateLimiter, Session, throwIfAborted, withRetry, type Transport, type RateLimitOptions, type TimeoutSurface } from './transport.js';
+import { TRENDING_GROWTH_CAP_PCT, trendingGrowthLabel } from './trending-growth.js';
+export { TRENDING_GROWTH_CAP_PCT, trendingGrowthLabel, trendingSignedGrowthLabel } from './trending-growth.js';
 
 export const TRENDING_CATEGORIES: Record<number, string> = {
   1: 'Autos and Vehicles', 2: 'Beauty and Fashion', 3: 'Business and Finance', 4: 'Entertainment',
@@ -9,7 +11,6 @@ export const TRENDING_CATEGORIES: Record<number, string> = {
   10: 'Law and Government', 11: 'Other', 13: 'Pets and Animals', 14: 'Politics', 15: 'Science',
   16: 'Shopping', 17: 'Sports', 18: 'Technology', 19: 'Travel and Transportation', 20: 'Climate',
 };
-export const TRENDING_GROWTH_CAP_PCT = 1000;
 export type TrendingHours = 4 | 24 | 48 | 168;
 export interface TrendingInput { geo: string; hours?: TrendingHours; lang?: string; minVolume?: number; categories?: number[]; limit?: number }
 export interface TrendingItem {
@@ -26,9 +27,6 @@ export interface TrendingResponse {
 export interface TrendingOptions extends RateLimitOptions { transport?: Transport; limiter?: RateLimiter; timeoutMs?: number; maxRetries?: number; stopOnBlocked?: boolean; signal?: AbortSignal; timeoutSurface?: TimeoutSurface }
 export function trendingVolumeLabel(volume: number): string {
   return `${volume >= 1e6 ? `${volume / 1e6}M` : volume >= 1000 ? `${volume / 1000}K` : volume}+`;
-}
-export function trendingGrowthLabel(growthPct: number): string {
-  return growthPct >= TRENDING_GROWTH_CAP_PCT ? '1000%+' : `${growthPct}%`;
 }
 const TRENDING_PAGE_URL = 'https://trends.google.com/trending';
 const TRENDING_TIMEOUT_MS = 15_000;

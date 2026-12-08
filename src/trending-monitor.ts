@@ -1,0 +1,421 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { atomicWriteJson, safeErrorMessage, withFileLock } from './monitor-util.js';
+import { normalizeTrendingGeos } from './geos.js';
+import type { EgressMode } from './options.js';
+import {
+  listTrending,
+  trendingGrowthLabel,
+  trendingVolumeLabel,
+  trendsNowToTrendingResponses,
+  type TrendingItem,
+  type TrendingResponse,
+  type TrendsNowEnvelope,
+} from './trending.js';
+import { throwIfAborted, type Transport } from './transport.js';
+import type {
+  TrendingDiffEvent,
+  TrendingMonitorItem,
+  TrendingMonitorRule,
+  TrendingMonitorState,
+  TrendingRuleSnapshot,
+} from './trending-monitor-types.js';
+
+export const TRENDING_MONITOR_FILE = 'trending-monitor.json';
+const MAX_EVENTS = 120;
+const MAX_RULES = 20;
+const MAX_RULE_GEOS = 5;
+const BACKOFF_MS = 30 * 60_000;
+
+export function normalizeMonitorKey(geo: string, query: string): string {
+  return `${geo.trim().toUpperCase()}::${query.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')}`;
+}
+
+export function defaultTrendingRules(nowIso = new Date().toISOString()): TrendingMonitorRule[] {
+  return [
+    {
+      id: 'preset-us-tech-4h',
+      name: 'US Tech & Business (4h)',
+      geos: ['US'],
+      hours: 4,
+      categories: [18, 3],
+      minVolume: 0,
+      includeKeywords: [],
+      excludeKeywords: [],
+      intervalMinutes: 0,
+      allowActorFallback: false,
+      dailyCap: 12,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: 'preset-us-top-24h',
+      name: 'US Trending 24h',
+      geos: ['US'],
+      hours: 24,
+      categories: [],
+      minVolume: 20_000,
+      includeKeywords: [],
+      excludeKeywords: [],
+      intervalMinutes: 0,
+      allowActorFallback: false,
+      dailyCap: 12,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ];
+}
+
+export function emptyMonitorState(nowIso = new Date().toISOString()): TrendingMonitorState {
+  return {
+    version: 1,
+    rules: defaultTrendingRules(nowIso),
+    snapshots: {},
+    events: [],
+    dailyRuns: { date: nowIso.slice(0, 10), count: 0 },
+    pausedUntil: null,
+    pausedReason: null,
+  };
+}
+
+/** Compare previous and current Trending items to label NEW and SURGING entries. */
+export function diffSnapshotItems(
+  prevItems: readonly TrendingMonitorItem[] | undefined,
+  nextItems: readonly TrendingItem[],
+): { items: TrendingMonitorItem[]; newCount: number; surgingCount: number } {
+  const hasBaseline = Array.isArray(prevItems) && prevItems.length > 0;
+  const prevByKey = new Map<string, TrendingMonitorItem>();
+  for (const item of prevItems ?? []) prevByKey.set(normalizeMonitorKey(item.geo, item.query), item);
+
+  let newCount = 0;
+  let surgingCount = 0;
+  const items: TrendingMonitorItem[] = nextItems.map(item => {
+    const key = normalizeMonitorKey(item.geo, item.query);
+    if (!hasBaseline) return { ...item, diffStatus: 'steady' };
+    const prior = prevByKey.get(key);
+    if (!prior) {
+      newCount++;
+      return { ...item, diffStatus: 'new' };
+    }
+    if (item.volume > prior.volume) {
+      surgingCount++;
+      return {
+        ...item,
+        diffStatus: 'surging',
+        previousVolume: prior.volume,
+        previousVolumeLabel: prior.volumeLabel || trendingVolumeLabel(prior.volume),
+      };
+    }
+    return { ...item, diffStatus: 'steady' };
+  });
+
+  // Sort: new first, then surging, then by volume desc, then rank asc.
+  const order = { new: 0, surging: 1, steady: 2 } as const;
+  items.sort((a, b) => order[a.diffStatus] - order[b.diffStatus] || b.volume - a.volume || a.rank - b.rank);
+  return { items, newCount, surgingCount };
+}
+
+export function filterMonitorItems(
+  items: readonly TrendingMonitorItem[],
+  options: {
+    categories?: readonly number[];
+    minVolume?: number;
+    includeKeywords?: readonly string[];
+    excludeKeywords?: readonly string[];
+    search?: string;
+    onlyChanges?: boolean;
+  },
+): TrendingMonitorItem[] {
+  const cats = options.categories?.length ? new Set(options.categories) : null;
+  const minVol = options.minVolume ?? 0;
+  const includes = (options.includeKeywords ?? []).map(k => k.trim().toLowerCase()).filter(Boolean);
+  const excludes = (options.excludeKeywords ?? []).map(k => k.trim().toLowerCase()).filter(Boolean);
+  const searchTokens = (options.search ?? '').split(/[\s,，]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  const searchPos = searchTokens.filter(t => !t.startsWith('-'));
+  const searchNeg = searchTokens.filter(t => t.startsWith('-') && t.length > 1).map(t => t.slice(1));
+
+  return items.filter(item => {
+    if (options.onlyChanges && item.diffStatus === 'steady') return false;
+    if (item.volume < minVol) return false;
+    if (cats && !item.categoryIds.some(id => cats.has(id))) return false;
+    const haystack = [item.title, item.query, ...item.relatedQueries, ...item.categories].join(' ').toLowerCase();
+    if (includes.length && !includes.some(kw => haystack.includes(kw))) return false;
+    if (excludes.some(kw => haystack.includes(kw))) return false;
+    if (searchPos.length && !searchPos.every(kw => haystack.includes(kw))) return false;
+    if (searchNeg.some(kw => haystack.includes(kw))) return false;
+    return true;
+  });
+}
+
+export class TrendingMonitorStore {
+  readonly filePath: string;
+  constructor(private readonly snapshotDir: string) {
+    this.filePath = join(snapshotDir, TRENDING_MONITOR_FILE);
+  }
+
+  async load(): Promise<TrendingMonitorState> {
+    try {
+      const raw = await readFile(this.filePath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<TrendingMonitorState>;
+      if (parsed && parsed.version === 1 && Array.isArray(parsed.rules)) {
+        const today = new Date().toISOString().slice(0, 10);
+        const dailyRuns = parsed.dailyRuns?.date === today
+          ? parsed.dailyRuns
+          : { date: today, count: 0 };
+        return {
+          version: 1,
+          rules: parsed.rules,
+          snapshots: parsed.snapshots && typeof parsed.snapshots === 'object' ? parsed.snapshots : {},
+          events: Array.isArray(parsed.events) ? parsed.events.slice(0, MAX_EVENTS) : [],
+          dailyRuns,
+          pausedUntil: parsed.pausedUntil ?? null,
+          pausedReason: parsed.pausedReason ?? null,
+        };
+      }
+    } catch { /* First run or missing file initializes defaults. */ }
+    return emptyMonitorState();
+  }
+
+  async save(state: TrendingMonitorState): Promise<void> {
+    await atomicWriteJson(this.filePath, state);
+  }
+
+  /** Serialized read-modify-write so scheduler refreshes and UI edits never clobber each other. */
+  async update(mutator: (state: TrendingMonitorState) => TrendingMonitorState | Promise<TrendingMonitorState>): Promise<TrendingMonitorState> {
+    return withFileLock(this.filePath, async () => {
+      const next = await mutator(await this.load());
+      await this.save(next);
+      return next;
+    });
+  }
+
+  async saveRule(input: Omit<TrendingMonitorRule, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<TrendingMonitorState> {
+    const geos = normalizeTrendingGeos(input.geos.slice(0, MAX_RULE_GEOS));
+    return this.update(state => {
+      const nowIso = new Date().toISOString();
+      const existing = input.id ? state.rules.find(r => r.id === input.id) : undefined;
+      if (!existing && state.rules.length >= MAX_RULES) {
+        throw new Error(`Maximum ${MAX_RULES} monitor rules allowed.`);
+      }
+      const rule: TrendingMonitorRule = {
+        id: existing?.id ?? randomUUID(),
+        name: input.name.trim().slice(0, 60) || `${geos.join(', ')} (${input.hours}h)`,
+        geos,
+        hours: input.hours,
+        categories: [...new Set(input.categories.filter(n => Number.isInteger(n) && n > 0))],
+        minVolume: Math.max(0, Math.floor(input.minVolume || 0)),
+        includeKeywords: input.includeKeywords.map(k => k.trim()).filter(Boolean).slice(0, 20),
+        excludeKeywords: input.excludeKeywords.map(k => k.trim()).filter(Boolean).slice(0, 20),
+        intervalMinutes: input.intervalMinutes,
+        allowActorFallback: Boolean(input.allowActorFallback),
+        dailyCap: Math.min(48, Math.max(1, Math.floor(input.dailyCap || 12))),
+        createdAt: existing?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      };
+      const rules = existing ? state.rules.map(r => r.id === rule.id ? rule : r) : [...state.rules, rule];
+      return { ...state, rules };
+    });
+  }
+
+  async deleteRule(ruleId: string): Promise<TrendingMonitorState> {
+    return this.update(state => {
+      const snapshots = { ...state.snapshots };
+      delete snapshots[ruleId];
+      return {
+        ...state,
+        rules: state.rules.filter(r => r.id !== ruleId),
+        snapshots,
+        events: state.events.filter(e => e.ruleId !== ruleId),
+      };
+    });
+  }
+
+  async markRead(ruleId?: string): Promise<TrendingMonitorState> {
+    return this.update(state => {
+      const snapshots: Record<string, TrendingRuleSnapshot> = {};
+      for (const [id, snap] of Object.entries(state.snapshots)) {
+        snapshots[id] = !ruleId || id === ruleId ? { ...snap, unreadCount: 0 } : snap;
+      }
+      return { ...state, snapshots };
+    });
+  }
+}
+
+export interface RefreshRuleOptions {
+  store: TrendingMonitorStore;
+  ruleId: string;
+  localTransport?: Transport;
+  /** Optional Actor fallback executor — only invoked when local fails AND rule.allowActorFallback is true. */
+  actorFallback?: (input: { geos: string[]; hours: TrendingMonitorRule['hours']; limit: number }, signal?: AbortSignal) => Promise<{
+    envelope: TrendsNowEnvelope & { ok?: boolean; status?: string; error?: { code?: string; message?: string }; meta?: { actorUsageUsd?: number | null } };
+    egress: EgressMode;
+  }>;
+  signal?: AbortSignal;
+  isScheduled?: boolean;
+  /** Gap between per-geo upstream requests; defaults to the Trending Now limiter (1.5 s). Tests pass 0. */
+  minIntervalMs?: number;
+}
+
+export async function refreshMonitorRule(options: RefreshRuleOptions): Promise<{
+  state: TrendingMonitorState;
+  snapshot: TrendingRuleSnapshot;
+}> {
+  const state = await options.store.load();
+  const rule = state.rules.find(r => r.id === options.ruleId);
+  if (!rule) throw new Error('Monitor rule not found.');
+
+  const startedAt = Date.now();
+  let egressUsed: EgressMode = 'local';
+  let costUsd: number | null = 0;
+  let responses: TrendingResponse[] = [];
+  let status: 'ok' | 'partial' | 'error' = 'error';
+  let errorCode: string | undefined;
+  let errorMessage: string | undefined;
+
+  // 1. Always attempt free local direct fetch first ($0 Apify cost).
+  const local = await listTrending(
+    { geos: rule.geos, hours: rule.hours, limit: 60 },
+    { transport: options.localTransport, stopOnBlocked: true, maxRetries: 0, signal: options.signal, ...(options.minIntervalMs !== undefined ? { minIntervalMs: options.minIntervalMs } : {}) },
+  );
+  responses = local.results;
+  status = local.status;
+  const firstErr = local.results.find(r => r.error)?.error;
+  errorCode = firstErr?.code;
+  errorMessage = firstErr?.message ? safeErrorMessage(new Error(firstErr.message), 'Trending Now request failed.') : undefined;
+
+  // 2. Only fall back to Actor when explicitly enabled on the rule AND local failed.
+  if (status === 'error' && rule.allowActorFallback && options.actorFallback) {
+    try {
+      const fallback = await options.actorFallback({ geos: rule.geos, hours: rule.hours, limit: 60 }, options.signal);
+      egressUsed = fallback.egress;
+      costUsd = typeof fallback.envelope.meta?.actorUsageUsd === 'number' ? fallback.envelope.meta.actorUsageUsd : null;
+      if (fallback.envelope.ok && Array.isArray(fallback.envelope.byGeo)) {
+        responses = trendsNowToTrendingResponses(fallback.envelope, rule.hours);
+        const okCount = responses.filter(r => r.status === 'ok').length;
+        status = okCount === responses.length ? 'ok' : okCount > 0 ? 'partial' : 'error';
+        const fbErr = responses.find(r => r.error)?.error;
+        errorCode = fbErr?.code;
+        errorMessage = fbErr?.message;
+      } else {
+        errorCode = fallback.envelope.error?.code ?? errorCode ?? 'NETWORK_ERROR';
+        errorMessage = fallback.envelope.error?.message ?? errorMessage ?? 'Actor fallback failed.';
+      }
+    } catch (err) {
+      errorMessage = safeErrorMessage(err, 'Actor fallback failed.');
+    }
+  }
+  throwIfAborted(options.signal);
+
+  const fetchedAt = new Date().toISOString();
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  const mergedItems: TrendingItem[] = responses.flatMap(r => r.status === 'ok' ? r.items : []);
+
+  let snapshot!: TrendingRuleSnapshot;
+  const nextState = await options.store.update(live => {
+    // Re-read inside the lock: the rule may have been edited or deleted, and edits made during the fetch must survive.
+    if (!live.rules.some(r => r.id === rule.id)) throw new Error('Monitor rule not found.');
+    const previous = live.snapshots[rule.id];
+    let newEvents: TrendingDiffEvent[] = [];
+    if (status === 'error' && previous) {
+      // Preserve previous items on transient error so the dashboard stays useful.
+      snapshot = { ...previous, fetchedAt, egressUsed, durationMs, costUsd, status: 'error', errorCode, errorMessage };
+    } else {
+      const diff = diffSnapshotItems(previous?.items, mergedItems);
+      // Count new/surging only among items that match the rule's configured filters.
+      const matched = filterMonitorItems(diff.items, {
+        categories: rule.categories,
+        minVolume: rule.minVolume,
+        includeKeywords: rule.includeKeywords,
+        excludeKeywords: rule.excludeKeywords,
+      });
+      const matchedNew = matched.filter(i => i.diffStatus === 'new');
+      const matchedSurging = matched.filter(i => i.diffStatus === 'surging');
+      const unreadDelta = matchedNew.length + matchedSurging.length;
+      snapshot = {
+        ruleId: rule.id,
+        fetchedAt,
+        previousFetchedAt: previous?.fetchedAt ?? null,
+        egressUsed,
+        durationMs,
+        costUsd,
+        status,
+        ...(errorCode ? { errorCode } : {}),
+        ...(errorMessage ? { errorMessage } : {}),
+        items: diff.items,
+        newCount: matchedNew.length,
+        surgingCount: matchedSurging.length,
+        unreadCount: (options.isScheduled ? (previous?.unreadCount ?? 0) : 0) + unreadDelta,
+      };
+      newEvents = [...matchedNew, ...matchedSurging].slice(0, 20).map(item => ({
+        id: randomUUID(),
+        ruleId: rule.id,
+        ruleName: rule.name,
+        geo: item.geo,
+        title: item.title,
+        query: item.query,
+        type: item.diffStatus === 'new' ? 'new' : 'surging',
+        volume: item.volume,
+        volumeLabel: item.volumeLabel,
+        ...(item.previousVolumeLabel ? { previousVolumeLabel: item.previousVolumeLabel } : {}),
+        growthPct: item.growthPct,
+        growthLabel: trendingGrowthLabel(item.growthPct),
+        detectedAt: fetchedAt,
+      }));
+    }
+    const today = fetchedAt.slice(0, 10);
+    const dailyRuns = live.dailyRuns.date === today
+      ? { date: today, count: live.dailyRuns.count + 1 }
+      : { date: today, count: 1 };
+    const hitLimit = errorCode === 'RATE_LIMITED' || errorCode === 'BLOCKED';
+    return {
+      ...live,
+      snapshots: { ...live.snapshots, [rule.id]: snapshot },
+      events: [...newEvents, ...live.events].slice(0, MAX_EVENTS),
+      dailyRuns,
+      pausedUntil: hitLimit ? new Date(Date.now() + BACKOFF_MS).toISOString() : null,
+      pausedReason: hitLimit ? (errorMessage ?? 'Google Trends rate limit reached; auto-poll paused for 30 minutes.') : null,
+    };
+  });
+  return { state: nextState, snapshot };
+}
+
+/** Background scheduler for rules with intervalMinutes > 0. Never runs when all rules are manual. */
+export function startTrendingScheduler(options: {
+  getStore: () => TrendingMonitorStore;
+  refresh: (ruleId: string, signal: AbortSignal) => Promise<void>;
+  intervalMs?: number;
+}): () => void {
+  let running = false;
+  let disposed = false;
+  const controller = new AbortController();
+
+  const tick = async () => {
+    if (running || disposed) return;
+    running = true;
+    try {
+      const store = options.getStore();
+      const state = await store.load();
+      if (state.pausedUntil && Date.parse(state.pausedUntil) > Date.now()) return;
+      for (const rule of state.rules) {
+        if (disposed || rule.intervalMinutes <= 0) continue;
+        if (state.dailyRuns.count >= rule.dailyCap) continue;
+        const snap = state.snapshots[rule.id];
+        const last = snap ? Date.parse(snap.fetchedAt) : 0;
+        if (Date.now() - last >= rule.intervalMinutes * 60_000) {
+          await options.refresh(rule.id, controller.signal);
+          break; // At most one rule per tick to stay gentle on Google Trends.
+        }
+      }
+    } catch { /* Scheduler errors are recorded on the snapshot and retried next interval. */ }
+    finally { running = false; }
+  };
+
+  const timer = setInterval(() => { void tick(); }, options.intervalMs ?? 60_000);
+  timer.unref?.();
+  return () => {
+    disposed = true;
+    clearInterval(timer);
+    controller.abort();
+  };
+}
