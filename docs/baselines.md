@@ -10,13 +10,13 @@ Both `gtfa-mcp` and the dsh plugin automatically sync once from `https://meka.im
 
 | Region | Default anchor | Searches/day baseline | Tolerance | Tiers in catalog |
 | --- | --- | ---: | --- | ---: |
-| US (`US`) | `sudoku` | 93,000 | ±50% | 1.04× | 1.14× |
-| Canada (`CA`) | `sudoku` | 14,000 | ±50% | 1.05× | 1.05× |
-| United Kingdom (`GB`) | `solitaire` | 83,000 | ±50% | 1.03× | 1.04× |
-| Germany (`DE`) | `Kreuzworträtsel` | 140,000 | ±50% | 1.03× | 1.05× |
-| France (`FR`) | `mots fléchés` | 54,000 | ±50% | 1.01× | 1.01× |
-| Japan (`JP`) | `タイマー` | 59,000 | ±50% | 1.06× | 1.05× |
-| Worldwide (`""`) | `sudoku` | 520,000 | ±50% | 1.04× | 1.06× |
+| US (`US`) | `sudoku` | 93,000 | ±50% | 11 anchors |
+| Canada (`CA`) | `sudoku` | 14,000 | ±50% | 7 anchors |
+| United Kingdom (`GB`) | `solitaire` | 83,000 | ±50% | 9 anchors |
+| Germany (`DE`) | `Kreuzworträtsel` | 140,000 | ±50% | 8 anchors |
+| France (`FR`) | `mots fléchés` | 54,000 | ±50% | 9 anchors |
+| Japan (`JP`) | `タイマー` | 59,000 | ±50% | 9 anchors |
+| Worldwide (`""`) | `sudoku` | 520,000 | ±50% | 11 anchors |
 
 ### Multi-tier automatic calibration
 
