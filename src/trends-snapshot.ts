@@ -310,7 +310,9 @@ export async function trafficSnapshotEnvelope(snap: TermSnapshot, opts: TrafficE
   // A blocked/rate-limited secondary window still means the upstream stopped us;
   // surface its code so one-off batches halt while keeping the primary data.
   const blockedWeek = weekSnap && weekSnap !== snap && ['BLOCKED', 'RATE_LIMITED'].includes(weekSnap.error?.code ?? '');
-  const blockError = ['BLOCKED', 'RATE_LIMITED'].includes(snap.error?.code ?? '') ? snap.error : blockedWeek ? weekSnap.error : undefined;
+  // A partial primary snapshot (e.g. timeline OK, related queries 429) carries the upstream stop in
+  // `stopError`; honor it like validate.ts so callers back off and calibration round 2 is skipped.
+  const blockError = ['BLOCKED', 'RATE_LIMITED'].includes(snap.error?.code ?? '') ? snap.error : snap.stopError ?? (blockedWeek ? weekSnap.error : undefined);
   let status = blockError ? 'blocked' as const : snap.status;
   const error = blockError ?? snap.error;
   const geoLabel = filter.geo || 'Worldwide';

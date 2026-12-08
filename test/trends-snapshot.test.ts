@@ -783,7 +783,8 @@ describe('trends_snapshot schema and CLI', () => {
         return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { timelineData: points } })}` };
       }
       if (url.pathname.endsWith('/relatedsearches')) {
-        return { status: 429, headers: {}, body: 'rate limited' };
+        // Related queries answer OK (empty): a 429 here is a stopError and must NOT trigger round 2.
+        return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { rankedList: [{ rankedKeyword: [] }, { rankedKeyword: [] }] } })}` };
       }
       throw new Error(`Unexpected request: ${req.url}`);
     };
@@ -801,7 +802,6 @@ describe('trends_snapshot schema and CLI', () => {
     expect(out.status).toBe('ok');
     expect(out.meta.warnings ?? []).not.toContain(LOW_SAMPLE_WARNING);
     expect(out.meta.warnings ?? []).not.toContain('anchor too sparse/weak for calibration; traffic omitted');
-    expect(out.meta.warnings?.some(w => w.includes('relatedQueries[queryIndex=0]: RATE_LIMITED'))).toBe(true);
     expect(out.chart.svg).toContain('anchor (kph to mph)');
     expect(out.chart.svg).toContain('Asia/Shanghai');
     expect(out.chart.svg).not.toContain('No calibrated traffic');
@@ -1037,6 +1037,37 @@ describe('trends_snapshot schema and CLI', () => {
     expect(elevated.error).toMatchObject({ code: 'RATE_LIMITED', retryAfterSec: 120 });
     expect(elevated.calibration).toMatchObject({ retryError: 'RATE_LIMITED', retryAfterSec: 120 });
     expect(elevated.series.points.length).toBe(primarySnap.interest.points.length);
+  });
+
+  it('honors a partial primary snapshot stopError in the envelope and skips round-2 calibration compare', async () => {
+    const chartDir = temp();
+    const stopError = { code: 'RATE_LIMITED' as const, message: 'relatedQueries limited', retryAfterSec: 90 };
+    const partial = fixture();
+    partial.filter = { ...partial.filter, time: 'now 7-d' };
+    partial.interest.points = partial.interest.points.map(p => ({ ...p, value: 0 }));
+    const { applySnapshotMultiTierCalibration } = await import('../src/snapshot-calibration.js');
+    const runCompare = vi.fn(async () => undefined);
+
+    // Control: the same snapshot without stopError still runs the round-2 retry.
+    const controlEnv = await trafficSnapshotEnvelope(partial, { cached: false, ageMin: 0, chartDir });
+    await applySnapshotMultiTierCalibration(partial, controlEnv, { runCompare });
+    expect(runCompare).toHaveBeenCalledTimes(1);
+    runCompare.mockClear();
+
+    const stopped = { ...partial, id: 'partial-stop', status: 'partial' as const, warnings: ['relatedQueries: RATE_LIMITED'], stopError };
+    const env = await trafficSnapshotEnvelope(stopped, { cached: false, ageMin: 0, chartDir });
+    expect(env.ok).toBe(false);
+    expect(env.status).toBe('blocked');
+    expect(env.error).toEqual({ code: 'RATE_LIMITED', message: 'relatedQueries limited', retryAfterSec: 90 });
+    expect(env.series.points.length).toBe(partial.interest.points.length);
+    const result = await applySnapshotMultiTierCalibration(stopped, env, { points: true, runCompare });
+    expect(runCompare).not.toHaveBeenCalled();
+    expect(result.status).toBe('blocked');
+    expect(result.error).toMatchObject({ code: 'RATE_LIMITED', retryAfterSec: 90 });
+
+    // Defense in depth: even if a caller hands over a non-blocked envelope, a stopError skips round 2.
+    await applySnapshotMultiTierCalibration(stopped, controlEnv, { runCompare });
+    expect(runCompare).not.toHaveBeenCalled();
   });
 
   it('defaults trends_snapshot to compact series & calibration (omitting 3x points) while preserving math, charts, and range metadata', async () => {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Round-5 hardening: snapshot stopError, Actor `now` empty list
+- **`trends_snapshot` honors `stopError`**: a partial primary snapshot whose optional related-queries call hit `RATE_LIMITED`/`BLOCKED` now surfaces that stop as the envelope `status: 'blocked'` / `error` (with `retryAfterSec`) while keeping the primary series, matching `validate`. Multi-tier calibration skips the round-2 `runCompare` instead of sending another upstream request right after a 429.
+- **Actor `tool: "now"`**: a country whose Trending Now list is upstream-OK but empty is pushed as a `no_data` row and the run completes (same semantics as `ask`/`compare`), instead of failing with `No usable data.`; an errored country still fails/partials the run.
+
 ### Round-4 hardening: geo error severity, errored-geo diffs, quick-rule races, Node 20.0 abort signals, orphan eviction
 - **Trending monitor multi-region errors**: the most severe geo failure wins (`RATE_LIMITED`/`BLOCKED` over `NETWORK_ERROR`/others, keeping the longest `Retry-After`), so `[US: NETWORK_ERROR, GB: RATE_LIMITED]` now activates the auto-poll pause instead of reporting the first error.
 - **`diffTrendsNow`**: a geo whose previous or current snapshot errored is returned with empty diffs and `skipped: 'error'` instead of being diffed as empty (no false `removed`/`added` spikes).

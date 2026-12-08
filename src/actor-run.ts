@@ -290,6 +290,7 @@ function mapNow(envelope: Record<string, unknown>, geo: string, window: string, 
       rows.push(row);
       continue;
     }
+    let emitted = 0;
     for (const itemValue of items) {
       const item = record(itemValue);
       const term = text(item.query) ?? text(item.title) ?? '';
@@ -298,6 +299,14 @@ function mapNow(envelope: Record<string, unknown>, geo: string, window: string, 
       row.status = status;
       row.topRelated = names(item.relatedQueries);
       row.error = errorOf(block.error);
+      rows.push(row);
+      emitted += 1;
+    }
+    if (!emitted && status === 'ok') {
+      // Upstream answered OK but the Trending Now list is empty: same no_data semantics as ask/compare
+      // (a completed, zero-cost outcome), not a failed run.
+      const row = baseRow('now', blockGeo, blockGeo, window, fetchedAt);
+      row.status = 'no_data';
       rows.push(row);
     }
   }
