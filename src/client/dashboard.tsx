@@ -12,6 +12,8 @@ import { DashboardController, dashboardRequest, queryKeywords, type RecordsViewM
 import type { QueryProgress } from '../query-progress.js';
 import { supportsVolumeWindow, type VolumeBandPoint } from '../volume-types.js';
 import { TrendChart, hasChartPoints } from './trend-chart.js';
+import { NewTermRadar } from './new-term-radar.js';
+import { TrendingMonitor } from './trending-monitor.js';
 import {
   UpdateBanner,
   dismissKeyForStatus,
@@ -330,6 +332,9 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
   const [versionStatus, setVersionStatus] = useState<VersionStatusSnapshot | null>(null);
   const [dismissedKey, setDismissedKey] = useState<string | null>(() => readDismissedUpdateKey());
   const [copiedRunId, setCopiedRunId] = useState<string | null>(null);
+  const [radarMode, setRadarMode] = useState<'radar' | 'monitor'>('radar');
+  const [radarUnread, setRadarUnread] = useState(0), [monitorUnread, setMonitorUnread] = useState(0);
+  const trendingUnread = radarUnread + monitorUnread;
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const versionAbort = useRef<AbortController | null>(null);
   const keywordInput = useRef<HTMLInputElement>(null);
@@ -375,6 +380,22 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
   const runTerm = async (term: string) => {
     setText(term);
     if (!await controller.run()) keywordInput.current?.focus();
+  };
+  const drillDownFromTrending = (term: string, targetGeo: string) => {
+    setSettingsOpen(false);
+    setTab('query');
+    setText(term);
+    if ((GEO_CODES as readonly string[]).includes(targetGeo)) setGeo(targetGeo);
+    setTime('today 1-m');
+    void controller.run();
+  };
+  const compareTermsFromRadar = (termsToCompare: string[], targetGeo: string) => {
+    setSettingsOpen(false);
+    setTab('query');
+    setText(termsToCompare.slice(0, 5).join(', '));
+    if ((GEO_CODES as readonly string[]).includes(targetGeo)) setGeo(targetGeo);
+    setTime('today 1-m');
+    void controller.run();
   };
   const appendCompare = (term: string) => {
     const existing = queryKeywords(text);
@@ -440,12 +461,12 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
       <div className="gd-brand"><TrendsMark size={28} /><h1>Google Trends</h1></div>
       <nav className="gd-tabs" role="tablist" aria-label="Google Trends" onKeyDown={event => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-        event.preventDefault(); const tabs = ['query', 'records'] as const, index = tabs.indexOf(tab);
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : (index + 1) % 2;
+        event.preventDefault(); const tabs = ['query', 'trending', 'records'] as const, index = tabs.indexOf(tab);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : (index + 1) % tabs.length;
         if (settingsOpen) closeSettings();
         else setSettingsOpen(false);
         setTab(tabs[next]!); event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus();
-      }}>{(['query', 'records'] as const).map(key => <button type="button" role="tab" id={`gd-tab-${key}`} aria-controls={`gd-panel-${key}`} aria-selected={!settingsOpen && tab === key} tabIndex={!settingsOpen && tab === key ? 0 : -1} key={key} onClick={() => { if (settingsOpen) closeSettings(); else void refresh(); setTab(key); }}>{t(key === 'query' ? 'dashQuery' : 'dashRecords')}{key === 'records' ? <small>{records.length}</small> : null}</button>)}</nav>
+      }}>{(['query', 'trending', 'records'] as const).map(key => <button type="button" role="tab" id={`gd-tab-${key}`} aria-controls={`gd-panel-${key}`} aria-selected={!settingsOpen && tab === key} tabIndex={!settingsOpen && tab === key ? 0 : -1} key={key} onClick={() => { if (settingsOpen) closeSettings(); else void refresh(); setTab(key); }}>{t(key === 'query' ? 'dashQuery' : key === 'trending' ? 'dashTrending' : 'dashRecords')}{key === 'trending' && trendingUnread > 0 ? <span className="gd-tab-dot" aria-label={`${trendingUnread}`}>{trendingUnread}</span> : null}{key === 'records' ? <small>{records.length}</small> : null}</button>)}</nav>
       <div className="gd-topbar-right">
         {state ? <button type="button" className="gd-route-pill" disabled={!canOpenSettings} onClick={handleOpenSettings}><i className={`gd-route-dot${actorWarnDot ? ' warn' : ''}`} />{egressLabel(state.settings.egress, t)}</button> : null}
         <button type="button" className={`gd-button compact${settingsOpen ? ' active' : ''}`} disabled={!canOpenSettings}
@@ -524,6 +545,16 @@ export function Dashboard({ t, openSettings, renderSettings, controller: supplie
               {EMPTY_EXAMPLES.map(sample => <button key={sample} type="button" className="gd-chip" disabled={busy} onClick={() => { setText(sample); keywordInput.current?.focus(); }}>{sample}</button>)}
             </div>
           </div>}
+      </section>
+      <section id="gd-panel-trending" role="tabpanel" aria-labelledby="gd-tab-trending" hidden={tab !== 'trending'}>
+        <div className="gd-records-bar">
+          <div className="gd-mode-switch" role="group" aria-label={t('dashRadarModes')}>
+            <button type="button" aria-pressed={radarMode === 'radar'} onClick={() => setRadarMode('radar')}>{t('dashRadarNewTerms')}{radarUnread > 0 ? <small>{radarUnread}</small> : null}</button>
+            <button type="button" aria-pressed={radarMode === 'monitor'} onClick={() => setRadarMode('monitor')}>{t('dashRadarMonitor')}{monitorUnread > 0 ? <small>{monitorUnread}</small> : null}</button>
+          </div>
+        </div>
+        {tab === 'trending' && radarMode === 'radar' ? <NewTermRadar t={t} isZh={isZh} onDrillDown={drillDownFromTrending} onCompareTerms={compareTermsFromRadar} onBadgeChange={setRadarUnread} /> : null}
+        {tab === 'trending' && radarMode === 'monitor' ? <TrendingMonitor t={t} isZh={isZh} onDrillDown={drillDownFromTrending} onUnreadChange={setMonitorUnread} /> : null}
       </section>
       <section id="gd-panel-records" role="tabpanel" aria-labelledby="gd-tab-records" hidden={tab !== 'records'}>
         <div className="gd-records-bar">

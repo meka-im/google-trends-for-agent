@@ -10,7 +10,7 @@ export interface DashboardData {
   settings: { egress: EgressMode; geo: string; cache: boolean };
 }
 export interface DashboardView {
-  tab: 'query' | 'records'; recordsMode: RecordsViewMode; state: DashboardData | null; loading: boolean; reconciling: boolean; error: string; fieldError: string;
+  tab: 'query' | 'trending' | 'records'; recordsMode: RecordsViewMode; state: DashboardData | null; loading: boolean; reconciling: boolean; error: string; fieldError: string;
   days: number; text: string; geo: string; time: string; reuse: boolean; result: SavedQuery | null; metric: string;
   search: string; status: string; source: string; page: number; selected: string[];
   runSearch: string; runPurpose: string; runStatus: string; runSource: string; runPage: number;
@@ -58,7 +58,7 @@ export class DashboardController {
   constructor(private storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = session()) {
     try {
       const saved = row(JSON.parse(storage?.getItem(SESSION_KEY) ?? '{}'));
-      if (['query', 'records'].includes(String(saved.tab))) this.value.tab = saved.tab as DashboardView['tab'];
+      if (['query', 'trending', 'records'].includes(String(saved.tab))) this.value.tab = saved.tab as DashboardView['tab'];
       if (['queries', 'runs'].includes(String(saved.recordsMode))) this.value.recordsMode = saved.recordsMode as RecordsViewMode;
       if ([7, 30].includes(Number(saved.days))) this.value.days = Number(saved.days);
       if (typeof saved.text === 'string' && saved.text.length <= 520) this.value.text = saved.text;
