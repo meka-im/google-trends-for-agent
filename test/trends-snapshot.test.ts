@@ -1364,6 +1364,8 @@ describe('SnapshotStore.history corrupt-file tolerance', () => {
     writeFileSync(join(folder, 'b-empty.json'), '');
     writeFileSync(join(folder, 'c-null.json'), 'null');
     writeFileSync(join(folder, 'd-shape.json'), '{"id":1}');
+    writeFileSync(join(folder, 'd2-partial.json'), JSON.stringify({ id: 'partial', fetchedAt: '2026-11-03T00:00:00.000Z' }));
+    writeFileSync(join(folder, 'd3-partial.json'), JSON.stringify({ id: 'partial2', fetchedAt: '2026-11-04T00:00:00.000Z', term: 'x', filter: {}, interest: {}, popular: [], rising: [], regions: [] }));
     mkdirSync(join(folder, 'e-dir.json'));
     const history = await store.history(good.term, good.filter, Infinity, good.anchor?.term);
     expect(history.map(row => row.id)).toEqual(['good-2', 'good-1']);

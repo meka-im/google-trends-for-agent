@@ -31,7 +31,7 @@ async function readCappedText(response: Response, max: number): Promise<string |
     if (total > max) { await reader.cancel().catch(() => undefined); return null; }
     chunks.push(value);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
 export interface MekaBaselineSyncResult {
@@ -165,7 +165,12 @@ export function createMekaBaselinesSync(options: MekaBaselineSyncOptions): MekaB
         };
       }
       const declared = Number(response.headers?.get?.('content-length'));
-      const text = Number.isFinite(declared) && declared > MAX_PAYLOAD_BYTES ? null : await readCappedText(response, MAX_PAYLOAD_BYTES);
+      const oversized = Number.isFinite(declared) && declared > MAX_PAYLOAD_BYTES;
+      if (oversized) {
+        await response.body?.cancel().catch(() => undefined);
+        controller.abort();
+      }
+      const text = oversized ? null : await readCappedText(response, MAX_PAYLOAD_BYTES);
       if (text === null) {
         return {
           ok: false,

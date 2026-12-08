@@ -70,6 +70,13 @@ export async function snapshotTerm(term: string, filter: Partial<TrendsFilter> =
 const READONLY_FS_CODES = new Set(['EPERM', 'EACCES', 'EROFS']);
 const HISTORY_READ_CONCURRENCY = 8;
 
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+/** Minimal structural guard so a partial/foreign JSON file cannot crash downstream consumers. */
+function isSnapshotShape(v: unknown): v is TermSnapshot {
+  return isObject(v) && typeof v.id === 'string' && typeof v.fetchedAt === 'string' && typeof v.term === 'string' && isObject(v.filter)
+    && isObject(v.interest) && Array.isArray(v.interest.points) && Array.isArray(v.popular) && Array.isArray(v.rising) && Array.isArray(v.regions);
+}
+
 /** Read snapshot files with bounded concurrency; a corrupt/truncated/unreadable file is skipped, never fatal. */
 async function readSnapshotFiles(dir: string, files: string[]): Promise<TermSnapshot[]> {
   const out: Array<TermSnapshot | null> = new Array(files.length).fill(null);
@@ -78,8 +85,8 @@ async function readSnapshotFiles(dir: string, files: string[]): Promise<TermSnap
     while (next < files.length) {
       const i = next++;
       try {
-        const value = JSON.parse(await readFile(join(dir, files[i]), 'utf8')) as Partial<TermSnapshot> | null;
-        if (value && typeof value === 'object' && typeof value.fetchedAt === 'string' && typeof value.id === 'string') out[i] = value as TermSnapshot;
+        const value = JSON.parse(await readFile(join(dir, files[i]), 'utf8')) as unknown;
+        if (isSnapshotShape(value)) out[i] = value;
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
         if (e instanceof SyntaxError || code === 'ENOENT' || code === 'EISDIR' || (code && READONLY_FS_CODES.has(code))) continue;

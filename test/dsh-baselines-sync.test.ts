@@ -185,6 +185,14 @@ describe('MEKA baselines sync lifecycle', () => {
       fetch: (async () => new Response('{}', { headers: { 'content-length': String(3 * 1024 * 1024) } })) as unknown as typeof fetch,
     });
     expect(await declared.sync()).toMatchObject({ ok: false, code: 'invalid', message: expect.stringContaining('size limit') });
+    let cancelled = false;
+    const bigBody = new ReadableStream<Uint8Array>({ pull(c) { c.enqueue(new Uint8Array(1024)); }, cancel() { cancelled = true; } });
+    const declaredStream = createMekaBaselinesSync({
+      getSnapshotDir: () => dir,
+      fetch: (async () => new Response(bigBody, { headers: { 'content-length': String(3 * 1024 * 1024) } })) as unknown as typeof fetch,
+    });
+    expect(await declaredStream.sync()).toMatchObject({ ok: false, code: 'invalid' });
+    expect(cancelled).toBe(true);
 
     let pulled = 0;
     const body = new ReadableStream<Uint8Array>({
@@ -193,6 +201,14 @@ describe('MEKA baselines sync lifecycle', () => {
     const streamed = createMekaBaselinesSync({ getSnapshotDir: () => dir, fetch: (async () => new Response(body)) as unknown as typeof fetch });
     expect(await streamed.sync()).toMatchObject({ ok: false, code: 'invalid', message: expect.stringContaining('size limit') });
     expect(pulled).toBeLessThan(10);
+  });
+
+  it('strips a UTF-8 BOM from streamed baselines exactly like response.text()', async () => {
+    const dir = await makeTempDir();
+    const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify(samplePayload('2026-12-02')))]);
+    const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array(bytes)); c.close(); } });
+    const sync = createMekaBaselinesSync({ getSnapshotDir: () => dir, fetch: (async () => new Response(body)) as unknown as typeof fetch, now: () => new Date('2026-12-02T10:00:00.000Z') });
+    expect(await sync.sync()).toMatchObject({ ok: true });
   });
 
   it('ignores cached anchors whose dailySearches < 0.5 rounds to 0', async () => {
