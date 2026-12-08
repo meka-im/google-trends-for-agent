@@ -10,13 +10,13 @@ Both `gtfa-mcp` and the dsh plugin automatically sync once from `https://meka.im
 
 | Region | Default anchor | Searches/day baseline | Tolerance | Tiers in catalog |
 | --- | --- | ---: | --- | ---: |
-| US (`US`) | `sudoku` | 93,000 | ±50% | 11 anchors |
-| Canada (`CA`) | `sudoku` | 14,000 | ±50% | 7 anchors |
-| United Kingdom (`GB`) | `solitaire` | 83,000 | ±50% | 9 anchors |
-| Germany (`DE`) | `Kreuzworträtsel` | 140,000 | ±50% | 8 anchors |
-| France (`FR`) | `mots fléchés` | 54,000 | ±50% | 9 anchors |
-| Japan (`JP`) | `タイマー` | 59,000 | ±50% | 9 anchors |
-| Worldwide (`""`) | `sudoku` | 520,000 | ±50% | 11 anchors |
+| US (`US`) | `sudoku` | 93,000 | ±50% | 1.04× | 1.14× |
+| Canada (`CA`) | `sudoku` | 14,000 | ±50% | 1.05× | 1.05× |
+| United Kingdom (`GB`) | `solitaire` | 83,000 | ±50% | 1.03× | 1.04× |
+| Germany (`DE`) | `Kreuzworträtsel` | 140,000 | ±50% | 1.03× | 1.05× |
+| France (`FR`) | `mots fléchés` | 54,000 | ±50% | 1.01× | 1.01× |
+| Japan (`JP`) | `タイマー` | 59,000 | ±50% | 1.06× | 1.05× |
+| Worldwide (`""`) | `sudoku` | 520,000 | ±50% | 1.04× | 1.06× |
 
 ### Multi-tier automatic calibration
 
@@ -28,21 +28,21 @@ Both `gtfa-mcp` and the dsh plugin automatically sync once from `https://meka.im
 
 Revision `2026-12-08` rebuilds the catalog as **one consistent scale per region**: 64 anchors = the 59 anchors of `2026-11-19`, all kept, plus 5 new ones (`crossword` in Worldwide, `tic tac toe` and `clock` in US, `speed test` in GB, `脳トレ` in JP). Each region's anchors are listed in strictly increasing `dailySearches`, and the bundled catalog matches the published [`index.json`](https://meka.im/data/google-trends-anchors/baselines/v1/index.json) one to one.
 
-| Region | Anchors | Anchors with `30d+` (`dailyOnly`) | Old KP table spread (max/min) | Ladder spread (max/min) |
-| --- | ---: | --- | ---: | ---: |
-| Worldwide (`""`) | 11 | – | 5.86× | 1.04× |
-| US (`US`) | 11 | `psi to bar` | 8.64× | 1.04× |
-| Canada (`CA`) | 7 | `psi to kpa` | 5.97× | 1.05× |
-| United Kingdom (`GB`) | 9 | `word search` | 19.27× | 1.03× |
-| Germany (`DE`) | 8 | `zoll in mm` | 8.98× | 1.03× |
-| France (`FR`) | 9 | `taux de change` | 76.53× | 1.01× |
-| Japan (`JP`) | 9 | – | 132.05× | 1.06× |
+| Region | Anchors | Anchors with `30d+` (`dailyOnly`) | Old KP table spread (max/min) | Full-precision chain spread | CI replay spread (3-decimal `scale90`) |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Worldwide (`""`) | 11 | – | 5.86× | 1.04× | 1.06× |
+| US (`US`) | 11 | `psi to bar` | 8.64× | 1.04× | 1.14× |
+| Canada (`CA`) | 7 | `psi to kpa` | 5.97× | 1.05× | 1.05× |
+| United Kingdom (`GB`) | 9 | `word search` | 19.27× | 1.03× | 1.04× |
+| Germany (`DE`) | 8 | `zoll in mm` | 8.98× | 1.03× | 1.05× |
+| France (`FR`) | 9 | `taux de change` | 76.53× | 1.01× | 1.01× |
+| Japan (`JP`) | 9 | – | 132.05× | 1.06× | 1.05× |
 
 How the scale is built and what it guarantees:
 
 - **Why the old table disagreed with itself.** Google Ads Keyword Planner counts the exact phrase, while Google Trends matches broadly. Unit-conversion and very short queries therefore sit far above their Keyword Planner volume on Trends (for example JP `時刻`: 4,500 → 380,000). With raw Keyword Planner numbers, two anchors in one region implied daily volumes that differed by 5.9× to 132×, so the same term calibrated against different tiers could differ by more than 3× (Worldwide `gemini 4`: 3.59× between `sudoku`, `stopwatch` and `word search`; US: 2.48×).
 - **One Trends scale per region.** Anchors were chained through overlapping pairs and triples on the 90-day daily window (`today 3-m`), fitted by weighted log-least-squares, and cross-checked on the 7-day hourly window. Each region's `dailySearches` is that scale times the anchor's chained relative level, rounded to two significant digits. `dailySearches` is therefore a Trends-equivalent daily search estimate, no longer the raw Keyword Planner median; the Keyword Planner core group only fixes the absolute level of each region's scale.
-- **Internal consistency `<= 20%`.** Within a region, the implied searches/day of any two anchors differ by at most 20% (measured 1.01×–1.06×, which is two-digit rounding only). The same term now calibrates within about 8% across tiers (Worldwide `gemini 4`: 1.08×; US: 1.02×). [`test/baseline-ladder-consistency.test.ts`](../test/baseline-ladder-consistency.test.ts) replays the measured 90-day chain from [`test/fixtures/ladder-2026-12-08.json`](../test/fixtures/ladder-2026-12-08.json) and fails CI if any region exceeds `max/min <= 1.20`, if a pre-ladder anchor disappears, or if `dailySearches` stop increasing.
+- **Internal consistency `<= 20%`.** Within a region, the implied searches/day of any two anchors differ by at most 20%. On the full-precision chain this is 1.01×–1.06× per region (anchors are rounded to two significant digits). [`test/baseline-ladder-consistency.test.ts`](../test/baseline-ladder-consistency.test.ts) replays the committed [`test/fixtures/ladder-2026-12-08.json`](../test/fixtures/ladder-2026-12-08.json), whose `scale90` values are quantized to three decimals. That adds quantization error on the smallest anchors (for example US `psi to bar` = 0.005), so the replay spread is slightly wider, 1.01×–1.14× (US 1.14×), and the guard fails CI if any region exceeds `max/min <= 1.20`, if a pre-ladder anchor disappears, or if `dailySearches` stop increasing. In the Worldwide `gemini 4` smoke test, calibrating against `sudoku`, `stopwatch` and `word search` now agrees within 1.08× (US: 1.02×).
 - **JP `目覚まし`** is published as 12,800 (three significant digits) because two-digit rounding would have tied it with `囲碁` at 13,000.
 - **Reference accuracy is unchanged: ±50%.** Extrapolating a ratio far beyond the nearest anchor, or reading a term at a different time of year than the 90-day window, can still be off by up to ±50%; treat the numbers as an order-of-magnitude estimate, not measured Google volume. Seven-day hourly validation still gates anchors: an anchor with fewer than 80% nonzero hourly points is `dailyOnly` and used only for 30-day and longer windows. The 1,000-searches/day tier stays empty in US, GB, DE, FR, JP and Worldwide because no candidate reached 80% nonzero hourly points.
 - **Where it shows up.** `trends_compare(..., calibrate: true)` names each estimate's anchor in `summary`; `trends_snapshot`, `trends_ask` and the dsh dashboard use the same bundled ladder and the synced `index.json`.
