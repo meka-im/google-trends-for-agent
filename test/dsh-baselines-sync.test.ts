@@ -248,4 +248,63 @@ describe('MEKA baselines sync lifecycle', () => {
     expect(cli.code).toBe(1);
     expect(cli.stderr).toContain('Failed to persist MEKA baselines cache');
   });
+
+  describe('shared sync caller abort isolation', () => {
+    const gatedFetch = () => {
+      let release!: () => void;
+      const gate = new Promise<void>(res => { release = res; });
+      let upstreamSignal: AbortSignal | undefined;
+      const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
+        upstreamSignal = init?.signal ?? undefined;
+        await Promise.race([
+          gate,
+          new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })),
+        ]);
+        return Response.json(samplePayload('2026-12-07', 77000));
+      });
+      return { fetchMock, release, signal: () => upstreamSignal };
+    };
+
+    it('lets other live callers finish when one caller aborts a shared in-flight sync', async () => {
+      const dir = await makeTempDir();
+      const { fetchMock, release, signal } = gatedFetch();
+      const sync = createMekaBaselinesSync({ getSnapshotDir: () => dir, fetch: fetchMock as unknown as typeof fetch });
+      const first = new AbortController();
+      const a = sync.sync(first.signal);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      const b = sync.sync();
+      const c = sync.sync(new AbortController().signal);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      first.abort();
+      await expect(a).resolves.toMatchObject({ ok: false, code: 'network' });
+      expect(signal()!.aborted).toBe(false);
+      release();
+      await expect(b).resolves.toMatchObject({ ok: true, updated: true });
+      await expect(c).resolves.toMatchObject({ ok: true });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancels the upstream fetch only when the last caller aborts, and a later sync starts fresh', async () => {
+      const dir = await makeTempDir();
+      const { fetchMock, release, signal } = gatedFetch();
+      const sync = createMekaBaselinesSync({ getSnapshotDir: () => dir, fetch: fetchMock as unknown as typeof fetch });
+      const one = new AbortController();
+      const two = new AbortController();
+      const a = sync.sync(one.signal);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      const b = sync.sync(two.signal);
+      one.abort();
+      await a;
+      expect(signal()!.aborted).toBe(false);
+      two.abort();
+      await expect(b).resolves.toMatchObject({ ok: false, code: 'network' });
+      expect(signal()!.aborted).toBe(true);
+
+      release();
+      const fresh = await sync.sync();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fresh).toMatchObject({ ok: true });
+    });
+  });
 });

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { atomicWriteJson, safeErrorMessage, withFileLock } from './monitor-util.js';
+import { atomicWriteJson, quarantineCorruptFile, readJsonStateFile, safeErrorMessage, withFileLock } from './monitor-util.js';
 import { normalizeTrendingGeos } from './geos.js';
 import type { EgressMode } from './options.js';
 import {
@@ -27,6 +26,14 @@ const MAX_EVENTS = 120;
 const MAX_RULES = 20;
 const MAX_RULE_GEOS = 5;
 const BACKOFF_MS = 30 * 60_000;
+/** Upper bound for an upstream `Retry-After` so a hostile or buggy header cannot park the monitor indefinitely. */
+const MAX_BACKOFF_MS = 24 * 60 * 60_000;
+
+/** Cooldown after a rate-limit/block: at least the default backoff, extended by Google's `Retry-After`, capped at 24 h. */
+export function monitorBackoffMs(retryAfterSec?: number): number {
+  if (typeof retryAfterSec !== 'number' || !Number.isFinite(retryAfterSec) || retryAfterSec <= 0) return BACKOFF_MS;
+  return Math.min(MAX_BACKOFF_MS, Math.max(BACKOFF_MS, Math.ceil(retryAfterSec) * 1000));
+}
 
 export function normalizeMonitorKey(geo: string, query: string): string {
   return `${geo.trim().toUpperCase()}::${query.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')}`;
@@ -185,28 +192,52 @@ export class TrendingMonitorStore {
     this.filePath = join(snapshotDir, TRENDING_MONITOR_FILE);
   }
 
+  /** Validate and normalize parsed JSON; null when the shape is not a v1 monitor state. */
+  private tryNormalize(parsed: Partial<TrendingMonitorState> | null | undefined): TrendingMonitorState | null {
+    if (!parsed || typeof parsed !== 'object' || parsed.version !== 1 || !Array.isArray(parsed.rules)) return null;
+    const today = new Date().toISOString().slice(0, 10);
+    const dailyRuns: TrendingMonitorState['dailyRuns'] = parsed.dailyRuns?.date === today
+      ? loadDailyRuns(parsed.dailyRuns, parsed.rules, today)
+      : { date: today, count: 0, byRule: {} };
+    const pauseActive = typeof parsed.pausedUntil === 'string' && Date.parse(parsed.pausedUntil) > Date.now();
+    return {
+      version: 1,
+      rules: parsed.rules,
+      snapshots: parsed.snapshots && typeof parsed.snapshots === 'object' ? parsed.snapshots : {},
+      events: Array.isArray(parsed.events) ? parsed.events.slice(0, MAX_EVENTS) : [],
+      dailyRuns,
+      pausedUntil: pauseActive ? parsed.pausedUntil! : null,
+      pausedReason: pauseActive ? (parsed.pausedReason ?? null) : null,
+      pausedRuleId: pauseActive ? (parsed.pausedRuleId ?? null) : null,
+    };
+  }
+
+  private normalize(parsed: unknown): TrendingMonitorState | null {
+    try { return this.tryNormalize(parsed as Partial<TrendingMonitorState>); } catch { return null; }
+  }
+
+  /** Read-only: a missing, corrupt, or unreadable file yields defaults in memory and never touches the file on disk. */
   async load(): Promise<TrendingMonitorState> {
-    try {
-      const raw = await readFile(this.filePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<TrendingMonitorState>;
-      if (parsed && parsed.version === 1 && Array.isArray(parsed.rules)) {
-        const today = new Date().toISOString().slice(0, 10);
-        const dailyRuns: TrendingMonitorState['dailyRuns'] = parsed.dailyRuns?.date === today
-          ? loadDailyRuns(parsed.dailyRuns, parsed.rules, today)
-          : { date: today, count: 0, byRule: {} };
-        const pauseActive = typeof parsed.pausedUntil === 'string' && Date.parse(parsed.pausedUntil) > Date.now();
-        return {
-          version: 1,
-          rules: parsed.rules,
-          snapshots: parsed.snapshots && typeof parsed.snapshots === 'object' ? parsed.snapshots : {},
-          events: Array.isArray(parsed.events) ? parsed.events.slice(0, MAX_EVENTS) : [],
-          dailyRuns,
-          pausedUntil: pauseActive ? parsed.pausedUntil! : null,
-          pausedReason: pauseActive ? (parsed.pausedReason ?? null) : null,
-          pausedRuleId: pauseActive ? (parsed.pausedRuleId ?? null) : null,
-        };
-      }
-    } catch { /* First run or missing file initializes defaults. */ }
+    const read = await readJsonStateFile(this.filePath);
+    if (read.kind === 'ok') return this.normalize(read.value) ?? emptyMonitorState();
+    return emptyMonitorState();
+  }
+
+  /**
+   * Load for a mutation. Only a missing file is a clean fresh start. A corrupt or wrong-shape file is moved
+   * aside as `<path>.corrupt-<ts>` before defaults are used; an unreadable file refuses the mutation.
+   */
+  private async loadForUpdate(): Promise<TrendingMonitorState> {
+    const read = await readJsonStateFile(this.filePath);
+    if (read.kind === 'missing') return emptyMonitorState();
+    if (read.kind === 'unreadable') {
+      throw new Error(`Cannot read ${TRENDING_MONITOR_FILE}; refusing to overwrite it (${safeErrorMessage(read.error, 'read failed')}).`);
+    }
+    if (read.kind === 'ok') {
+      const state = this.normalize(read.value);
+      if (state) return state;
+    }
+    await quarantineCorruptFile(this.filePath);
     return emptyMonitorState();
   }
 
@@ -217,7 +248,7 @@ export class TrendingMonitorStore {
   /** Serialized read-modify-write so scheduler refreshes and UI edits never clobber each other. */
   async update(mutator: (state: TrendingMonitorState) => TrendingMonitorState | Promise<TrendingMonitorState>): Promise<TrendingMonitorState> {
     return withFileLock(this.filePath, async () => {
-      const next = await mutator(await this.load());
+      const next = await mutator(await this.loadForUpdate());
       await this.save(next);
       return next;
     });
@@ -361,6 +392,7 @@ async function runRefresh(options: RefreshRuleOptions): Promise<RefreshOutcome> 
   let status: 'ok' | 'partial' | 'error' = 'error';
   let errorCode: string | undefined;
   let errorMessage: string | undefined;
+  let retryAfterSec: number | undefined;
 
   // 1. Always attempt free local direct fetch first ($0 Apify cost).
   const local = await listTrending(
@@ -371,6 +403,7 @@ async function runRefresh(options: RefreshRuleOptions): Promise<RefreshOutcome> 
   status = local.status;
   const firstErr = local.results.find(r => r.error)?.error;
   errorCode = firstErr?.code;
+  retryAfterSec = firstErr?.retryAfterSec;
   errorMessage = firstErr?.message ? safeErrorMessage(new Error(firstErr.message), 'Trending Now request failed.') : undefined;
 
   // 2. Only fall back to Actor when explicitly enabled on the rule AND local failed.
@@ -385,9 +418,11 @@ async function runRefresh(options: RefreshRuleOptions): Promise<RefreshOutcome> 
         status = okCount === responses.length ? 'ok' : okCount > 0 ? 'partial' : 'error';
         const fbErr = responses.find(r => r.error)?.error;
         errorCode = fbErr?.code;
+        retryAfterSec = fbErr?.retryAfterSec;
         errorMessage = fbErr?.message ? safeErrorMessage(new Error(fbErr.message), 'Actor fallback failed.') : undefined;
       } else {
         errorCode = fallback.envelope.error?.code ?? errorCode ?? 'NETWORK_ERROR';
+        retryAfterSec = (fallback.envelope.error as { retryAfterSec?: number } | undefined)?.retryAfterSec ?? retryAfterSec;
         const fallbackMessage = fallback.envelope.error?.message;
         errorMessage = fallbackMessage ? safeErrorMessage(new Error(fallbackMessage), 'Actor fallback failed.') : (errorMessage ?? 'Actor fallback failed.');
       }
@@ -400,6 +435,8 @@ async function runRefresh(options: RefreshRuleOptions): Promise<RefreshOutcome> 
   const fetchedAt = new Date().toISOString();
   const durationMs = Math.max(0, Date.now() - startedAt);
   const mergedItems: TrendingItem[] = responses.flatMap(r => r.status === 'ok' ? r.items : []);
+  // Geos that failed this round: their prior items are carried forward so recovery does not report them as brand-new.
+  const failedGeos = new Set(responses.filter(r => r.status !== 'ok').map(r => r.geo.trim().toUpperCase()));
 
   let snapshot!: TrendingRuleSnapshot;
   const nextState = await options.store.update(live => {
@@ -411,7 +448,12 @@ async function runRefresh(options: RefreshRuleOptions): Promise<RefreshOutcome> 
       // Preserve previous items on transient error so the dashboard stays useful.
       snapshot = { ...previous, fetchedAt, egressUsed, durationMs, costUsd, status: 'error', errorCode, errorMessage };
     } else {
-      const diff = diffSnapshotItems(previous?.items, mergedItems);
+      const carried: TrendingItem[] = status === 'partial' && previous
+        ? previous.items
+          .filter(item => failedGeos.has(item.geo.trim().toUpperCase()))
+          .map(({ diffStatus: _diffStatus, previousVolume: _previousVolume, previousVolumeLabel: _previousVolumeLabel, ...item }) => item) as TrendingItem[]
+        : [];
+      const diff = diffSnapshotItems(previous?.items, [...mergedItems, ...carried]);
       // Count new/surging only among items that match the rule's configured filters.
       const matched = filterMonitorItems(diff.items, {
         categories: rule.categories,
@@ -464,8 +506,8 @@ async function runRefresh(options: RefreshRuleOptions): Promise<RefreshOutcome> 
     let pause: Pick<TrendingMonitorState, 'pausedUntil' | 'pausedReason' | 'pausedRuleId'>;
     if (hitLimit) {
       pause = {
-        pausedUntil: new Date(nowMs + BACKOFF_MS).toISOString(),
-        pausedReason: errorMessage ?? 'Google Trends rate limit reached; auto-poll paused for 30 minutes.',
+        pausedUntil: new Date(nowMs + monitorBackoffMs(retryAfterSec)).toISOString(),
+        pausedReason: errorMessage ?? `Google Trends rate limit reached; auto-poll paused for ${Math.round(monitorBackoffMs(retryAfterSec) / 60_000)} minutes.`,
         pausedRuleId: rule.id,
       };
     } else if (livePauseActive && !(status !== 'error' && (!live.pausedRuleId || live.pausedRuleId === rule.id))) {

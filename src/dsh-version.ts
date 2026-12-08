@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { ActorRunStore } from './actor-run-ledger.js';
 import { parseActorRuntime, type ActorRuntime } from './actor-runtime.js';
 import { BASELINE_CATALOG_REVISION } from './baseline-catalog.js';
+import { readCappedText } from './dsh-baselines-sync.js';
 import { GTFA_PUBLIC_ACTOR_ID, type EgressMode } from './options.js';
 import { QueryHistoryStore } from './query-history.js';
 import { VERSION } from './version.js';
@@ -49,6 +50,10 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 8_000;
 const MAX_PAYLOAD_BYTES = 512 * 1024;
 const MAX_OBSERVED_ACTORS = 16;
+/** After a failed GitHub release check (403/429/network/http), skip automatic re-checks for this long. */
+const FAILURE_COOLDOWN_MS = 15 * 60 * 1000;
+/** How long an "this actor has no runtime in history" scan result is trusted before history is scanned again. */
+const NEGATIVE_LOOKUP_TTL_MS = 5 * 60 * 1000;
 
 interface StoredVersionCache {
   schemaVersion: 1;
@@ -56,6 +61,9 @@ interface StoredVersionCache {
   latestRelease: ReleaseInfo | null;
   observedActors: Record<string, ObservedActorRuntime>;
   clearedActors?: Record<string, string>;
+  /** Last failed release check; throttles repeated upstream stalls from UI polling. */
+  lastFailureAt?: string | null;
+  lastFailureError?: VersionCheckErrorCode | null;
 }
 
 export interface VersionStatusQuery {
@@ -188,7 +196,13 @@ function parseStoredCache(raw: unknown): StoredVersionCache {
       }
     }
   }
-  return { schemaVersion: 1, checkedAt, latestRelease, observedActors, clearedActors };
+  const lastFailureAt = typeof doc.lastFailureAt === 'string' && Number.isFinite(Date.parse(doc.lastFailureAt)) ? doc.lastFailureAt : null;
+  const lastFailureError = doc.lastFailureError === 'network' || doc.lastFailureError === 'rate-limited' || doc.lastFailureError === 'http'
+    ? doc.lastFailureError : null;
+  return {
+    schemaVersion: 1, checkedAt, latestRelease, observedActors, clearedActors,
+    ...(lastFailureAt && lastFailureError ? { lastFailureAt, lastFailureError } : {}),
+  };
 }
 
 async function writeCacheAtomically(path: string, payload: StoredVersionCache): Promise<void> {
@@ -227,6 +241,8 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
   let cache: StoredVersionCache = emptyCache();
   let inFlight: Promise<{ error: VersionCheckErrorCode | null }> | null = null;
   let writeQueue: Promise<unknown> = Promise.resolve();
+  /** Actors whose history scan found no runtime; keyed by actor id, scoped to one snapshot dir. */
+  const negativeLookups = new Map<string, { dir: string; at: number }>();
 
   const cachePath = () => resolve(options.getSnapshotDir(), CACHE_FILE);
 
@@ -271,7 +287,7 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
     }
   };
 
-  const fetchLatestRelease = async (signal?: AbortSignal): Promise<{ error: VersionCheckErrorCode | null }> => {
+  const fetchLatestReleaseOnce = async (signal?: AbortSignal): Promise<{ error: VersionCheckErrorCode | null }> => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(new Error('timeout')), FETCH_TIMEOUT_MS);
     const onCallerAbort = () => controller.abort(signal?.reason);
@@ -294,8 +310,8 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
       if (!response.ok) {
         return { error: 'http' };
       }
-      const text = await response.text();
-      if (text.length > MAX_PAYLOAD_BYTES) {
+      const text = await readCappedText(response, MAX_PAYLOAD_BYTES);
+      if (text === null) {
         return { error: 'http' };
       }
       const parsed = parseReleasePayload(JSON.parse(text));
@@ -304,6 +320,8 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
         cache = {
           ...cache,
           checkedAt: now().toISOString(),
+          lastFailureAt: null,
+          lastFailureError: null,
           ...(parsed ? { latestRelease: parsed } : {}),
         };
         await persist();
@@ -315,6 +333,20 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
       clearTimeout(timeout);
       if (signal) signal.removeEventListener('abort', onCallerAbort);
     }
+  };
+
+  /** Check GitHub and remember a failed attempt so the next polls inside the cooldown skip the upstream stall. */
+  const fetchLatestRelease = async (signal?: AbortSignal): Promise<{ error: VersionCheckErrorCode | null }> => {
+    const outcome = await fetchLatestReleaseOnce(signal);
+    // A caller-initiated abort says nothing about GitHub's health.
+    if (outcome.error && !signal?.aborted) {
+      await serialize(async () => {
+        await ensureLoaded();
+        cache = { ...cache, lastFailureAt: now().toISOString(), lastFailureError: outcome.error };
+        await persist();
+      }).catch(() => undefined);
+    }
+    return outcome;
   };
 
   const buildSnapshot = (
@@ -384,6 +416,9 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
   const bootstrapObservedActorFromHistory = async (actorId: string): Promise<void> => {
     const trimmed = actorId.trim();
     if (!trimmed || trimmed in cache.observedActors) return;
+    const dir = options.getSnapshotDir();
+    const negative = negativeLookups.get(trimmed);
+    if (negative && negative.dir === dir && now().getTime() - negative.at < NEGATIVE_LOOKUP_TTL_MS) return;
     const clearedAtMs = cache.clearedActors?.[trimmed] ? Date.parse(cache.clearedActors[trimmed]!) : Number.NaN;
     try {
       const snapshotDir = options.getSnapshotDir();
@@ -431,6 +466,8 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
         });
         return;
       }
+      // Scan completed without finding a runtime: remember it so /status polls do not re-read history files.
+      negativeLookups.set(trimmed, { dir, at: now().getTime() });
     } catch {
       /* History bootstrap is best-effort and must never fail version status reads. */
     }
@@ -449,11 +486,20 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
       const stale = !Number.isFinite(checkedMs) || (now().getTime() - checkedMs) >= ttlMs || cachedOlderThanPlugin;
       let checkError: VersionCheckErrorCode | null = null;
       if (query.refresh || stale) {
-        if (!inFlight) {
-          inFlight = fetchLatestRelease(query.signal).finally(() => { inFlight = null; });
+        const failedMs = cache.lastFailureAt ? Date.parse(cache.lastFailureAt) : Number.NaN;
+        const cooling = Number.isFinite(failedMs) && cache.lastFailureError !== null && cache.lastFailureError !== undefined
+          && now().getTime() - failedMs < FAILURE_COOLDOWN_MS;
+        // Automatic checks always honour the cooldown; an explicit refresh may retry unless GitHub rate-limited us.
+        const skip = cooling && (!query.refresh || cache.lastFailureError === 'rate-limited');
+        if (skip) {
+          if (query.refresh) checkError = cache.lastFailureError ?? null;
+        } else {
+          if (!inFlight) {
+            inFlight = fetchLatestRelease(query.signal).finally(() => { inFlight = null; });
+          }
+          const outcome = await inFlight;
+          if (query.refresh) checkError = outcome.error;
         }
-        const outcome = await inFlight;
-        if (query.refresh) checkError = outcome.error;
       }
       return buildSnapshot(query.egress, query.apifyActor, checkError);
     },
@@ -461,6 +507,7 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
     async recordActorRuntime(actorId: string, runtime: ActorRuntime | null | undefined): Promise<void> {
       const trimmed = actorId.trim();
       if (!trimmed || !runtime) return;
+      negativeLookups.clear();
       const parsed = parseActorRuntime(runtime);
       if (!parsed) return;
       await serialize(async () => {
@@ -482,6 +529,7 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
     async markActorRebuilt(actorId: string): Promise<void> {
       const trimmed = actorId.trim();
       if (!trimmed) return;
+      negativeLookups.delete(trimmed);
       await serialize(async () => {
         await ensureLoaded();
         const at = now().toISOString();
@@ -505,6 +553,7 @@ export function createVersionStatusMonitor(options: VersionStatusMonitorOptions)
     async clearActorRuntime(actorId: string): Promise<void> {
       const trimmed = actorId.trim();
       if (!trimmed) return;
+      negativeLookups.delete(trimmed);
       await serialize(async () => {
         await ensureLoaded();
         const next = { ...cache.observedActors };

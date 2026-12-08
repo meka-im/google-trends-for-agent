@@ -17,7 +17,7 @@ const SYNC_TIMEOUT_MS = 10_000;
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
 
 /** Read a response body as text, aborting once more than `max` bytes arrive. Returns null when over the cap. */
-async function readCappedText(response: Response, max: number): Promise<string | null> {
+export async function readCappedText(response: Response, max: number): Promise<string | null> {
   if (!response.body?.getReader) {
     const text = await response.text();
     return Buffer.byteLength(text) > max ? null : text;
@@ -109,6 +109,44 @@ function anchorsChanged(prev: readonly MekaAnchor[], next: readonly MekaAnchor[]
   });
 }
 
+interface SyncFlight {
+  promise: Promise<MekaBaselineSyncResult>;
+  /** Signal handed to the shared fetch; aborted only once every attached caller has aborted. */
+  controller: AbortController;
+  callers: number;
+}
+
+/**
+ * Attach one caller to the shared sync: its own abort settles only its promise (as a network failure, like a
+ * cancelled fetch) and cancels the upstream request only when it was the last live caller.
+ */
+function attachToFlight(flight: SyncFlight, signal: AbortSignal | undefined): Promise<MekaBaselineSyncResult> {
+  flight.callers++;
+  if (!signal) return flight.promise;
+  return new Promise<MekaBaselineSyncResult>((resolvePromise, reject) => {
+    let settled = false;
+    const finish = (settle: () => void) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      settle();
+    };
+    const onAbort = () => finish(() => {
+      flight.callers--;
+      if (flight.callers <= 0) flight.controller.abort(signal.reason);
+      resolvePromise({
+        ok: false,
+        code: 'network',
+        message: 'Could not reach meka.im to sync baselines.',
+        status: summarizeMekaCatalog(),
+      });
+    });
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    flight.promise.then(value => finish(() => resolvePromise(value)), error => finish(() => reject(error)));
+  });
+}
+
 /**
  * Manages MEKA calibration baselines for dsh:
  * - Loads a local cached snapshot from `.meka-baselines.json` when present.
@@ -119,7 +157,7 @@ export function createMekaBaselinesSync(options: MekaBaselineSyncOptions): MekaB
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const now = options.now ?? (() => new Date());
   let loadedFromPath: string | null = null;
-  let inFlight: Promise<MekaBaselineSyncResult> | null = null;
+  let inFlight: SyncFlight | null = null;
   let initialTriggered = false;
 
   const cachePath = () => resolve(options.getSnapshotDir(), CACHE_FILE);
@@ -241,12 +279,15 @@ export function createMekaBaselinesSync(options: MekaBaselineSyncOptions): MekaB
       return summarizeMekaCatalog();
     },
     sync(signal?: AbortSignal) {
-      if (inFlight) return inFlight;
-      const promise = runSync(signal).finally(() => {
-        if (inFlight === promise) inFlight = null;
+      // Join a live shared flight; an already-aborted one (last caller left) must not be reused.
+      if (inFlight && !inFlight.controller.signal.aborted) return attachToFlight(inFlight, signal);
+      const controller = new AbortController();
+      const flight: SyncFlight = { controller, callers: 0, promise: undefined as unknown as Promise<MekaBaselineSyncResult> };
+      flight.promise = runSync(controller.signal).finally(() => {
+        if (inFlight === flight) inFlight = null;
       });
-      inFlight = promise;
-      return promise;
+      inFlight = flight;
+      return attachToFlight(flight, signal);
     },
     ensureInitialSync() {
       if (initialTriggered) return;

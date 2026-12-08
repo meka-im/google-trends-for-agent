@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 const locks = new Map<string, Promise<unknown>>();
@@ -25,6 +25,46 @@ export async function atomicWriteJson(filePath: string, value: unknown): Promise
     await rm(temp, { force: true }).catch(() => undefined);
     throw error;
   }
+}
+
+export type StateFileRead =
+  | { kind: 'missing' }
+  | { kind: 'ok'; value: unknown }
+  /** File exists but is not valid JSON. */
+  | { kind: 'corrupt' }
+  /** File exists but could not be read (EACCES, EISDIR, EIO, ...): never safe to overwrite. */
+  | { kind: 'unreadable'; error: unknown };
+
+/** Read a JSON state file, distinguishing a missing file (fresh state) from corrupt or unreadable ones. */
+export async function readJsonStateFile(filePath: string): Promise<StateFileRead> {
+  let raw: string;
+  try {
+    raw = await readFile(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { kind: 'missing' };
+    return { kind: 'unreadable', error };
+  }
+  try {
+    return { kind: 'ok', value: JSON.parse(raw) as unknown };
+  } catch {
+    return { kind: 'corrupt' };
+  }
+}
+
+/**
+ * Move a corrupt state file aside as `<path>.corrupt-<timestamp>` (atomic rename) so the next write
+ * cannot silently destroy the user's rules / Watch Pool. Returns the backup path.
+ */
+export async function quarantineCorruptFile(filePath: string, now = new Date()): Promise<string> {
+  const stamp = now.toISOString().replace(/[-:.]/g, '');
+  let target = `${filePath}.corrupt-${stamp}`;
+  for (let n = 1; n < 100; n++) {
+    const taken = await stat(target).then(() => true, () => false);
+    if (!taken) break;
+    target = `${filePath}.corrupt-${stamp}-${n}`;
+  }
+  await rename(filePath, target);
+  return target;
 }
 
 const SECRET_ENV_NAMES = ['DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'GITHUB_TOKEN', 'APIFY_TOKEN'];
