@@ -1,4 +1,4 @@
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -265,6 +265,28 @@ describe('own Actor updates and runtime metadata', () => {
     const err = await new ApifyActorClient({ fetch: failing as typeof globalThis.fetch }).updateActor('secret', 'mine');
     expect(err).toMatchObject({ ok: false, code: 'network' });
     expect(JSON.stringify(err)).not.toContain('secret');
+  });
+
+  it('attaches runtime-drift warnings to meta.warnings after the cache write and never bakes them into the cache', async () => {
+    const result = envelope();
+    const fetch = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes('/runs?')) return json({ data: { id: 'run-1', status: 'RUNNING' } });
+      if (String(url).endsWith('/actor-runs/run-1')) return json({ data: { id: 'run-1', status: 'SUCCEEDED', defaultKeyValueStoreId: 'store-1' } });
+      if (String(url).endsWith('/records/TOOL_RESPONSE')) return json({ protocol: 1, runtime: { version: '0.0.1', baselineCatalogRevision: '2026-01-01' }, result, snapshots: [] });
+      throw new Error('Unexpected request');
+    });
+    const client = new OnDemandActorClient({ fetch: fetch as typeof globalThis.fetch, pollIntervalMs: 0 });
+    const settings = { snapshotDir: await directory(), chartDir: null, cache: true };
+    const options = { token: 'secret', actorId: 'actor', name: 'trends_ask' as const, input: { term: 'ChatGPT' }, settings };
+    const live = await callActorTool(client, options) as Record<string, any>;
+    expect(live.warnings).toBeUndefined();
+    expect(live.meta.warnings).toEqual([expect.stringMatching(/Actor.*v0\.0\.1.*behind client/)]);
+    const cacheFiles = (await readdir(settings.snapshotDir, { recursive: true })).filter(f => String(f).endsWith('.json') && !String(f).includes('/'));
+    for (const file of cacheFiles) expect(await readFile(join(settings.snapshotDir, String(file)), 'utf8')).not.toMatch(/behind client/);
+    const cached = await callActorTool(client, options) as Record<string, any>;
+    expect(cached.meta.cached).toBe(true);
+    expect(JSON.stringify(cached)).not.toMatch(/behind client/);
+    expect(cached.warnings).toBeUndefined();
   });
 
   it('reports and normalizes Actor runtime metadata without guessing from buildNumber', async () => {

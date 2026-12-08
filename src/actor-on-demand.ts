@@ -427,13 +427,18 @@ export async function callActorTool(client: OnDemandActorClient, options: {
     throwIfAborted(options.signal);
     result = rewriteActorErrorMessage({ ...output.result, meta: { ...row(output.result.meta), actorRunId: output.runId, execution: 'on-demand', actorRuntime: output.runtime,
       ...(output.usageUsd !== undefined ? { actorUsageUsd: output.usageUsd } : {}) } });
-    const runtimeWarning = describeActorRuntimeDrift(output.runtime, VERSION, BASELINE_CATALOG_REVISION, options.egress).warning;
-    if (runtimeWarning) result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), runtimeWarning];
     for (const snapshot of output.snapshots) {
       const parsed = storedSnapshotSchema.safeParse(snapshot);
       if (parsed.success) await store.save(parsed.data as never);
     }
     if (cacheable && reusableEnvelope(result)) await atomicJson(cachePath, { result });
+    // Client-vs-Actor version drift is a property of this call, not of the data: attach it to meta.warnings only
+    // after the cache write so an Actor upgrade never replays a stale drift warning from the 360-minute cache.
+    const runtimeWarning = describeActorRuntimeDrift(output.runtime, VERSION, BASELINE_CATALOG_REVISION, options.egress).warning;
+    if (runtimeWarning) {
+      const meta = row(result.meta);
+      result = { ...result, meta: { ...meta, warnings: [...(Array.isArray(meta.warnings) ? meta.warnings as unknown[] : []), runtimeWarning] } };
+    }
   }
   if (name === 'trends_snapshot') {
     result = structuredClone(result);

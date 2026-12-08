@@ -68,6 +68,28 @@ export async function snapshotTerm(term: string, filter: Partial<TrendsFilter> =
     regions: [...rows].sort((a, b) => b.values[0] - a.values[0]).map((p, i) => ({ rank: i + 1, code: p.geoCode, name: p.geoName, value: p.values[0] })) });
 }
 const READONLY_FS_CODES = new Set(['EPERM', 'EACCES', 'EROFS']);
+const HISTORY_READ_CONCURRENCY = 8;
+
+/** Read snapshot files with bounded concurrency; a corrupt/truncated/unreadable file is skipped, never fatal. */
+async function readSnapshotFiles(dir: string, files: string[]): Promise<TermSnapshot[]> {
+  const out: Array<TermSnapshot | null> = new Array(files.length).fill(null);
+  let next = 0;
+  const worker = async () => {
+    while (next < files.length) {
+      const i = next++;
+      try {
+        const value = JSON.parse(await readFile(join(dir, files[i]), 'utf8')) as Partial<TermSnapshot> | null;
+        if (value && typeof value === 'object' && typeof value.fetchedAt === 'string' && typeof value.id === 'string') out[i] = value as TermSnapshot;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (e instanceof SyntaxError || code === 'ENOENT' || code === 'EISDIR' || (code && READONLY_FS_CODES.has(code))) continue;
+        throw e;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(HISTORY_READ_CONCURRENCY, files.length) }, worker));
+  return out.filter((row): row is TermSnapshot => row !== null);
+}
 
 export class SnapshotStore {
   private readonly fallback = new Map<string, TermSnapshot[]>();
@@ -97,7 +119,7 @@ export class SnapshotStore {
     let disk: TermSnapshot[] = [];
     try {
       const files = (await readdir(dir)).filter(f => f.endsWith('.json'));
-      disk = await Promise.all(files.map(async f => JSON.parse(await readFile(join(dir, f), 'utf8')) as TermSnapshot));
+      disk = await readSnapshotFiles(dir, files);
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT' && !(code && READONLY_FS_CODES.has(code) && this.fallback.has(key))) throw e;

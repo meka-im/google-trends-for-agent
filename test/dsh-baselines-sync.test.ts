@@ -178,6 +178,23 @@ describe('MEKA baselines sync lifecycle', () => {
     expect(badPayload.status.version).toBe(MEKA_BASELINE_VERSION);
   });
 
+  it('rejects oversized MEKA baselines via Content-Length and via streamed bytes without caching them', async () => {
+    const dir = await makeTempDir();
+    const declared = createMekaBaselinesSync({
+      getSnapshotDir: () => dir,
+      fetch: (async () => new Response('{}', { headers: { 'content-length': String(3 * 1024 * 1024) } })) as unknown as typeof fetch,
+    });
+    expect(await declared.sync()).toMatchObject({ ok: false, code: 'invalid', message: expect.stringContaining('size limit') });
+
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) { pulled += 1; controller.enqueue(new Uint8Array(512 * 1024)); if (pulled > 50) controller.close(); },
+    });
+    const streamed = createMekaBaselinesSync({ getSnapshotDir: () => dir, fetch: (async () => new Response(body)) as unknown as typeof fetch });
+    expect(await streamed.sync()).toMatchObject({ ok: false, code: 'invalid', message: expect.stringContaining('size limit') });
+    expect(pulled).toBeLessThan(10);
+  });
+
   it('ignores cached anchors whose dailySearches < 0.5 rounds to 0', async () => {
     const dir = await makeTempDir();
     await writeFile(join(dir, '.meka-baselines.json'), JSON.stringify({

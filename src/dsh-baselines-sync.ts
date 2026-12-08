@@ -16,6 +16,24 @@ const CACHE_FILE = '.meka-baselines.json';
 const SYNC_TIMEOUT_MS = 10_000;
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
 
+/** Read a response body as text, aborting once more than `max` bytes arrive. Returns null when over the cap. */
+async function readCappedText(response: Response, max: number): Promise<string | null> {
+  if (!response.body?.getReader) {
+    const text = await response.text();
+    return Buffer.byteLength(text) > max ? null : text;
+  }
+  const reader = response.body.getReader(), chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) { await reader.cancel().catch(() => undefined); return null; }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export interface MekaBaselineSyncResult {
   ok: boolean;
   updated?: boolean;
@@ -146,8 +164,9 @@ export function createMekaBaselinesSync(options: MekaBaselineSyncOptions): MekaB
           status: summarizeMekaCatalog(),
         };
       }
-      const text = await response.text();
-      if (text.length > MAX_PAYLOAD_BYTES) {
+      const declared = Number(response.headers?.get?.('content-length'));
+      const text = Number.isFinite(declared) && declared > MAX_PAYLOAD_BYTES ? null : await readCappedText(response, MAX_PAYLOAD_BYTES);
+      if (text === null) {
         return {
           ok: false,
           code: 'invalid',
