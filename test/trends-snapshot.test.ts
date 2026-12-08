@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1350,5 +1350,34 @@ describe('trends_snapshot schema and CLI', () => {
     });
     expect(round1Cached.traffic.average).toBe(snapOut.traffic.average);
     expect(statSync(round1Cached.chart.path!).mtimeMs).toBe(initialMtime);
+  });
+});
+
+describe('SnapshotStore.history corrupt-file tolerance', () => {
+  it('skips truncated, malformed and wrongly-shaped snapshot files and still returns valid history', async () => {
+    const dir = temp(), store = new SnapshotStore(dir);
+    const good = { ...fixture(), id: 'good-1', fetchedAt: '2026-11-01T00:00:00.000Z' };
+    const newer = { ...fixture(), id: 'good-2', fetchedAt: '2026-11-02T00:00:00.000Z' };
+    await store.save(good); await store.save(newer);
+    const folder = join(dir, store.key(good.term, good.filter, good.anchor?.term));
+    writeFileSync(join(folder, 'a-truncated.json'), '{"schema":"term-snapshot/1","id":"x","fetchedAt":"2026-1');
+    writeFileSync(join(folder, 'b-empty.json'), '');
+    writeFileSync(join(folder, 'c-null.json'), 'null');
+    writeFileSync(join(folder, 'd-shape.json'), '{"id":1}');
+    writeFileSync(join(folder, 'd2-partial.json'), JSON.stringify({ id: 'partial', fetchedAt: '2026-11-03T00:00:00.000Z' }));
+    writeFileSync(join(folder, 'd3-partial.json'), JSON.stringify({ id: 'partial2', fetchedAt: '2026-11-04T00:00:00.000Z', term: 'x', filter: {}, interest: {}, popular: [], rising: [], regions: [] }));
+    mkdirSync(join(folder, 'e-dir.json'));
+    const history = await store.history(good.term, good.filter, Infinity, good.anchor?.term);
+    expect(history.map(row => row.id)).toEqual(['good-2', 'good-1']);
+    expect((await store.latest(good.term, good.filter, good.anchor?.term))?.id).toBe('good-2');
+  });
+
+  it('reads large histories through a bounded worker pool', async () => {
+    const dir = temp(), store = new SnapshotStore(dir);
+    const base = fixture();
+    for (let i = 0; i < 40; i++) await store.save({ ...base, id: `row-${i}`, fetchedAt: new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString() });
+    const history = await store.history(base.term, base.filter, Infinity, base.anchor?.term);
+    expect(history).toHaveLength(40);
+    expect(history[0]!.id).toBe('row-39');
   });
 });

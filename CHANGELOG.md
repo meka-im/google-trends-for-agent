@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Round-2 hardening: snapshot history, drift warning placement, baselines size cap
+- **`SnapshotStore.history()`**: reads snapshot files through a bounded pool (8 at a time) and skips truncated/corrupt/wrongly-shaped or unreadable files instead of throwing, so one bad file no longer fails `trends_ask`/`trends_snapshot` or surfaces as `NETWORK_ERROR` in dsh.
+- **Actor runtime-drift warning**: now appended to `meta.warnings` (no undocumented top-level `warnings`) after the cache write, so version-drift text is never persisted in the 360-minute cache and cannot be replayed after an Actor upgrade.
+- **MEKA baselines sync**: rejects oversized responses by `Content-Length` and stops streaming once the 2 MB cap is exceeded.
+
 ### Round-1 hardening: safe URLs, Unicode radar keys, monitor concurrency, badges, catalog attribution
 - **Safe external URLs** (`src/safe-url.ts`): `safeHttpUrl` keeps only `http:`/`https:`; applied to HN/GitHub/Hugging Face radar URLs (per-segment `encodeURIComponent` for Hugging Face ids), to persisted `radar-state.json` on load, and again at render in `src/client/new-term-radar.tsx`.
 - **Unicode-aware `normalizeRadarKey`**: keeps letters, marks and numbers (`\p{L}\p{M}\p{N}`), so kana, Hangul, Cyrillic and accented Latin no longer collapse to an empty key in scans, Watch Pool add and reconcile.
