@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { fetchTrending, listTrending, diffTrending, trendsNowToTrendingResponses, diffTrendsNow, trendsNowItemToTrendingItem, parseTrendingResponse, trendingVolumeLabel, normalizeTrendingGeos, TRENDING_GEOS, DEFAULT_TRENDING_GEOS, type Transport } from '../src/index.js';
+import { fetchTrending, listTrending, diffTrending, trendsNowToTrendingResponses, diffTrendsNow, trendsNowItemToTrendingItem, parseTrendingResponse, trendingVolumeLabel, trendingGrowthLabel, TRENDING_GROWTH_CAP_PCT, normalizeTrendingGeos, TRENDING_GEOS, DEFAULT_TRENDING_GEOS, type Transport } from '../src/index.js';
 import { runTrendingCli, trendingExitCode } from '../src/trending-cli.js';
 const fixture = (geo = 'SG') => readFileSync(new URL(`./fixtures/trending/${geo}-24.html`, import.meta.url), 'utf8');
 const transport: Transport = async () => ({ status: 200, headers: {}, body: fixture() });
@@ -21,6 +21,7 @@ describe('Trending Now offline', () => {
     expect(rows.map(r => r.rank)).toEqual([1, 2, 3]);
     expect(rows.every(r => r.geo === geo && !isNaN(Date.parse(r.startedAt)))).toBe(true);
     expect(rows[0].newsCount).toBeGreaterThan(0);
+    expect(rows[0]).toMatchObject({ growthPct: 1000, growthLabel: '1000%+', growthCapped: true });
   });
   it('gets the exact page request and filters without changing ranks', async () => {
     const response = await fetchTrending({ geo: 'sg', minVolume: 5000, categories: [17], limit: 1 }, { ...opts, transport: async req => {
@@ -55,6 +56,10 @@ describe('Trending Now offline', () => {
     rows[0]![4] = 1793339400;
     expect(parseTrendingResponse(page(data))[0].endedAt).toBe(item.endedAt);
     expect([200, 20000, 1500000].map(trendingVolumeLabel)).toEqual(['200+', '20K+', '1.5M+']);
+    expect(TRENDING_GROWTH_CAP_PCT).toBe(1000);
+    expect([150, 999, 1000, 2500].map(trendingGrowthLabel)).toEqual(['150%', '999%', '1000%+', '1000%+']);
+    rows[0]![8] = 250;
+    expect(parseTrendingResponse(page(data))[0]).toMatchObject({ growthPct: 250, growthLabel: '250%', growthCapped: false });
   });
   it('treats missing, null, or malformed ds:0 payloads as protocol changes', async () => {
     expect(protocolCode(() => parseTrendingResponse('<html>consent</html>'))).toBe('TRENDS_PROTOCOL_CHANGED');
@@ -243,8 +248,8 @@ describe('Trending Now offline', () => {
       delete process.env.GTFA_EGRESS;
       const csv = await runTrendingCli(['--geo', 'SG', '--egress', 'actor-public', '--format', 'csv']);
       expect(csv.code).toBe(0);
-      expect(csv.stdout).toContain('"geo","rank","title","query"');
-      expect(csv.stdout).toContain('"SG","1","Foo","foo"');
+      expect(csv.stdout).toContain('"geo","rank","title","query","volume","volumeLabel","growthPct","growthLabel"');
+      expect(csv.stdout).toContain('"SG","1","Foo","foo","20000","20K+","100","100%"');
     } finally {
       globalThis.fetch = origFetch;
       if (prevToken === undefined) delete process.env.APIFY_TOKEN; else process.env.APIFY_TOKEN = prevToken;
@@ -257,7 +262,9 @@ describe("trends_now converter", () => {
   const item = { rank: 1, title: "Foo", query: "foo", traffic: 20000, trafficLabel: "20K+", growthPct: 100, startedAt: "2026-01-01T00:00:00.000Z", endedAt: null, active: true, categories: ["Tech"], relatedQueries: ["bar"], newsCount: 2 };
   it("maps traffic fields to volume for diffTrending", () => {
     const mapped = trendsNowItemToTrendingItem(item, "SG");
-    expect(mapped).toMatchObject({ geo: "SG", volume: 20000, volumeLabel: "20K+", query: "foo" });
+    expect(mapped).toMatchObject({ geo: "SG", volume: 20000, volumeLabel: "20K+", query: "foo", growthLabel: "100%", growthCapped: false });
+    const mappedCapped = trendsNowItemToTrendingItem({ ...item, growthPct: 1000 }, "SG");
+    expect(mappedCapped).toMatchObject({ growthPct: 1000, growthLabel: "1000%+", growthCapped: true });
     const [resp] = trendsNowToTrendingResponses({ hours: 24, byGeo: [{ geo: "SG", ok: true, fetchedAt: "t", items: [item] }] });
     expect(resp.items[0].volume).toBe(20000);
     const next = { ...item, traffic: 50000, trafficLabel: "50K+" };
@@ -278,7 +285,8 @@ describe("trends_now converter", () => {
   it("escapes CSV quotes, commas, newlines, and spreadsheet formulas", async () => {
     const r = await runTrendingCli(['--geo', 'SG', '--format', 'csv'], opts);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('"geo","rank","title","query"');
+    expect(r.stdout).toContain('"geo","rank","title","query","volume","volumeLabel","growthPct","growthLabel"');
+    expect(r.stdout).toContain('"1000","1000%+"');
     expect(r.stdout).toContain('[""Entertainment""]');
     const geos = await runTrendingCli(['--list-geos', '--format', 'csv'], opts);
     expect(geos.code).toBe(0);

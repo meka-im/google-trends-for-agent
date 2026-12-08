@@ -1202,4 +1202,153 @@ describe('trends_snapshot schema and CLI', () => {
       calibrationStatus: 'ok',
     });
   });
+
+  it('R2: unifies Round-1 top-level traffic, traffic7d, calibration.series[0].traffic, and compare.batchVolume (diff === 0)', async () => {
+    const storeDir = temp(), chartDir = temp();
+    const start = Date.parse('2026-11-01T00:00:00.000Z');
+    const timelinePoints = Array.from({ length: 24 }, (_, idx) => {
+      const iso = new Date(start + idx * 3_600_000).toISOString();
+      const isGap = idx === 10;
+      const isTrailingUnsettled = idx === 23;
+      const termVal = isGap ? 0 : isTrailingUnsettled ? 25 : 9 + (idx % 3); // settled non-gap mean = 10
+      const anchorVal = isGap ? 0 : 63;
+      return {
+        time: String(Math.floor(Date.parse(iso) / 1000)),
+        formattedTime: iso.slice(0, 16),
+        formattedAxisTime: iso.slice(11, 16),
+        value: [termVal, anchorVal],
+        hasData: [!isGap, !isGap],
+        formattedValue: [String(termVal), String(anchorVal)],
+        isPartial: isTrailingUnsettled,
+      };
+    });
+
+    const snapPoints = timelinePoints.map(p => ({
+      time: new Date(Number(p.time) * 1000).toISOString(),
+      value: p.value[0]!,
+      ...(p.hasData[0] === false ? { hasData: false } : {}),
+    }));
+    const anchorPoints = timelinePoints.map(p => ({
+      time: new Date(Number(p.time) * 1000).toISOString(),
+      value: p.value[1]!,
+      ...(p.hasData[1] === false ? { hasData: false } : {}),
+    }));
+    const rawSnap: TermSnapshot = {
+      schema: 'term-snapshot/1',
+      id: 'r2-unify-7d',
+      term: 'r2-term',
+      filter: { geo: 'US', time: 'now 7-d', category: 0, property: '' },
+      fetchedAt: new Date().toISOString(),
+      status: 'ok',
+      interest: { points: snapPoints, latest: 25, peak: 25, settledLatest: 11 },
+      anchor: { term: 'sudoku', points: anchorPoints },
+      popular: [{ rank: 1, query: 'r2-term app', value: 100 }],
+      rising: [],
+      regions: [],
+    };
+    const baseEnv = await trafficSnapshotEnvelope(rawSnap, { cached: false, ageMin: 0, chartDir: null });
+    // Pre-unification baseline (`calibrateTraffic()`) differs from `estimateVolume()`.
+    const { applySnapshotMultiTierCalibration } = await import('../src/snapshot-calibration.js');
+    const unifiedDirect = await applySnapshotMultiTierCalibration(rawSnap, baseEnv, {
+      points: true,
+      runCompare: async () => undefined,
+    });
+    expect(baseEnv.traffic.average).not.toBe(unifiedDirect.calibration.series[0]!.traffic.average);
+    expect(unifiedDirect.traffic).toEqual(unifiedDirect.calibration.series[0]!.traffic);
+    expect(unifiedDirect.traffic7d).toEqual(unifiedDirect.traffic);
+    expect(unifiedDirect.anchor).toMatchObject({
+      term: 'sudoku',
+      level: 63,
+      ratio: 0.16,
+      note: 'Anchor calibration estimate; not measured volume',
+    });
+
+    const transport: Transport = async req => {
+      if (req.method === 'HEAD') return { status: 200, headers: { 'set-cookie': 'NID=x; Path=/' }, body: '' };
+      const url = new URL(req.url);
+      if (url.pathname.endsWith('/explore')) {
+        const parsed = JSON.parse(url.searchParams.get('req') ?? '{}') as { comparisonItem?: Array<{ keyword: string }> };
+        const items = parsed.comparisonItem ?? [];
+        return {
+          status: 200,
+          headers: {},
+          body: `)]}'\n${JSON.stringify({
+            widgets: [
+              {
+                id: 'TIMESERIES',
+                token: 'tok-ts',
+                request: {
+                  time: '2026-11-01 2026-11-08',
+                  resolution: 'HOUR',
+                  locale: 'en-US',
+                  requestOptions: { property: '', backend: 'IZG', category: 0 },
+                  comparisonItem: items.map(item => ({ geo: { country: 'US' }, complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] } })),
+                },
+              },
+              ...items.map((item, index) => ({
+                id: items.length === 1 ? 'RELATED_QUERIES' : `RELATED_QUERIES_${index}`,
+                token: `tok-rq-${index}`,
+                request: {
+                  restriction: {
+                    geo: { country: 'US' },
+                    time: '2026-11-01 2026-11-08',
+                    complexKeywordsRestriction: { keyword: [{ type: 'BROAD', value: item.keyword }] },
+                  },
+                  metric: ['TOP', 'RISING'],
+                  requestOptions: { property: '', backend: 'IZG', category: 0 },
+                },
+              })),
+            ],
+          })}`,
+        };
+      }
+      if (url.pathname.endsWith('/multiline')) {
+        const parsed = JSON.parse(url.searchParams.get('req') ?? '{}') as {
+          requestOptions?: unknown;
+          comparisonItem?: Array<{ complexKeywordsRestriction?: { keyword?: Array<{ value: string }> } }>;
+        };
+        const reqItems = parsed.comparisonItem ?? [];
+        const points = timelinePoints.map(p => ({
+          ...p,
+          value: reqItems.length === 1 ? [p.value[0]!] : p.value,
+          hasData: reqItems.length === 1 ? [p.hasData[0]!] : p.hasData,
+          formattedValue: reqItems.length === 1 ? [p.formattedValue[0]!] : p.formattedValue,
+        }));
+        return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { timelineData: points } })}` };
+      }
+      if (url.pathname.endsWith('/relatedsearches')) {
+        return { status: 200, headers: {}, body: `)]}',\n${JSON.stringify({ default: { rankedList: [{ rankedKeyword: [] }, { rankedKeyword: [] }] } })}` };
+      }
+      throw new Error(`Unexpected request: ${req.url}`);
+    };
+
+    const snapshotTool = createTools({ transport, minIntervalMs: 0, snapshotDir: storeDir, chartDir }).find(t => t.name === 'trends_snapshot')!;
+    const compareTool = createTools({ transport, minIntervalMs: 0, snapshotDir: storeDir, chartDir, anchor: 'sudoku' }).find(t => t.name === 'trends_compare')!;
+
+    const snapOut = await snapshotTool.execute({ term: 'r2-term', geo: 'US', time: 'now 7-d', points: true }) as Record<string, any>;
+    const cmpOut = await compareTool.execute({ keywords: ['r2-term'], geo: 'US', time: 'now 7-d', calibrate: true }) as Record<string, any>;
+
+    const batchSeries = cmpOut.batchVolume.series.find((s: { keyword: string }) => s.keyword === 'r2-term');
+    expect(snapOut.traffic.average).toBe(snapOut.traffic7d.average);
+    expect(snapOut.traffic.average).toBe(snapOut.calibration.series[0].traffic.average);
+    expect(snapOut.traffic.average).toBe(batchSeries.traffic.average);
+    expect(snapOut.traffic.average - batchSeries.traffic.average).toBe(0);
+    expect(snapOut.traffic).toEqual(snapOut.calibration.series[0].traffic);
+    expect(snapOut.summary).toContain('13.9k searches/day');
+    expect(snapOut.summary).toContain('0.16× sudoku');
+    expect(snapOut.verdict.basis).toMatchObject({ source: 'calibrated_traffic', calibrationStatus: 'ok' });
+    expect(snapOut.series.points[10]).toMatchObject({ gap: true, traffic: 0 });
+    expect(snapOut.series.points[23].traffic).toBe(snapOut.calibration.series[0].points[23].value);
+
+    // applySnapshotMultiTierCalibration keeps chart re-rendering scoped to Round 2 (Round 1 does not rewrite chart files).
+    const { statSync } = await import('node:fs');
+    const diskBaseEnv = await trafficSnapshotEnvelope(rawSnap, { cached: true, ageMin: 10, chartDir });
+    const initialMtime = statSync(diskBaseEnv.chart.path!).mtimeMs;
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const round1Cached = await applySnapshotMultiTierCalibration(rawSnap, diskBaseEnv, {
+      runCompare: async () => undefined,
+    });
+    expect(round1Cached.traffic.average).toBe(snapOut.traffic.average);
+    expect(statSync(round1Cached.chart.path!).mtimeMs).toBe(initialMtime);
+  });
 });

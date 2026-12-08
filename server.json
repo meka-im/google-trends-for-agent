@@ -8,12 +8,12 @@
     "source": "github"
   },
   "websiteUrl": "https://meka.im/google-trends-for-agent",
-  "version": "0.2.68",
+  "version": "0.2.69",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "google-trends-for-agent",
-      "version": "0.2.68",
+      "version": "0.2.69",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
