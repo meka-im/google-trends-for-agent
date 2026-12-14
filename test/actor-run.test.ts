@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApifyClient, KeyValueStore } from 'apify';
 import { actorFailMessage, chartKeyFor, runOnce, type ActorRunDeps, type ActorRunRow } from '../src/actor-run.js';
 import type { GtfaTool } from '../src/tools.js';
 
@@ -128,6 +129,49 @@ describe('runOnce mapping', () => {
     expect(setValue).toHaveBeenCalledWith(chartKeyFor('Sora'), chart, { contentType: 'image/svg+xml' });
     expect(values.OUTPUT).toMatchObject({ status: 'completed', delivered: 1 });
     expect(result.failed).toBe(false);
+  });
+
+  it('uses signed getPublicUrl over chartUrlFor when injected and omits unsigned fallback if getPublicUrl returns undefined', async () => {
+    vi.stubEnv('APIFY_DEFAULT_KEY_VALUE_STORE_ID', 'store-1');
+    const chart = Buffer.from('<svg></svg>');
+    const snapshotEnvelope = (term: unknown) => ({
+      ok: true, status: 'ok', term,
+      filter: { geo: 'US', time: 'now 7-d', category: 0, property: 'web' },
+      traffic: { latest: 52000, settledLatest: 48000, average: 12000, peak: 90000 },
+      series: { points: [
+        { t: '2026-11-10T00:00:00Z', score: 40, traffic: 10000 },
+        { t: '2026-11-10T01:00:00Z', score: 100, traffic: 25000 },
+      ] },
+      anchor: { term: 'sudoku' }, verdict: { label: 'rising' },
+      tables: { popular: [{ query: 'sora 2' }], rising: [{ query: 'sora 2 api' }] },
+      chart: { path: '/tmp/charts/sora.svg' },
+      meta: { fetchedAt: '2026-11-12T10:00:00.000Z' },
+    });
+
+    const kvs = new KeyValueStore({
+      id: 'store-1',
+      client: new ApifyClient({ token: 'test-token' }),
+      storageObject: { id: 'store-1', urlSigningSecretKey: 'test-signing-secret' },
+    });
+    const getPublicUrl = vi.fn((key: string) => kvs.getPublicUrl(key));
+    const signedRun = harness(async (_name, input) => snapshotEnvelope(input.term), {
+      readFile: async () => chart,
+      getPublicUrl,
+    });
+    const signedResult = await runOnce({ tool: 'snapshot', terms: ['Sora'], geo: 'US', window: 'now 7-d' }, signedRun.deps);
+    const key = chartKeyFor('Sora');
+    expect(getPublicUrl).toHaveBeenCalledWith(key);
+    expect(signedRun.pushed[0]?.chartKey).toBe(key);
+    expect(signedRun.pushed[0]?.chartUrl).toMatch(new RegExp(`^https://api\\.apify\\.com/v2/key-value-stores/store-1/records/${key}\\?signature=[A-Za-z0-9_-]+$`));
+    expect(signedResult.failed).toBe(false);
+
+    const missingRun = harness(async (_name, input) => snapshotEnvelope(input.term), {
+      readFile: async () => chart,
+      getPublicUrl: () => undefined,
+    });
+    await runOnce({ tool: 'snapshot', terms: ['Sora'], geo: 'US', window: 'now 7-d' }, missingRun.deps);
+    expect(missingRun.pushed[0]?.chartKey).toBe(key);
+    expect(missingRun.pushed[0]?.chartUrl).toBeNull();
   });
 
   it('defaults geo to US and the window to now 7-d', async () => {

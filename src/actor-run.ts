@@ -84,8 +84,10 @@ export interface ActorRunDeps {
   readFile?: (path: string) => Promise<Buffer>;
   /** Clock seam for duration and fetchedAt fallbacks. */
   now?: () => number;
-  /** Key-value store id for public chart URLs; defaults to APIFY_DEFAULT_KEY_VALUE_STORE_ID. */
+  /** Key-value store id for offline fallback chart URLs; defaults to APIFY_DEFAULT_KEY_VALUE_STORE_ID. */
   keyValueStoreId?: string;
+  /** Signed public URL resolver for key-value store records (e.g. KeyValueStore.getPublicUrl). */
+  getPublicUrl?: (key: string) => string | undefined;
 }
 
 const TOOL_NAMES: Record<ActorRunTool, 'trends_ask' | 'trends_snapshot' | 'trends_compare' | 'trends_now'> = {
@@ -476,7 +478,9 @@ export async function runOnce(input: ActorRunInput, deps: ActorRunDeps): Promise
               const contentType = chartPath.toLowerCase().endsWith('.png') ? 'image/png' : 'image/svg+xml';
               await deps.setValue(key, buffer, { contentType });
               row.chartKey = key;
-              row.chartUrl = chartUrlFor(key, deps.keyValueStoreId ?? process.env.APIFY_DEFAULT_KEY_VALUE_STORE_ID);
+              row.chartUrl = deps.getPublicUrl
+                ? text(deps.getPublicUrl(key))
+                : chartUrlFor(key, deps.keyValueStoreId ?? process.env.APIFY_DEFAULT_KEY_VALUE_STORE_ID);
             } catch {
               // A missing chart is not a failed data row; the dataset stays usable.
             }

@@ -110,10 +110,12 @@ try {
     await Actor.setValue(ACTOR_RESPONSE_KEY, response);
     await Actor.exit();
   } else {
+    const kvs = await Actor.openKeyValueStore();
     const result = await runOnce(input, {
       tools,
       pushData: item => Actor.pushData(item),
       setValue: (key, value, options) => Actor.setValue(key, value, options),
+      getPublicUrl: key => kvs.getPublicUrl(key),
       log: message => console.log(message),
     });
     if (result.failed) await Actor.fail(actorFailMessage(result.output));
