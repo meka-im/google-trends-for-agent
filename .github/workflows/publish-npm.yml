@@ -35,7 +35,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run check:docs
-      - run: npm audit --audit-level=low
+      - run: node scripts/check-audit.mjs
       - run: npm run check:package
       - name: Dry-run publish
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}

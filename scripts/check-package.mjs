@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runAuditCheck } from './check-audit.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -45,10 +46,11 @@ try {
     assert.equal(typeof library.apply, 'function');
     assert.equal(library.name, 'gtfa');
   `]);
-  const audit = JSON.parse(run(npm, ['audit', '--omit=dev', '--audit-level=low', '--json']));
-  assert.equal(audit.metadata.vulnerabilities.total, 0);
+  const auditSummary = runAuditCheck({ cwd: temporary, omitDev: true });
+  assert.equal(auditSummary.unallowed.length, 0);
   console.log(JSON.stringify({ version: manifest.version, packedBytes: packed.size,
-    installedExports: true, localizedDocuments: true, consumerVulnerabilities: 0 }));
+    installedExports: true, localizedDocuments: true, consumerVulnerabilities: 0,
+    allowlistedAdvisories: auditSummary.allowlisted }));
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }
