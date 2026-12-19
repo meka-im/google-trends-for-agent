@@ -132,8 +132,11 @@ export class QueryHistoryStore {
         saved.record.volumeRuns = [...runs.values()];
         metaChanged = true;
       }
-      if (dailyVolume !== null && saved.record.dailyVolume !== dailyVolume) {
-        saved.record.dailyVolume = dailyVolume;
+      // A fresh retry replaces the old batch, including any partial estimate.
+      // Preserve values still backed by a calibration or a separate volume check.
+      if ((saved.record.dailyVolume ?? null) !== dailyVolume) {
+        if (dailyVolume === null) delete saved.record.dailyVolume;
+        else saved.record.dailyVolume = dailyVolume;
         metaChanged = true;
       }
       if (metaChanged) {
