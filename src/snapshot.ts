@@ -71,10 +71,23 @@ const READONLY_FS_CODES = new Set(['EPERM', 'EACCES', 'EROFS']);
 const HISTORY_READ_CONCURRENCY = 8;
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-/** Minimal structural guard so a partial/foreign JSON file cannot crash downstream consumers. */
+function pointsValid(points: unknown): boolean {
+  return Array.isArray(points) && points.every(p => isObject(p) && typeof p.time === 'string' &&
+    Number.isFinite(p.value) && (p.hasData === undefined || typeof p.hasData === 'boolean'));
+}
+
 function isSnapshotShape(v: unknown): v is TermSnapshot {
-  return isObject(v) && typeof v.id === 'string' && typeof v.fetchedAt === 'string' && typeof v.term === 'string' && isObject(v.filter)
-    && isObject(v.interest) && Array.isArray(v.interest.points) && Array.isArray(v.popular) && Array.isArray(v.rising) && Array.isArray(v.regions);
+  const queries = (rows: unknown) => Array.isArray(rows) && rows.every(q =>
+    isObject(q) && typeof q.query === 'string' && Number.isFinite(q.value));
+  return isObject(v) && typeof v.id === 'string' && typeof v.term === 'string' &&
+    typeof v.fetchedAt === 'string' && Number.isFinite(Date.parse(v.fetchedAt)) &&
+    typeof v.status === 'string' && ['ok', 'no_data', 'partial', 'blocked', 'error'].includes(v.status) &&
+    isObject(v.filter) && typeof v.filter.geo === 'string' && typeof v.filter.time === 'string' &&
+    isObject(v.interest) && pointsValid(v.interest.points) &&
+    (v.anchor === undefined || (isObject(v.anchor) && typeof v.anchor.term === 'string' && pointsValid(v.anchor.points))) &&
+    queries(v.popular) && queries(v.rising) && Array.isArray(v.regions) &&
+    v.regions.every(region => isObject(region) && typeof region.code === 'string' && Number.isFinite(region.rank)) &&
+    (v.warnings === undefined || (Array.isArray(v.warnings) && v.warnings.every(w => typeof w === 'string')));
 }
 
 /** Read snapshot files with bounded concurrency; a corrupt/truncated/unreadable file is skipped, never fatal. */
@@ -126,7 +139,8 @@ export class SnapshotStore {
     let disk: TermSnapshot[] = [];
     try {
       const files = (await readdir(dir)).filter(f => f.endsWith('.json'));
-      disk = await readSnapshotFiles(dir, files);
+      // A well-formed file copied from another term or anchor is not a cache hit.
+      disk = (await readSnapshotFiles(dir, files)).filter(row => this.key(row.term, row.filter, row.anchor?.term) === key);
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT' && !(code && READONLY_FS_CODES.has(code) && this.fallback.has(key))) throw e;

@@ -1385,6 +1385,27 @@ describe('trends_snapshot schema and CLI', () => {
 });
 
 describe('SnapshotStore.history corrupt-file tolerance', () => {
+  it('ignores nested corruption and snapshots from another key before limiting history', async () => {
+    const dir = temp(), store = new SnapshotStore(dir);
+    const good = fixture();
+    await store.save(good);
+    const folder = join(dir, store.key(good.term, good.filter, good.anchor?.term));
+    const bad = [
+      { interest: { ...good.interest, points: [null] } },
+      { anchor: { ...good.anchor, points: [{}] } },
+      { anchor: { ...good.anchor, term: 'other anchor' } },
+      { status: 'unknown' },
+      { popular: [{ rank: 1 }] },
+      { fetchedAt: 'not-a-date' },
+      { term: 'a different term' },
+      { filter: { ...good.filter, geo: 'CA' } },
+    ];
+    bad.forEach((change, i) => writeFileSync(join(folder, i + '.json'),
+      JSON.stringify({ ...good, id: 'bad-' + i, fetchedAt: '2026-12-01T00:00:00Z', ...change })));
+    expect(await store.latest(good.term, good.filter, good.anchor?.term)).toEqual(good);
+    expect(await store.history(good.term, good.filter, Infinity, good.anchor?.term)).toEqual([good]);
+  });
+
   it('skips truncated, malformed and wrongly-shaped snapshot files and still returns valid history', async () => {
     const dir = temp(), store = new SnapshotStore(dir);
     const good = { ...fixture(), id: 'good-1', fetchedAt: '2026-11-01T00:00:00.000Z' };
