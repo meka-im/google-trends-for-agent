@@ -8,7 +8,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createServer } from '../src/mcp.js';
 import { askEnvelope, createTools, SCHEMA_VERSION } from '../src/tools.js';
 import { runSnapshotCli } from '../src/snapshot-cli.js';
-import { LOW_SAMPLE_WARNING, SnapshotStore, snapshotTerm, type TermSnapshot } from '../src/snapshot.js';
+import { diffSnapshots, LOW_SAMPLE_WARNING, snapshotDiff, SnapshotStore, snapshotTerm, type TermSnapshot } from '../src/snapshot.js';
+import { validateTerms } from '../src/validate.js';
 import { fetchTrafficSnapshot, snapshotTrafficTerm, trafficSnapshotEnvelope, trafficSnapshotError } from '../src/trends-snapshot.js';
 import type { Baselines } from '../src/traffic.js';
 import type { Transport } from '../src/transport.js';
@@ -1431,5 +1432,37 @@ describe('SnapshotStore.history corrupt-file tolerance', () => {
     const history = await store.history(base.term, base.filter, Infinity, base.anchor?.term);
     expect(history).toHaveLength(40);
     expect(history[0]!.id).toBe('row-39');
+  });
+
+  it('rejects corrupt validation, error, stopError, rising, and region fields without crashing validateTerms', async () => {
+    const dir = temp(), store = new SnapshotStore(dir);
+    const good = { ...fixture(), anchor: undefined, fetchedAt: '2026-11-01T00:00:00.000Z' };
+    await store.save(good);
+    const folder = join(dir, store.key(good.term, good.filter));
+    const bad = [
+      { validation: {} },
+      { validation: null },
+      { validation: { anchorTerm: 'sudoku', dailySearches: 1000, tolerance: 0.5, ratio: 1, band: 'bad', traffic: {}, note: '' } },
+      { error: {} },
+      { stopError: { code: 'OTHER', message: 'nope' } },
+      { regions: [{ code: 'US', rank: 1 }] },
+      { rising: [{ rank: 1, query: 'x', value: 100 }] },
+    ];
+    bad.forEach((change, i) => writeFileSync(join(folder, `bad-${i}.json`),
+      JSON.stringify({ ...good, id: `bad-${i}`, fetchedAt: '2026-12-01T00:00:00.000Z', ...change })));
+
+    expect(await store.latest(good.term, good.filter)).toEqual(good);
+    const verdicts = await validateTerms([good.term], { store, filter: good.filter, refresh: 'never', anchor: false });
+    expect(verdicts).toHaveLength(1);
+    expect(verdicts[0]!.snapshotId).toBe(good.id);
+  });
+
+  it('guards snapshotDiff and diffSnapshots against corrupt entries passed directly', () => {
+    const good = fixture();
+    const corrupt = { ...good, id: 'corrupt-1', interest: { ...good.interest, points: [null] } } as unknown as TermSnapshot;
+    const validPrev = { ...good, id: 'prev-1', fetchedAt: '2026-10-30T05:00:00.000Z' };
+    expect(diffSnapshots(corrupt, good)).toBeNull();
+    expect(diffSnapshots(good, corrupt)).toBeNull();
+    expect(snapshotDiff(good, [good, corrupt, null as unknown as TermSnapshot, validPrev]).diff?.from).toBe('prev-1');
   });
 });

@@ -10,15 +10,24 @@ export type { QueryRecord, SavedQuery } from './query-history-types.js';
 
 export const HISTORY_LIMIT = 1000;
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const object = (v: unknown): Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
+const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const object = (v: unknown): Record<string, unknown> => isPlainObject(v) ? v : {};
 const positiveNumber = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
+const isValidRecordMeta = (record: unknown, expectedId: string): record is QueryRecord =>
+  isPlainObject(record) && record.id === expectedId && Array.isArray(record.terms) &&
+  typeof record.createdAt === 'string' && Number.isFinite(Date.parse(record.createdAt));
+const isVolumeCheck = (v: unknown): v is VolumeCheck =>
+  isPlainObject(v) && typeof v.keyword === 'string' && typeof v.requestId === 'string' && typeof v.createdAt === 'string' &&
+  (v.actorRunId === null || v.actorRunId === undefined || typeof v.actorRunId === 'string') &&
+  (v.costUsd === null || v.costUsd === undefined || (typeof v.costUsd === 'number' && Number.isFinite(v.costUsd))) &&
+  (v.estimate === undefined || isPlainObject(v.estimate));
 function extractDailyVolume(result: Record<string, unknown>, checks?: readonly VolumeCheck[]): number | null {
   for (const item of rows(row(result.batchVolume).series)) {
     const avg = positiveNumber(row(item.traffic).average);
     if (avg !== null) return avg;
   }
   for (const check of [...(checks ?? [])].reverse()) {
-    const avg = positiveNumber(check.estimate?.traffic?.average);
+    const avg = positiveNumber(row(row(check.estimate).traffic).average);
     if (avg !== null) return avg;
   }
   for (const item of rows(row(result.calibration).series)) {
@@ -26,6 +35,13 @@ function extractDailyVolume(result: Record<string, unknown>, checks?: readonly V
     if (avg !== null) return avg;
   }
   return positiveNumber(row(result.traffic).average);
+}
+function reconcileDailyVolume(record: QueryRecord, result: Record<string, unknown>, checks?: readonly VolumeCheck[]): boolean {
+  const dailyVolume = extractDailyVolume(result, checks);
+  if ((record.dailyVolume ?? null) === dailyVolume) return false;
+  if (dailyVolume === null) delete record.dailyVolume;
+  else record.dailyVolume = dailyVolume;
+  return true;
 }
 const queues = new Map<string, Promise<unknown>>();
 const VOLUME_SUFFIX = '.volume.json';
@@ -65,13 +81,15 @@ export class QueryHistoryStore {
     for (let offset = 0; offset < metadata.length; offset += 32) {
       rows.push(...await Promise.all(metadata.slice(offset, offset + 32).map(async name => {
         try {
-          const record = JSON.parse(await readFile(join(this.directory, name), 'utf8')) as QueryRecord;
-          if (record?.id !== name.slice(0, -10) || !Array.isArray(record.terms) || !Number.isFinite(Date.parse(record.createdAt))) return null;
+          const rawRecord: unknown = JSON.parse(await readFile(join(this.directory, name), 'utf8'));
+          if (!isValidRecordMeta(rawRecord, name.slice(0, -10))) return null;
+          const record = rawRecord;
           if (!includeVolume || !files.has(record.id + VOLUME_SUFFIX)) return record;
           const checks = await this.volumeChecks(record.id);
           const volumeRuns = checks.filter(check => check.actorRunId).map(({ actorRunId, costUsd, createdAt }) => ({ actorRunId, costUsd, createdAt }));
           const checkedVolume = extractDailyVolume({}, checks);
-          return { ...record, ...(record.dailyVolume == null && checkedVolume !== null ? { dailyVolume: checkedVolume } : {}), volumeRuns: [...(record.volumeRuns ?? []), ...volumeRuns] };
+          const existingRuns = Array.isArray(record.volumeRuns) ? record.volumeRuns : [];
+          return { ...record, ...(record.dailyVolume == null && checkedVolume !== null ? { dailyVolume: checkedVolume } : {}), volumeRuns: [...existingRuns, ...volumeRuns] };
         } catch { return null; }
       })));
     }
@@ -81,7 +99,7 @@ export class QueryHistoryStore {
   private async volumeChecks(id: string): Promise<VolumeCheck[]> {
     try {
       const value = JSON.parse(await readFile(join(this.directory, id + VOLUME_SUFFIX), 'utf8')) as unknown;
-      return Array.isArray(value) ? value as VolumeCheck[] : [];
+      return Array.isArray(value) ? value.filter(isVolumeCheck) : [];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError) return [];
       throw error;
@@ -89,9 +107,11 @@ export class QueryHistoryStore {
   }
   private async read(id: string): Promise<SavedQuery | null> {
     try {
-      const record = JSON.parse(await readFile(join(this.directory, `${id}.meta.json`), 'utf8')) as QueryRecord;
-      const result = JSON.parse(await readFile(join(this.directory, `${id}.json`), 'utf8')) as Record<string, unknown>;
-      if (record.id !== id) return null;
+      const rawRecord: unknown = JSON.parse(await readFile(join(this.directory, `${id}.meta.json`), 'utf8'));
+      const rawResult: unknown = JSON.parse(await readFile(join(this.directory, `${id}.json`), 'utf8'));
+      if (!isValidRecordMeta(rawRecord, id) || !isPlainObject(rawResult)) return null;
+      const record = rawRecord;
+      const result = rawResult;
       const volumeChecks = await this.volumeChecks(id);
       const saved = { record, result, ...(volumeChecks.length ? { volumeChecks } : {}) };
       recoverComparisonCurves(saved);
@@ -102,7 +122,16 @@ export class QueryHistoryStore {
     }
   }
   async get(id: string): Promise<SavedQuery | null> {
-    return ID.test(id) ? this.serial(() => this.read(id)) : null;
+    if (!ID.test(id)) return null;
+    return this.serial(async () => {
+      const saved = await this.read(id);
+      if (!saved) return null;
+      if (saved.record.dailyVolume == null && saved.volumeChecks?.length) {
+        const checkedVolume = extractDailyVolume({}, saved.volumeChecks);
+        if (checkedVolume !== null) return { ...saved, record: { ...saved.record, dailyVolume: checkedVolume } };
+      }
+      return saved;
+    });
   }
   async previousCalibration(term: string, geo: string, time: string): Promise<SavedQuery | null> {
     return this.serial(async () => {
@@ -124,9 +153,8 @@ export class QueryHistoryStore {
       if (!saved) return null;
       saved.result.batchVolume = batch;
       await writeJson(join(this.directory, id + '.json'), saved.result);
-      const runs = new Map((saved.record.volumeRuns ?? []).map(run => [run.actorRunId, run]));
+      const runs = new Map((Array.isArray(saved.record.volumeRuns) ? saved.record.volumeRuns : []).map(run => [run.actorRunId, run]));
       for (const run of batch.runs) runs.set(run.actorRunId, run);
-      const dailyVolume = extractDailyVolume(saved.result, saved.volumeChecks);
       let metaChanged = false;
       if (batch.runs.length) {
         saved.record.volumeRuns = [...runs.values()];
@@ -134,9 +162,7 @@ export class QueryHistoryStore {
       }
       // A fresh retry replaces the old batch, including any partial estimate.
       // Preserve values still backed by a calibration or a separate volume check.
-      if ((saved.record.dailyVolume ?? null) !== dailyVolume) {
-        if (dailyVolume === null) delete saved.record.dailyVolume;
-        else saved.record.dailyVolume = dailyVolume;
+      if (reconcileDailyVolume(saved.record, saved.result, saved.volumeChecks)) {
         metaChanged = true;
       }
       if (metaChanged) {
@@ -155,6 +181,9 @@ export class QueryHistoryStore {
       if (index === -1) volumeChecks.push(check);
       else volumeChecks[index] = check;
       await writeJson(join(this.directory, id + VOLUME_SUFFIX), volumeChecks);
+      if (reconcileDailyVolume(saved.record, saved.result, volumeChecks)) {
+        await writeJson(join(this.directory, id + '.meta.json'), saved.record);
+      }
       return { ...saved, volumeChecks };
     });
   }
@@ -164,8 +193,8 @@ export class QueryHistoryStore {
   /** True only when `<id>.meta.json` is absent, unparseable, or has the wrong shape; any other I/O error keeps the id. */
   private async metaIsMissingOrInvalid(id: string): Promise<boolean> {
     try {
-      const record = JSON.parse(await readFile(join(this.directory, `${id}.meta.json`), 'utf8')) as QueryRecord;
-      return record?.id !== id || !Array.isArray(record.terms) || !Number.isFinite(Date.parse(record.createdAt));
+      const record: unknown = JSON.parse(await readFile(join(this.directory, `${id}.meta.json`), 'utf8'));
+      return !isValidRecordMeta(record, id);
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError;
     }

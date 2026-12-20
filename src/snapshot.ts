@@ -76,17 +76,45 @@ function pointsValid(points: unknown): boolean {
     Number.isFinite(p.value) && (p.hasData === undefined || typeof p.hasData === 'boolean'));
 }
 
+const nullableFinite = (v: unknown): boolean => v === null || (typeof v === 'number' && Number.isFinite(v));
+function trafficValid(t: unknown): boolean {
+  return isObject(t) && t.unit === 'searches/day' &&
+    nullableFinite(t.average) && nullableFinite(t.latest) && nullableFinite(t.settledLatest) &&
+    nullableFinite(t.peak) && nullableFinite(t.low) && nullableFinite(t.high) &&
+    typeof t.gapCount === 'number' && Number.isInteger(t.gapCount) && t.gapCount >= 0;
+}
+function validationValid(v: unknown): boolean {
+  if (v === undefined) return true;
+  return isObject(v) && typeof v.anchorTerm === 'string' &&
+    nullableFinite(v.dailySearches) && nullableFinite(v.tolerance) && nullableFinite(v.ratio) &&
+    (v.band === null || v.band === 'high' || v.band === 'mid' || v.band === 'low') &&
+    trafficValid(v.traffic) && typeof v.note === 'string' &&
+    (v.warning === undefined || typeof v.warning === 'string');
+}
+function errorValid(e: unknown): boolean {
+  if (e === undefined) return true;
+  return isObject(e) && typeof e.code === 'string' && typeof e.message === 'string' &&
+    (e.retryAfterSec === undefined || (typeof e.retryAfterSec === 'number' && Number.isFinite(e.retryAfterSec)));
+}
+function stopErrorValid(e: unknown): boolean {
+  if (e === undefined) return true;
+  return isObject(e) && (e.code === 'BLOCKED' || e.code === 'RATE_LIMITED') && typeof e.message === 'string' &&
+    (e.retryAfterSec === undefined || (typeof e.retryAfterSec === 'number' && Number.isFinite(e.retryAfterSec)));
+}
+
 function isSnapshotShape(v: unknown): v is TermSnapshot {
-  const queries = (rows: unknown) => Array.isArray(rows) && rows.every(q =>
-    isObject(q) && typeof q.query === 'string' && Number.isFinite(q.value));
+  const queries = (rows: unknown, rising = false) => Array.isArray(rows) && rows.every(q =>
+    isObject(q) && typeof q.query === 'string' && Number.isFinite(q.value) &&
+    (!rising || ((q.formattedValue === undefined || typeof q.formattedValue === 'string') && typeof q.breakout === 'boolean')));
   return isObject(v) && typeof v.id === 'string' && typeof v.term === 'string' &&
     typeof v.fetchedAt === 'string' && Number.isFinite(Date.parse(v.fetchedAt)) &&
     typeof v.status === 'string' && ['ok', 'no_data', 'partial', 'blocked', 'error'].includes(v.status) &&
+    errorValid(v.error) && stopErrorValid(v.stopError) && validationValid(v.validation) &&
     isObject(v.filter) && typeof v.filter.geo === 'string' && typeof v.filter.time === 'string' &&
     isObject(v.interest) && pointsValid(v.interest.points) &&
     (v.anchor === undefined || (isObject(v.anchor) && typeof v.anchor.term === 'string' && pointsValid(v.anchor.points))) &&
-    queries(v.popular) && queries(v.rising) && Array.isArray(v.regions) &&
-    v.regions.every(region => isObject(region) && typeof region.code === 'string' && Number.isFinite(region.rank)) &&
+    queries(v.popular) && queries(v.rising, true) && Array.isArray(v.regions) &&
+    v.regions.every(region => isObject(region) && typeof region.code === 'string' && typeof region.name === 'string' && Number.isFinite(region.rank) && Number.isFinite(region.value)) &&
     (v.warnings === undefined || (Array.isArray(v.warnings) && v.warnings.every(w => typeof w === 'string')));
 }
 
@@ -164,6 +192,7 @@ export async function askTerm(term: string, opts: { maxAgeMin?: number; refresh?
   return { snapshot, source: 'live' as const, ageMin: Math.max(0, (Date.now() - Date.parse(snapshot.fetchedAt)) / 60000) };
 }
 export function diffSnapshots(prev: TermSnapshot, next: TermSnapshot) {
+  if (!isSnapshotShape(prev) || !isSnapshotShape(next)) return null;
   if (!matchingSnapshots(prev, next) || !usableDiffSnapshot(prev) || !usableDiffSnapshot(next)) return null;
   const key = normalizeKeyword;
   return { term: next.term, filter: next.filter, from: prev.id, to: next.id,
@@ -182,9 +211,10 @@ function matchingSnapshots(a: TermSnapshot, b: TermSnapshot) {
   return store.key(a.term, a.filter, a.anchor?.term) === store.key(b.term, b.filter, b.anchor?.term);
 }
 export function snapshotDiff(current: TermSnapshot, history: TermSnapshot[]) {
-  if (!usableDiffSnapshot(current)) return { diff: null, diffReason: 'Current snapshot has no usable successful data' };
-  const index = history.findIndex(s => s.id === current.id);
-  const prior = index < 0 ? history : history.slice(index + 1);
+  if (!isSnapshotShape(current) || !usableDiffSnapshot(current)) return { diff: null, diffReason: 'Current snapshot has no usable successful data' };
+  const safeHistory = Array.isArray(history) ? history.filter(isSnapshotShape) : [];
+  const index = safeHistory.findIndex(s => s.id === current.id);
+  const prior = index < 0 ? safeHistory : safeHistory.slice(index + 1);
   const previous = prior.find(s => matchingSnapshots(s, current) && usableDiffSnapshot(s));
   if (!previous) return { diff: null, diffReason: prior.some(s => !matchingSnapshots(s, current))
     ? 'Snapshot history has incompatible term or filters' : prior.length ? 'No usable prior successful snapshot' : 'Need two snapshots' };
