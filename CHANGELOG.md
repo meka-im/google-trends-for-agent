@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.70 — 2026-12-20
+
+### Storage hardening, signed Actor `chartUrl` & security dependency update
+- **Signed Actor `chartUrl` (#83)**: Actor dataset rows use signed `KeyValueStore.getPublicUrl` links so charts open cleanly from Apify storage.
+- **Snapshot validation & cache identity (#85, #87)**: `SnapshotStore.history()` validates nested `points`, `anchor`, `popular`, `rising`, `regions`, `warnings`, `status`, `fetchedAt`, optional `validation` (preventing `src/validate.ts:152` crashes), `error`, and `stopError`, and filters disk entries by cache key before sorting/limiting; `diffSnapshots()` and `snapshotDiff()` guard against corrupt in-memory snapshot objects while keeping non-UUID `id` fixtures compatible.
+- **Query history reconciliation & corrupt-file tolerance (#86, #87)**: `reconcileDailyVolume()` keeps `<id>.meta.json` `dailyVolume` aligned across both `saveBatch()` and `saveVolumeCheck()` (including retries, updates, and failed checks), `get()` aligns with `entries(true)` for legacy `volumeChecks`, and corrupt `.volume.json` / `.meta.json` / `.json` entries are filtered or return `null` instead of dropping history or throwing.
+- **Security dependency bump (#84)**: updated dev dependency `vite` from `8.3.5` to `8.4.4` (resolves `GHSA-p4f5-76q4-ffq7`).
 
 ### Round-5 hardening: snapshot stopError, Actor `now` empty list
 - **`trends_snapshot` honors `stopError`**: a partial primary snapshot whose optional related-queries call hit `RATE_LIMITED`/`BLOCKED` now surfaces that stop as the envelope `status: 'blocked'` / `error` (with `retryAfterSec`) while keeping the primary series, matching `validate`. Multi-tier calibration skips the round-2 `runCompare` instead of sending another upstream request right after a 429.
