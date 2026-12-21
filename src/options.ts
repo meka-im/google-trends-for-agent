@@ -32,8 +32,40 @@ export const GTFA_PUBLIC_ACTOR_ID = 'meka.im~google-trends-for-agent';
 export const GTFA_PUBLIC_ACTOR_LABEL = 'meka.im/google-trends-for-agent';
 /** Open-source repository; also the Git source used for one-click and manual deploys. */
 export const GTFA_SOURCE_URL = 'https://github.com/meka-im/google-trends-for-agent';
+/** Apify affiliate/referral attribution ID used on eligible browser links. */
+export const APIFY_REFERRAL_ID = 'meka';
+
+const REFERRAL_HOSTNAMES = new Set([
+  'apify.com',
+  'www.apify.com',
+  'console.apify.com',
+]);
+
+/**
+ * Append Apify referral attribution (`fpr`) to eligible Apify browser URLs
+ * without disturbing existing query parameters, hash fragments, OAuth device
+ * verification pages, MCP endpoints, API endpoints, docs, or third-party links.
+ */
+export function apifyReferralUrl(
+  href: string,
+  referralId: string = APIFY_REFERRAL_ID,
+): string {
+  const trimmed = referralId.trim();
+  if (!trimmed) return href;
+  try {
+    const url = new URL(href);
+    const hostname = url.hostname.toLowerCase();
+    if (!REFERRAL_HOSTNAMES.has(hostname)) return href;
+    if (hostname === 'console.apify.com' && url.pathname.startsWith('/authorize/device')) return href;
+    url.searchParams.set('fpr', trimmed);
+    return url.toString();
+  } catch {
+    return href;
+  }
+}
+
 /** Apify Store page for the published public Actor. */
-export const GTFA_STORE_URL = 'https://apify.com/meka.im/google-trends-for-agent';
+export const GTFA_STORE_URL = apifyReferralUrl('https://apify.com/meka.im/google-trends-for-agent');
 /** Git repository the one-click deploy and the manual Git-repo deploy build from. */
 export const GTFA_ACTOR_GIT_URL = 'https://github.com/meka-im/google-trends-for-agent';
 
@@ -47,8 +79,8 @@ export const GTFA_ACTOR_GIT_URL = 'https://github.com/meka-im/google-trends-for-
  *   groups. Free users cannot access the proxy from outside the Apify platform."
  * - Sign-up: https://console.apify.com/sign-up
  */
-export const APIFY_SIGNUP_URL = 'https://console.apify.com/sign-up';
-export const APIFY_PRICING_URL = 'https://apify.com/pricing';
+export const APIFY_SIGNUP_URL = apifyReferralUrl('https://console.apify.com/sign-up');
+export const APIFY_PRICING_URL = apifyReferralUrl('https://apify.com/pricing');
 export const APIFY_FREE_MONTHLY_CREDIT_USD = 5;
 
 /** Built-in calibration anchor terms, shared by the host and the browser form without importing baselines. */

@@ -1,6 +1,6 @@
 # Release and acceptance
 
-`google-trends-for-agent` is published on [npm](https://www.npmjs.com/package/google-trends-for-agent) and [Apify Store](https://apify.com/meka.im/google-trends-for-agent). Use one source commit and one tarball for the checks below; record their SHA-256, package version, Node version, client version and actual execution path.
+`google-trends-for-agent` is published on [npm](https://www.npmjs.com/package/google-trends-for-agent) and [Apify Store](https://apify.com/meka.im/google-trends-for-agent?fpr=meka). Use one source commit and one tarball for the checks below; record their SHA-256, package version, Node version, client version and actual execution path.
 
 ## Standard release flow (GitHub → npm → Apify)
 

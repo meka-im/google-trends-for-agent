@@ -22,7 +22,7 @@ Complete the **Apify OAuth** sign-in prompt when the IDE asks to authenticate.
 
 ### Troubleshooting IDE OAuth loops
 
-Some Cursor / VS Code versions loop on OAuth ("Needs authentication" / "Saving PKCE code verifier"). If OAuth loops, switch to a **Bearer token header** using your Personal API Token from [Apify Console → Settings → Integrations](https://console.apify.com/settings/integrations):
+Some Cursor / VS Code versions loop on OAuth ("Needs authentication" / "Saving PKCE code verifier"). If OAuth loops, switch to a **Bearer token header** using your Personal API Token from [Apify Console → Settings → Integrations](https://console.apify.com/settings/integrations?fpr=meka):
 
 ```json
 {

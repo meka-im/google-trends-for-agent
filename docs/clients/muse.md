@@ -16,7 +16,7 @@ If you see that error on Muse's connection page, **do not loop or retry OAuth re
 
 ## Setup with Bearer token (recommended on Muse)
 
-1. Get your Personal API Token from [Apify Console → Settings → Integrations](https://console.apify.com/settings/integrations).
+1. Get your Personal API Token from [Apify Console → Settings → Integrations](https://console.apify.com/settings/integrations?fpr=meka).
 2. In Muse, open the **secure credential / connection form** (never paste the token into chat messages) and configure:
    - **Endpoint:** `https://mcp.apify.com?tools=meka.im/google-trends-for-agent` (or your own `<username>/<actor-name>`)
    - **Header:** `Authorization: Bearer <APIFY_TOKEN>`
