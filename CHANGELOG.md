@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.71 — 2026-12-22
+
+### Apify referral attribution
+- **Apify referral links (`?fpr=meka`) (#89)**: added `APIFY_REFERRAL_ID` (`'meka'`) and `apifyReferralUrl()` in `src/options.ts`, updated `GTFA_STORE_URL`, `APIFY_SIGNUP_URL`, and `APIFY_PRICING_URL`, and appended `?fpr=meka` to user-facing Apify browser links across `README.md`, `README.zh-CN.md`, `README.ja.md`, `docs/reference.md`, `docs/releasing.md`, `docs/clients/cursor-vscode.md`, and `docs/clients/muse.md`. Protocol, API, OAuth device verification (`console.apify.com/authorize/device`), and docs URLs remain unchanged.
+
 ## 0.2.70 — 2026-12-20
 
 ### Storage hardening, signed Actor `chartUrl` & security dependency update
