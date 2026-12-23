@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.72 — 2026-12-23
+
+### Chart rendering & dependency audit hygiene
+- **Isolated chart samples between gaps (#91)**: `renderTrafficChart()` now renders isolated non-gap, non-null term and anchor samples as `<circle r="2">` markers instead of dropping single-point segments, while preserving line breaks across missing buckets and supporting anchor-only single-point charts.
+- **Security dependency & audit update (#92)**: updated transitive `hono` to `4.13.28` (`GHSA-fchq-xxfc-3c5m`) and allowlisted unused `apify -> @crawlee/utils -> cheerio@1.0.0-rc.12 -> domutils@3.2.2` advisories in `scripts/check-audit.mjs`.
+
 ## 0.2.71 — 2026-12-22
 
 ### Apify referral attribution
