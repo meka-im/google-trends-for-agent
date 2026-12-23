@@ -5,7 +5,9 @@ import { pathToFileURL } from 'node:url';
 // Pre-existing upstream transitive advisories via:
 // - apify -> @crawlee/utils -> cheerio -> cheerio-select@2.1.0 -> css-what@6.2.2
 // - apify -> @crawlee/utils -> cheerio@1.0.0-rc.12 -> parse5@7.3.0 (also dev jsdom@26.1.0).
-// gtfa never imports cheerio or parse5 at runtime. Even apify@4.0.0 / @crawlee/utils@4.0.2 /
+// - apify -> @crawlee/utils -> cheerio@1.0.0-rc.12 -> domutils@3.2.2 (unused at runtime;
+//   domutils@4.1.x is ESM-only with engines.node >= 20.19.0, risking Node 20 / CJS breakage if overridden).
+// gtfa never imports cheerio, parse5, or domutils at runtime. Even apify@4.0.0 / @crawlee/utils@4.0.2 /
 // cheerio@1.2.0 still depend on parse5@^7.3.0, and parse5@8.1.1 dropped CJS exports (ESM-only),
 // risking ERR_REQUIRE_ESM on Node 20 if overridden.
 export const ALLOWLISTED_GHSAS = new Set([
@@ -13,6 +15,13 @@ export const ALLOWLISTED_GHSAS = new Set([
   'GHSA-2xp8-p559-r942',
   'GHSA-9j36-46c5-8qff',
   'GHSA-wp8c-jm64-5g84',
+  // domutils@3.2.2 (via unused apify -> @crawlee/utils -> cheerio@1.0.0-rc.12)
+  'GHSA-42h4-gpjh-8xhf',
+  'GHSA-67qx-9g9r-35qr',
+  'GHSA-qx47-vpjg-465w',
+  'GHSA-f3vc-4w2g-4762',
+  'GHSA-5pwf-qwq7-cwxj',
+  'GHSA-pvqx-4ghw-x6gp',
 ]);
 
 function extractAdvisoryId(via) {
