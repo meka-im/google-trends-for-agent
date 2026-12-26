@@ -66,7 +66,7 @@ describe('dsh query history and dashboard', () => {
     const saved = await (await h.call(undefined, `?id=${manual.id}`)).json();
     expect(saved.result.filter.time).toBe('all');
     await h.call(); expect(h.transport).toHaveBeenCalledTimes(count);
-    expect((await stat(join(h.store.directory, `${manual.id}.json`))).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect((await stat(join(h.store.directory, `${manual.id}.json`))).mode & 0o777).toBe(0o600);
   });
   it('passes every supported time window through the actual comparison tool unchanged', async () => {
     const h = await host();
