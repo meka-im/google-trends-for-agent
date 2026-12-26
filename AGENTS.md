@@ -12,6 +12,7 @@ Identify which host/client you are running in and open **your matching guide** b
 - **Dots & Hosted Web Agents:** [docs/clients/dots.md](docs/clients/dots.md)
 - **Claude Code & Claude Desktop:** [docs/clients/claude.md](docs/clients/claude.md)
 - **OpenAI Codex CLI & App:** [docs/clients/codex.md](docs/clients/codex.md)
+- **Zed:** [docs/clients/zed.md](docs/clients/zed.md)
 - **Cursor, VS Code, Windsurf & Cline:** [docs/clients/cursor-vscode.md](docs/clients/cursor-vscode.md)
 - **OpenClaw & Generic CLI / Local Agents:** [docs/clients/openclaw.md](docs/clients/openclaw.md)
 
