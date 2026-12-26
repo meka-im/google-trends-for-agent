@@ -20,6 +20,24 @@ async function connect(transport: Transport = async () => ({ status: 200, header
   return client;
 }
 describe('MCP offline', () => {
+  it('keeps both Zed examples usable as gtfa-mcp stdio configurations', () => {
+    const guide = readFileSync(new URL('../docs/clients/zed.md', import.meta.url), 'utf8');
+    const modes = Array.from(guide.matchAll(/```json\s+([\s\S]*?)```/g), ([, json]) => {
+      const server = JSON.parse(json).context_servers['google-trends'];
+      expect(server.command).toBe('gtfa-mcp');
+      // Neither example should silently use an egress mode inherited by Zed.
+      const options = resolveMcpCliOptions(server.args, { GTFA_EGRESS: 'actor-own', ...server.env });
+      expect(options.http).toBe(false);
+      if (options.egress === 'actor-public') {
+        expect(server.env.APIFY_TOKEN).toBe('<your-apify-token>');
+      } else {
+        expect(server.env?.APIFY_TOKEN).toBeUndefined();
+      }
+      return options.egress;
+    });
+    expect(modes.sort()).toEqual(['actor-public', 'local']);
+  });
+
   it('registers only the four primary tools by default', async () => {
     const client = await connect();
     const { tools } = await client.listTools();
