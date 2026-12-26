@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.73 — 2026-12-26
+
+### Node.js MCP SDK guide, Windows CI & security lockfile bump
+- **Node.js MCP SDK client guide (#94)**: added `docs/clients/node-sdk.md` and linked it from `docs/clients.md` for local stdio and optional `actor-public` egress on Node.js 20.6+, including selective `HTTPS_PROXY`/`GTFA_*` env forwarding guidance.
+- **Windows CI, MCP stdio smoke check & security lockfile bump (#95)**: added `Checks (Windows, Node 24)` (`windows-latest`) and `scripts/check-mcp-stdio-smoke.mjs` (`check:mcp-stdio`) to CI, fixed 5 Windows test portability issues (`actor-store`, `cli`, `dashboard`, `dsh`, `short-window-repro`), and updated transitive `axios` (`1.21.0` → `1.23.0`, resolving `GHSA-26pv-57r2-4g6r`).
+
 ## 0.2.72 — 2026-12-23
 
 ### Chart rendering & dependency audit hygiene
