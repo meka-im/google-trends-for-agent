@@ -34,6 +34,25 @@ jobs:
       - run: npm run check:docs
       - run: node scripts/check-audit.mjs
       - run: npm run check:package
+      - run: npm run check:mcp-stdio
+
+  windows:
+    name: Checks (Windows, Node 24)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run check:docs
+      - run: node scripts/check-audit.mjs
+      - run: npm run check:package
+      - run: npm run check:mcp-stdio
 
   compatibility:
     name: dsh compatibility
@@ -51,7 +70,7 @@ jobs:
   required:
     name: CI required
     if: always()
-    needs: [quality, compatibility]
+    needs: [quality, compatibility, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -59,4 +78,5 @@ jobs:
         env:
           QUALITY: ${{ needs.quality.result }}
           COMPATIBILITY: ${{ needs.compatibility.result }}
-        run: test "$QUALITY" = success && test "$COMPATIBILITY" = success
+          WINDOWS: ${{ needs.windows.result }}
+        run: test "$QUALITY" = success && test "$COMPATIBILITY" = success && test "$WINDOWS" = success
