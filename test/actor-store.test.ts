@@ -61,7 +61,7 @@ describe('Actor Store metadata', () => {
     expect(example).toEqual({ tool: 'snapshot', terms: ['Sora'], geo: 'US', window: 'now 7-d', anchor: '' });
     for (const key of Object.keys(example)) expect(properties).toHaveProperty(key);
     const quickStart = readme.slice(readme.indexOf('## Quick start'), readme.indexOf('### MCP client'));
-    const block = quickStart.match(/```json\n([\s\S]*?)```/);
+    const block = quickStart.match(/```json\r?\n([\s\S]*?)```/);
     expect(block).not.toBeNull();
     expect(JSON.parse(block![1]!)).toEqual(example);
   });

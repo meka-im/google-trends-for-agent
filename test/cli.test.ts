@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 
 const tsxImport = import.meta.resolve('tsx');
 const cliPath = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
-const cliFetchPath = fileURLToPath(new URL('./cli-fetch.mjs', import.meta.url));
+const cliFetchPath = new URL('./cli-fetch.mjs', import.meta.url).href;
 const args = ['--import', tsxImport, '--import', cliFetchPath, cliPath];
 const env = { ...process.env, HTTPS_PROXY: '', https_proxy: '', HTTP_PROXY: '', http_proxy: '' };
 const packageVersion = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;

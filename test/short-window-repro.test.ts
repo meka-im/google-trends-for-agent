@@ -601,7 +601,8 @@ describe('Fix 4: explicit chart7d.reason when chart7d.path === null', () => {
 });
 
 describe('Fix 5: graceful EPERM/EACCES/EROFS fallback in SnapshotStore.save()', () => {
-  it('falls back in-memory on read-only store dir without throwing and keeps trends_ask(validate:true) working', async () => {
+  // Windows NTFS ignores POSIX chmod(0o555) on directories; covered on Ubuntu Node 20 & 24.
+  it.skipIf(process.platform === 'win32')('falls back in-memory on read-only store dir without throwing and keeps trends_ask(validate:true) working', async () => {
     const parent = tempDir('gtfa-ro-');
     const snapshotDir = join(parent, '.gtfa', 'snapshots');
     chmodSync(parent, 0o555);
@@ -655,7 +656,12 @@ describe('Fix 5: graceful EPERM/EACCES/EROFS fallback in SnapshotStore.save()', 
       regions: [],
     };
     await expect(store.save(snap)).rejects.toThrow(/EEXIST|ENOTDIR/);
-    await expect(store.history('err-term')).rejects.toThrow(/ENOTDIR/);
+    // Place the regular file at the term cache directory itself so readdir throws ENOTDIR
+    // on both POSIX and Windows (Windows returns ENOENT for child paths under a file).
+    const histDir = tempDir('gtfa-enotdir-');
+    const histStore = new SnapshotStore(histDir);
+    writeFileSync(join(histDir, histStore.key('err-term', snap.filter)), 'not a dir');
+    await expect(histStore.history('err-term', snap.filter)).rejects.toThrow(/ENOTDIR/);
   });
 });
 

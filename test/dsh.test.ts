@@ -143,7 +143,7 @@ describe('dsh plugin registration', () => {
     const listed = await provider()!.list();
     expect(listed.map(skill => skill.name)).toEqual(['gtfa']);
     const skill = listed[0] as unknown as { path: string; resourceBase: { kind: string; path: string } };
-    expect(skill.path.endsWith('/dsh/skill.md')).toBe(true);
+    expect(skill.path.replaceAll('\\', '/').endsWith('/dsh/skill.md')).toBe(true);
     expect(existsSync(skill.path)).toBe(true);
     expect(skill.resourceBase).toMatchObject({ kind: 'directory' });
     expect(existsSync(skill.resourceBase.path)).toBe(true);
