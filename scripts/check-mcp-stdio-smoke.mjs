@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { cleanupTempDir } from './npm-runner.mjs';
 
 const EXPECTED_TOOLS = [
   'trends_ask',
@@ -46,5 +47,5 @@ try {
     modes,
   }));
 } finally {
-  await rm(tempDir, { recursive: true, force: true });
+  await cleanupTempDir(tempDir);
 }

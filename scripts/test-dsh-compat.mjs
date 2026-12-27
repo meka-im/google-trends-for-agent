@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cleanupTempDir, resolveNpmCommand } from './npm-runner.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const [major, minor] = process.versions.node.split('.').map(Number);
@@ -13,13 +14,12 @@ const requested = process.argv.slice(2);
 const versions = requested.length ? requested : baselines;
 for (const version of versions) assert.ok(baselines.includes(version), `Unstaged dsh version: ${version}`);
 const temporary = await mkdtemp(join(tmpdir(), 'gtfa-dsh-compat-'));
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-const npmShell = process.platform === 'win32';
+const npm = resolveNpmCommand();
 try {
   const npmConfig = join(temporary, 'empty.npmrc');
   await writeFile(npmConfig, '');
-  const [packed] = JSON.parse(execFileSync(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', temporary], {
-    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, ...(npmShell ? { shell: true } : {}),
+  const [packed] = JSON.parse(execFileSync(npm.command, [...npm.prefixArgs, 'pack', '--json', '--ignore-scripts', '--pack-destination', temporary], {
+    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, ...(npm.shell ? { shell: true } : {}),
   }));
   for (const version of versions) {
     const stage = join(temporary, version);
@@ -31,9 +31,9 @@ try {
       'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
     Object.assign(env, { DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1',
       npm_config_userconfig: npmConfig, npm_config_cache: join(temporary, 'npm-cache') });
-    execFileSync(npm, ['install', '--ignore-scripts', '--include=optional', '--no-audit', '--no-fund',
+    execFileSync(npm.command, [...npm.prefixArgs, 'install', '--ignore-scripts', '--include=optional', '--no-audit', '--no-fund',
       `@deepseek-ai/dsh@${version}`, join(temporary, packed.filename)], {
-      cwd: stage, env, stdio: 'inherit', timeout: 240_000, ...(npmShell ? { shell: true } : {}),
+      cwd: stage, env, stdio: 'inherit', timeout: 240_000, ...(npm.shell ? { shell: true } : {}),
     });
     const output = execFileSync(process.execPath, [join(root, 'test/compat/host.mjs'), stage], {
       cwd: stage, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
@@ -45,5 +45,5 @@ try {
     console.log(result);
   }
 } finally {
-  await rm(temporary, { recursive: true, force: true });
+  await cleanupTempDir(temporary);
 }

@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { resolveNpmCommand } from './npm-runner.mjs';
 
 // Pre-existing upstream transitive advisories via:
 // - apify -> @crawlee/utils -> cheerio -> cheerio-select@2.1.0 -> css-what@6.2.2
@@ -37,13 +38,13 @@ function extractAdvisoryId(via) {
  * are in `ALLOWLISTED_GHSAS`.
  */
 export function runAuditCheck({ cwd = process.cwd(), omitDev = false } = {}) {
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const args = ['audit', ...(omitDev ? ['--omit=dev'] : []), '--audit-level=low', '--json'];
-  const result = spawnSync(npm, args, {
+  const npm = resolveNpmCommand();
+  const args = [...npm.prefixArgs, 'audit', ...(omitDev ? ['--omit=dev'] : []), '--audit-level=low', '--json'];
+  const result = spawnSync(npm.command, args, {
     cwd,
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
-    ...(process.platform === 'win32' ? { shell: true } : {}),
+    ...(npm.shell ? { shell: true } : {}),
   });
 
   if (result.error) {

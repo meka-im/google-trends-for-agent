@@ -1,20 +1,22 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runAuditCheck } from './check-audit.mjs';
+import { cleanupTempDir, resolveNpmCommand } from './npm-runner.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+const npm = resolveNpmCommand();
 const temporary = await mkdtemp(join(tmpdir(), 'gtfa-package-'));
-const run = (command, args, cwd = temporary) => execFileSync(command, args, {
-  cwd, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024,
-  ...(command === npm && process.platform === 'win32' ? { shell: true } : {}),
+const run = (command, args, cwd = temporary, shell = false) => execFileSync(command, args, {
+  cwd, encoding: 'utf8', timeout: 300_000, maxBuffer: 16 * 1024 * 1024,
+  ...(shell ? { shell: true } : {}),
 });
+const runNpm = (args, cwd = temporary) => run(npm.command, [...npm.prefixArgs, ...args], cwd, npm.shell);
 try {
-  const [packed] = JSON.parse(run(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', temporary], root));
+  const [packed] = JSON.parse(runNpm(['pack', '--json', '--ignore-scripts', '--pack-destination', temporary], root));
   const paths = new Set(packed.files.map(file => file.path));
   for (const path of ['dist/index.js', 'dist/cli.js', 'dist/mcp-bin.js', 'dist/actor.js', 'dist/dsh-client.js', 'dsh/skill.md', 'icon.svg', '.actor/README.md',
     'locale/en.json', 'locale/zh.json', 'README.md', 'README.zh-CN.md', 'README.ja.md']) assert.ok(paths.has(path), `Missing package file: ${path}`);
@@ -26,7 +28,7 @@ try {
     assert.ok(!hasBundled(forbidden), `Forbidden package found in tarball: ${forbidden}`);
   }
   await writeFile(join(temporary, 'package.json'), JSON.stringify({ name: 'gtfa-consumer-check', private: true, type: 'module' }));
-  run(npm, ['install', '--ignore-scripts', '--omit=dev', '--no-fund', '--no-audit', join(temporary, packed.filename)]);
+  runNpm(['install', '--prefer-offline', '--ignore-scripts', '--omit=dev', '--no-fund', '--no-audit', join(temporary, packed.filename)]);
   const installed = join(temporary, 'node_modules', 'google-trends-for-agent');
   const manifest = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'));
   assert.deepEqual(manifest.bundleDependencies, ['apify']);
@@ -52,5 +54,5 @@ try {
     installedExports: true, localizedDocuments: true, consumerVulnerabilities: 0,
     allowlistedAdvisories: auditSummary.allowlisted }));
 } finally {
-  await rm(temporary, { recursive: true, force: true });
+  await cleanupTempDir(temporary);
 }
