@@ -89,6 +89,7 @@ See the full walkthrough: [Fixing `pytrends` HTTP 429 & Migrating to `google-tre
 
 - [DeepSeek Harness (dsh)](docs/clients/dsh.md) · [GrokBot](docs/clients/grokbot.md) · [Muse](docs/clients/muse.md) · [Dots & Web Agents](docs/clients/dots.md)
 - [Claude Code & Desktop](docs/clients/claude.md) · [OpenAI Codex](docs/clients/codex.md) · [Cursor / VS Code / Windsurf / Cline](docs/clients/cursor-vscode.md) · [OpenClaw & CLI](docs/clients/openclaw.md)
+- [Minotauris](docs/clients/minotauris.md)
 
 | Route | Where it runs | Execution |
 | --- | --- | --- |
