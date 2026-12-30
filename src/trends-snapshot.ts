@@ -58,7 +58,7 @@ const chartZoneSlug = (timeZone: string) => {
   return `${base}-${hash}`;
 };
 const round = (n: number) => Math.round(n);
-const compact = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M` : n >= 1000 ? `${(n / 1000).toFixed(n % 1000 ? 1 : 0)}k` : String(Math.round(n));
+const compact = (n: number) => n >= 999_950 ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M` : n >= 1000 ? `${(n / 1000).toFixed(n % 1000 ? 1 : 0)}k` : String(Math.round(n));
 const shortTime = (time: string) => ({
   'now 1-H': '1h', 'now 4-H': '4h', 'now 1-d': '24h', 'now 7-d': '7d',
   'today 1-m': '1m', 'today 3-m': '3m', 'today 12-m': '12m', 'today 5-y': '5y', all: 'all',
