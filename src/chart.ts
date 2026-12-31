@@ -34,7 +34,7 @@ const LABEL_FONT_SIZES = [LABEL_FONT_SIZE, 10, 9, 8, 7, 6] as const;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TICK_TARGET = 6;
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]!);
-const fmt = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M` : n >= 1000 ? `${(n / 1000).toFixed(n % 1000 ? 1 : 0)}k` : String(Math.round(n));
+const fmt = (n: number) => n >= 999_950 ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M` : n >= 1000 ? `${(n / 1000).toFixed(n % 1000 ? 1 : 0)}k` : String(Math.round(n));
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 interface ZonedTime { year: number; month: number; day: number; hour: number; minute: number }

@@ -231,3 +231,11 @@ describe('renderTrafficChart label placement', () => {
     expect(svg).toContain('Claude Code — searches/day (UTC)');
   });
 });
+
+describe('renderTrafficChart traffic labels', () => {
+  it('promotes values that round up to 1000k to the M label', () => {
+    const svg = renderTrafficChart({ term: 'Astra', points: [at('2026-10-31T00:00:00.000Z', 999_999)] });
+    expect(svg).toContain('peak 1.0M');
+    expect(svg).not.toContain('1000.0k');
+  });
+});
