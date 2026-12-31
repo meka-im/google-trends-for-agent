@@ -21,6 +21,30 @@ function csvRows(csv: string): Record<string, string>[] {
 
 
 describe('Google Trends exports', () => {
+  it('does not describe populated or null sections as empty objects', async () => {
+    const input = {
+      input: { queries: ['tea', 'coffee'] },
+      data: {
+        interestOverTime: { timeline: [{ values: [1, 2] }], averages: null },
+        interestByCity: { rows: [{ values: [3, 4] }] },
+        interestByMetro: {},
+        interestBySubregion: { rows: [] },
+        relatedQueriesByQuery: { tea: { top: [{ query: 'tea pot' }], rising: [] }, coffee: null },
+      },
+    };
+    const rows = csvRows(await text('csv', input));
+    const meta = rows.filter(row => row.type === 'metadata');
+    expect(meta.filter(row => row.value === '{}').map(row => row.path)).toEqual(['data.interestByMetro']);
+    expect(meta.filter(row => row.path === 'data.relatedQueriesByQuery')).toMatchObject([
+      { keyword: 'coffee', queryIndex: '1', value: '' },
+    ]);
+    expect(meta).toContainEqual(expect.objectContaining({ path: 'data.interestOverTime.averages', value: '' }));
+    expect(meta).toContainEqual(expect.objectContaining({ path: 'data.interestBySubregion.rows', value: '[]' }));
+    expect(Object.keys(rows[0])).not.toContain('');
+    expect(meta).toContainEqual(expect.objectContaining({ path: 'data.relatedQueriesByQuery.rising', value: '[]' }));
+    expect((await text('html', input)).match(/<td>\{\}<\/td>/g)).toHaveLength(1);
+  });
+
   it('CSV separates keywords and metrics, preserves zeros/nulls, and escapes formulas', async () => {
     const csv = await text('csv');
     const rows = csvRows(csv);
