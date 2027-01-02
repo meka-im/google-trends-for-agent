@@ -8,6 +8,15 @@ export const GTFA_UPGRADE_COMMAND = 'dsh plugin --profile web add google-trends-
 export const VERSION_STATUS_PATH = '/api/gtfa.version';
 
 const SAFE_PROFILE_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+const SAFE_UPGRADE_COMMAND_RE = /^dsh plugin --profile ([a-zA-Z0-9._-]{1,64}) add google-trends-for-agent@latest$/;
+
+function parseSafeUpgradeCommand(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const match = SAFE_UPGRADE_COMMAND_RE.exec(trimmed);
+  if (!match) return null;
+  return match[1] === 'desktop' ? null : trimmed;
+}
 
 /** Build the CLI upgrade command for non-Desktop profiles; Desktop uses the built-in Plugins UI. */
 export function formatUpgradeCommand(profileName?: string | null): string | null {
@@ -211,9 +220,9 @@ export function parseVersionStatus(value: unknown): VersionStatusSnapshot | null
 
   const profileName = typeof row.profileName === 'string' && SAFE_PROFILE_RE.test(row.profileName.trim())
     ? row.profileName.trim() : null;
-  const upgradeCommand = typeof row.upgradeCommand === 'string' && row.upgradeCommand.trim().startsWith('dsh plugin ')
-    ? row.upgradeCommand.trim()
-    : profileName ? formatUpgradeCommand(profileName) : null;
+  const upgradeCommand = profileName === 'desktop'
+    ? null
+    : parseSafeUpgradeCommand(row.upgradeCommand) ?? (profileName ? formatUpgradeCommand(profileName) : null);
 
   return {
     pluginVersion: row.pluginVersion,
