@@ -14,7 +14,7 @@ function flatten(value: unknown, path = '', out: Row = {}): Row {
     value.forEach((item, index) => flatten(item, `${path}[${index}]`, out));
   } else if (value !== null && typeof value === 'object') {
     const entries = Object.entries(value);
-    if (!entries.length) out[path] = '{}';
+    if (!entries.length && path) out[path] = '{}';
     for (const [key, item] of entries) flatten(item, path ? `${path}.${key}` : key, out);
   } else out[path] = scalar(value);
   return out;
@@ -68,12 +68,16 @@ function collect(result: unknown): Tables {
         list(section.timeline).forEach(point => vectorRows(point, section, 'timeline'));
         list(section.averages).forEach((average, index) => tables.timeline.push({ ...keywordContext(index), metric: 'average', valueMode: 'RELATIVE', value: scalar(average) }));
         const { timeline: _timeline, averages: _averages, ...details } = section;
-        metadata(details, context, `data.${type}`);
-        if (section.averages === null) metadata(null, context, `data.${type}.averages`);
+        if (Object.keys(details).length || !Object.keys(section).length) metadata(details, context, `data.${type}`);
+        if (Array.isArray(section.timeline) && !section.timeline.length) metadata([], context, `data.${type}.timeline`);
+        if (section.averages === null || (Array.isArray(section.averages) && !section.averages.length)) {
+          metadata(section.averages, context, `data.${type}.averages`);
+        }
       } else if (type === 'interestBySubregion' || type === 'interestByCity' || type === 'interestByMetro') {
         list(section.rows).forEach(row => vectorRows({ dataType: type, resolution: section.resolution, ...obj(row) }, section, 'geo'));
         const { rows: _rows, ...details } = section;
-        metadata(details, context, `data.${type}`);
+        if (Object.keys(details).length || !Object.keys(section).length) metadata(details, context, `data.${type}`);
+        if (Array.isArray(section.rows) && !section.rows.length) metadata([], context, `data.${type}.rows`);
       } else if (/^related(Queries|Topics)(ByQuery)?$/.test(type)) {
         const table = type.includes('Topics') ? 'related_topics' : 'related_queries';
         const addRelated = (related: unknown, index: number, keyword?: unknown) => {
@@ -86,8 +90,8 @@ function collect(result: unknown): Tables {
           }));
           }
           const { top: _top, rising: _rising, ...details } = relatedObj;
-          metadata(details, relatedContext, `data.${type}`);
           if (related === null) metadata(null, relatedContext, `data.${type}`);
+          else if (Object.keys(details).length || !Object.keys(relatedObj).length) metadata(details, relatedContext, `data.${type}`);
         };
         if (!type.endsWith('ByQuery')) addRelated(value, 0);
         else if (Array.isArray(value)) value.forEach((entry, index) => {
